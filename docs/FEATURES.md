@@ -302,17 +302,21 @@ für Standbilder und ein Synthesizer für eigene Musik.
   zerfallen, ihre Schatten zerfallen mit – oder Würfel für Würfel mit leuchtenden Kanten, auf
   Wunsch entlang einer Front, die von einem Punkt aus nach innen oder außen läuft.
 - **Nebel**: Höhennebel mit Luftperspektive, Dunst, der sich nach der Bewölkung färbt,
-  und platzierbare Nebel-Volumen mit Lichtstrahlen.
+  und platzierbare Nebel-Volumen mit Lichtstrahlen: von der Sonne und von Spots, deren
+  Kegel im Dunst stehen, geschnitten von den Schatten der Spots, die welche werfen.
 - **Modelle aus Blender abgleichen**: als Hierarchie importierte Modelle (ein Objekt pro Teil)
   finden ihre Teile über den Namen. Nach erneutem Export aus Blender übernimmt die Szene
   beim Laden (oder per *Scene → Reload Models from Disk*) verschobene, skalierte, neue und
   gelöschte Objekte; was im Editor eingestellt wurde, bleibt (Dreiwege-Abgleich über die
   zuletzt gelesene Lage jedes Teils).
-- **Licht**: Sonne mit Kaskadenschatten, Punktlichter (16 aktiv, davon 8 mit Schatten),
-  HDRI-Beleuchtung und ein gebackenes Lichtproben-Gitter. Punktlicht-Schatten sind gecacht:
-  was stillsteht, zeichnet eine Lampe einmal; pro Frame kommt nur hinzu, was sich bewegt
-  (laufende Figuren, Türen). Wechselt eine Lampe ihren Schattenplatz, blendet ihr Schatten
-  vorher weich aus.
+- **Licht**: Sonne mit Kaskadenschatten, Punktlichter (16 aktiv) und Spots (8 aktiv), davon
+  8 mit Schatten: Spots mit *Cast shadows* nehmen die Plätze, die die Punktlichter frei
+  lassen, und zeichnen nur die Würfelseiten und was in ihrem Kegel steht (ihr eigenes
+  Gehäuse nicht). HDRI-Beleuchtung und ein gebackenes Lichtproben-Gitter.
+  Lampen-Schatten sind gecacht: was stillsteht, zeichnet eine Lampe einmal; pro Frame kommt
+  nur hinzu, was sich bewegt (laufende Figuren, Türen), und still ist erst, was ein paar
+  Frames stillsteht. Wechselt eine Lampe ihren Schattenplatz, blendet ihr Schatten vorher
+  weich aus. Steht die Sonne unter dem Horizont, zeichnet sie keine Kaskaden.
 
 ## Rendering
 

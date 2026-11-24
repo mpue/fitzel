@@ -71,6 +71,20 @@ uniform vec3  uLampPos[MAX_LAMPS];
 uniform vec3  uLampColor[MAX_LAMPS];
 uniform float uLampRange[MAX_LAMPS];
 uniform float uLampIntensity;
+// The frame's spots, lighting the medium in their cones, marched per step (a
+// beam has a hard edge and the shadows of what stands in it). A spot that casts
+// reads its cube from the renderer's point-shadow array, at its slot.
+#define MAX_SPOTS 8
+uniform int   uSpotCount;
+uniform vec3  uSpotPos[MAX_SPOTS];
+uniform vec3  uSpotDir[MAX_SPOTS];
+uniform vec3  uSpotColor[MAX_SPOTS];
+uniform float uSpotRange[MAX_SPOTS];      // negative: inverse-square fall-off
+uniform float uSpotCosInner[MAX_SPOTS];
+uniform float uSpotCosOuter[MAX_SPOTS];
+uniform int   uSpotShadowLayer[MAX_SPOTS];
+uniform float uSpotShadowBias[MAX_SPOTS];
+uniform sampler2DArray uShadowArr;
 uniform float uLightStep;     // its step length, in metres
 
 #define MAX_CASCADES 4
@@ -93,6 +107,42 @@ vec3 safeDir(vec3 d) {
 float phaseHG(float c, float g) {
     float g2 = g * g;
     return (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * g * c, 1.5));
+}
+
+// A spot's light arriving at pw, cone, fall-off and shadow as the surfaces get
+// it (lit.frag), times the phase toward the eye. The fall-off's inverse-square
+// core is softened to a 30 cm bulb: in a medium the singularity is a march
+// step away from becoming a white blot.
+#include "cubeface.glsl"
+vec3 spotsAt(vec3 pw, vec3 rd) {
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < uSpotCount; ++k) {
+        vec3  d   = pw - uSpotPos[k];                 // light -> sample
+        float dst = length(d);
+        float R   = abs(uSpotRange[k]);
+        if (dst >= R) continue;
+        vec3  Ld   = d / max(dst, 1e-4);
+        float cone = clamp((dot(Ld, uSpotDir[k]) - uSpotCosOuter[k]) /
+                           max(uSpotCosInner[k] - uSpotCosOuter[k], 1e-3), 0.0, 1.0);
+        if (cone <= 0.0) continue;
+        cone *= cone;
+        float att;
+        if (uSpotRange[k] >= 0.0) {
+            float a = 1.0 - dst / R;
+            att = a * a;
+        } else {
+            float q = dst / R;
+            float w = clamp(1.0 - q * q * q * q, 0.0, 1.0);
+            att = w * w / max(dst * dst, 0.09);
+        }
+        if (uSpotShadowLayer[k] >= 0) {
+            vec3  f = cubeFaceUv(d);
+            float closest = texture(uShadowArr, vec3(f.xy, float(uSpotShadowLayer[k]) * 6.0 + f.z)).r;
+            if (dst / R - uSpotShadowBias[k] > closest) continue;
+        }
+        sum += uSpotColor[k] * (att * cone * phaseHG(dot(rd, -Ld), uG));
+    }
+    return sum;
 }
 
 // Interleaved gradient noise -- the per-pixel offset of the first sample. Without
@@ -279,6 +329,8 @@ void main() {
             float lit = sunVisibility(pw) *
                         (uSelfShadow == 1 ? selfShadow(pw, pl) : 1.0);
             vec3  L = (uSunColor * (uSunIntensity * phase * sunUp * lit) + ambient) * uColor;
+            if (uLampIntensity > 0.0 && uSpotCount > 0)
+                L += spotsAt(pw, rd) * (uLampIntensity * 4.0 * PI) * uColor;
             // Analytic integration of one segment: what this slab scatters is
             // tied to what it absorbs, so the two can never disagree and the fog
             // stays energy-conserving however coarse the steps are.

@@ -346,6 +346,21 @@ bool aabbNearPoint(const WorldAabb& b, const glm::vec3& centre, float radius) {
     return glm::dot(d, d) <= radius * radius;
 }
 
+// Whether a box can reach into a cone from `apex` along `axis` (unit) with the
+// half-angle whose sine and cosine are given: the box's bounding sphere against
+// the cone, conservative -- a spot's shadow skips what stands beside its beam.
+bool aabbInCone(const WorldAabb& b, const glm::vec3& apex, const glm::vec3& axis,
+                float sinHalf, float cosHalf) {
+    const glm::vec3 c = 0.5f * (b.lo + b.hi);
+    const float     r = 0.5f * glm::length(b.hi - b.lo);
+    const glm::vec3 v = c - apex;
+    const float along = glm::dot(v, axis);
+    const float side  = glm::length(v - along * axis);
+    // The sphere is in the cone when its centre is within r of it: distance
+    // from the cone's surface line, measured in the plane through the axis.
+    return side * cosHalf - along * sinHalf <= r;
+}
+
 // The caller's framebuffer, viewport and clear colour, put back when a pass
 // that renders into targets of its own is done -- not FBO 0 at the full
 // window, which is only right for a caller that happened to have that bound.
@@ -651,6 +666,10 @@ void Renderer::prepareShadows(const ShadowCaster& extra) {
     m_shadowDraws = 0;
     m_shadowTris  = 0;
 
+    // A sun under the horizon (or a Sun switched off) lights nothing, so there
+    // is nothing for its shadow to take away: at night the cascades are only
+    // cleared, as with shadows off -- every draw of the pass saved.
+    const bool sunLit = std::max({m_light.color.r, m_light.color.g, m_light.color.b}) > 1e-4f;
     const int cascades = m_csm.cascadeCount();
     for (int i = 0; i < cascades; ++i) {
         m_csm.beginCascade(i);   // clears to 1.0, i.e. to "unshadowed"
@@ -658,7 +677,7 @@ void Renderer::prepareShadows(const ShadowCaster& extra) {
         // map cleared rather than unbinding it keeps every sampler, uniform and
         // shader branch downstream exactly as they are -- the scene is lit as if
         // nothing casts, and the four replays of the queue are what is saved.
-        if (!m_shadowsEnabled) continue;
+        if (!m_shadowsEnabled || !sunLit) continue;
         m_depthShader.bind();
         const glm::mat4& lightSpace = m_csm.lightMatrices()[i];
         m_depthShader.setMat4("uLightSpace", lightSpace);
@@ -763,7 +782,8 @@ std::uint64_t Renderer::casterPrint(std::size_t q) const {
 }
 
 void Renderer::drawPointShadowFaces(const PointLight& l, int slot,
-                                    const std::vector<std::size_t>& items, bool overStatic) {
+                                    const std::vector<std::size_t>& items, bool overStatic,
+                                    unsigned faces) {
     // The six faces of one light, drawing only `items`: into its slot of the
     // static cache, or -- overStatic -- over the copy of that cache in the
     // sampled array, where a fragment only lands if it is nearer than the
@@ -778,6 +798,7 @@ void Renderer::drawPointShadowFaces(const PointLight& l, int slot,
     m_cubeDistShader.setInt("uOverStatic", overStatic ? 1 : 0);
     target.renderIntoLayers(overStatic ? m_pointShadowArray : m_pointShadowStatic, 6 * slot);
     for (int f = 0; f < 6; ++f) {
+        if (!(faces & (1u << f))) continue;   // out of a spot's cone: never sampled
         target.beginFace(f, /*clearColour=*/!overStatic);
         m_cubeDistShader.setInt("uStaticLayer", 6 * slot + f);
         const glm::mat4 vp = pr * glm::lookAt(l.position, l.position + dirs[f], ups[f]);
@@ -796,6 +817,21 @@ void Renderer::drawPointShadowFaces(const PointLight& l, int slot,
     }
 }
 
+// The cube faces a spot's cone reaches. A face's pyramid holds every direction
+// within 54.74 degrees (its corners) of the face's axis, so a direction inside
+// the cone can only lie in a face whose axis is within that plus the cone's
+// half-angle of the spot's own.
+static unsigned coneFaces(const SpotLight& sp) {
+    const float half  = std::acos(std::clamp(sp.cosOuter, -1.0f, 1.0f));
+    const float reach = std::min(glm::radians(54.7357f) + half, 3.14159265f);
+    const glm::vec3 d = glm::normalize(sp.direction);
+    const glm::vec3* dirs = CubeShadowMap::faceDirs();
+    unsigned faces = 0;
+    for (int f = 0; f < 6; ++f)
+        if (glm::dot(d, dirs[f]) >= std::cos(reach) - 1e-4f) faces |= 1u << f;
+    return faces;
+}
+
 void Renderer::preparePointShadows() {
     rhi::Device& gpu = rhi::device();
     const TargetGuard keep;   // put back after the 512^2 cube faces
@@ -810,7 +846,29 @@ void Renderer::preparePointShadows() {
     m_pointShadowsRedrawn = 0;
     m_pointShadowsMoving  = 0;
     ++m_shadowFrame;
-    if (m_shadowedCount == 0) {
+
+    // Every lamp that casts, as the cube it is drawn into: the point lights,
+    // then the spots that cast in the slots those leave -- a spot's cube is a
+    // point light's at the same place, drawn only on the faces its cone reaches.
+    std::vector<PointLight> lamps(m_pointLights.begin(), m_pointLights.begin() + m_shadowedCount);
+    std::vector<unsigned>   lampFaces(lamps.size(), 0x3Fu);
+    std::vector<int>        lampSpot(lamps.size(), -1);
+    m_spotShadowLayer.fill(-1);
+    const int spots = std::min(static_cast<int>(m_spotLights.size()), kMaxSpotLights);
+    for (int i = 0; i < spots && static_cast<int>(lamps.size()) < kMaxShadowedPoints; ++i) {
+        const SpotLight& sp = m_spotLights[i];
+        if (!sp.castShadows) continue;
+        PointLight l;
+        l.position    = sp.position;
+        l.range       = sp.range;
+        l.castShadows = true;
+        l.shadowBias  = sp.shadowBias;
+        lamps.push_back(l);
+        lampFaces.push_back(coneFaces(sp));
+        lampSpot.push_back(i);
+    }
+    const int lampCount = static_cast<int>(lamps.size());
+    if (lampCount == 0) {
         m_casterPrev.clear();
         return;
     }
@@ -839,13 +897,14 @@ void Renderer::preparePointShadows() {
     // with every step, so slot k for light k would redraw on every reshuffle.
     // A light is known by where it stands and how far it reaches.
     std::array<bool, kMaxShadowedPoints> taken{};
-    for (int k = 0; k < m_shadowedCount; ++k) {
-        const PointLight& l = m_pointLights[k];
+    for (int k = 0; k < lampCount; ++k) {
+        const PointLight& l = lamps[k];
         const float far = std::max(l.range, 0.5f);
         m_shadowLayer[k] = -1;
         for (int s = 0; s < kMaxShadowedPoints; ++s) {
             const PointShadowSlot& slot = m_shadowSlots[s];
-            if (!taken[s] && slot.valid && slot.position == l.position && slot.range == far) {
+            if (!taken[s] && slot.valid && slot.position == l.position && slot.range == far &&
+                slot.faces == lampFaces[k]) {
                 m_shadowLayer[k] = s;
                 taken[s] = true;
                 break;
@@ -853,7 +912,7 @@ void Renderer::preparePointShadows() {
         }
     }
     // Newcomers take a free slot: an empty one, else the one unused longest.
-    for (int k = 0; k < m_shadowedCount; ++k) {
+    for (int k = 0; k < lampCount; ++k) {
         if (m_shadowLayer[k] >= 0) continue;
         int best = -1;
         for (int s = 0; s < kMaxShadowedPoints; ++s) {
@@ -866,17 +925,25 @@ void Renderer::preparePointShadows() {
         taken[best] = true;
         m_shadowSlots[best].valid = false;   // holds another light's faces
     }
+    for (int k = m_shadowedCount; k < lampCount; ++k)
+        m_spotShadowLayer[static_cast<std::size_t>(lampSpot[k])] = m_shadowLayer[k];
 
-    // Sort every light's casters into the ones standing exactly as they stood
-    // last frame -- the static cache -- and the ones that moved (a walking
-    // figure, a spinning pickup, a swinging door), drawn fresh each frame over
-    // a copy of it. A caster that stops joins the cache with one redraw.
+    // Sort every light's casters into the ones standing exactly as they have
+    // stood for some frames -- the static cache -- and the ones that moved (a
+    // walking figure, a spinning pickup, a swinging door), drawn fresh each frame
+    // over a copy of it. A caster that stops joins the cache with one redraw.
     m_itemPrint.assign(m_queue.size(), 0);
     m_casterNow.clear();
+    // Still means still for a while, not for one frame. A figure posed at the
+    // game's tick rather than every drawn frame stands unchanged for a frame
+    // now and then; counted as still at once it joined the static cache, and the
+    // tick after left it again -- the whole cache redrawn, for every light in
+    // reach, most frames. So a caster joins only after this many frames unmoved.
+    constexpr int kStillFrames = 8;
     std::array<std::vector<std::size_t>, kMaxShadowedPoints> still, moving;
     std::array<std::uint64_t, kMaxShadowedPoints> stillPrint{};
-    for (int k = 0; k < m_shadowedCount; ++k) {
-        const PointLight& l = m_pointLights[k];
+    for (int k = 0; k < lampCount; ++k) {
+        const PointLight& l = lamps[k];
         const float far = std::max(l.range, 0.5f);
         std::uint64_t sum = 0, count = 0;
         for (std::size_t q = 0; q < m_queue.size(); ++q) {
@@ -890,11 +957,27 @@ void Renderer::preparePointShadows() {
             // stops a missile blast with a twenty-metre range from redrawing a
             // city block two dozen times.
             if (!aabbNearPoint(m_cullBounds[q], l.position, far)) continue;
+            // ...and for a spot, out of its beam: nothing there it can shade. Nor
+            // does its own housing: a spot is placed in its lamp's head as often as
+            // not, and a caster round the light would put the whole cone in shadow.
+            if (lampSpot[k] >= 0) {
+                const SpotLight& sp = m_spotLights[static_cast<std::size_t>(lampSpot[k])];
+                const WorldAabb& bb = m_cullBounds[q];
+                if (glm::all(glm::lessThanEqual(bb.lo, sp.position)) &&
+                    glm::all(glm::lessThanEqual(sp.position, bb.hi)))
+                    continue;
+                const float cosHalf = std::clamp(sp.cosOuter, -1.0f, 1.0f);
+                const float sinHalf = std::sqrt(std::max(0.0f, 1.0f - cosHalf * cosHalf));
+                if (!aabbInCone(m_cullBounds[q], sp.position, glm::normalize(sp.direction),
+                                sinHalf, cosHalf))
+                    continue;
+            }
             if (!m_itemPrint[q]) {
                 m_itemPrint[q] = casterPrint(q);
-                m_casterNow.insert(m_itemPrint[q]);
+                const auto prev = m_casterPrev.find(m_itemPrint[q]);
+                m_casterNow[m_itemPrint[q]] = prev != m_casterPrev.end() ? prev->second + 1 : 1;
             }
-            if (m_casterPrev.count(m_itemPrint[q])) {
+            if (m_casterNow[m_itemPrint[q]] >= kStillFrames) {
                 still[k].push_back(q);
                 sum += m_itemPrint[q];
                 ++count;
@@ -908,8 +991,8 @@ void Renderer::preparePointShadows() {
     m_casterPrev.swap(m_casterNow);
 
     bool stateSet = false;
-    for (int k = 0; k < m_shadowedCount; ++k) {
-        const PointLight& l = m_pointLights[k];
+    for (int k = 0; k < lampCount; ++k) {
+        const PointLight& l = lamps[k];
         const int s = m_shadowLayer[k];
         PointShadowSlot& slot = m_shadowSlots[s];
         slot.lastUsed = m_shadowFrame;
@@ -938,10 +1021,11 @@ void Renderer::preparePointShadows() {
         }
         if (staticDirty) {
             gpu.bindTexture(1, rhi::TextureHandle{});
-            drawPointShadowFaces(l, s, still[k], false);
+            drawPointShadowFaces(l, s, still[k], false, lampFaces[k]);
             slot.valid      = true;
             slot.position   = l.position;
             slot.range      = std::max(l.range, 0.5f);
+            slot.faces      = lampFaces[k];
             slot.stillPrint = stillPrint[k];
             ++m_pointShadowsRedrawn;
         }
@@ -950,7 +1034,7 @@ void Renderer::preparePointShadows() {
             target.copyLayer(m_pointShadowStatic, m_pointShadowArray, 6 * s + f);
         if (hasMoving) {
             gpu.bindTexture(1, m_pointShadowStatic);
-            drawPointShadowFaces(l, s, moving[k], true);
+            drawPointShadowFaces(l, s, moving[k], true, lampFaces[k]);
             gpu.bindTexture(1, rhi::TextureHandle{});
             ++m_pointShadowsMoving;
         }
@@ -1231,8 +1315,11 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
                                                        :  m_pointLights[i].range);
         }
 
-        // Spot lights (cone lights, e.g. headlights). Unshadowed.
+        // Spot lights (cone lights: headlights, floodlights). The ones that cast
+        // read their shadow from the point lights' array, in the slot
+        // preparePointShadows gave them.
         const int sc = std::min(static_cast<int>(m_spotLights.size()), kMaxSpotLights);
+        bool spotShadows = false;
         s->setInt("uSpotCount", sc);
         for (int i = 0; i < sc; ++i) {
             s->setVec3(Indexed("uSpotPos", i), m_spotLights[i].position);
@@ -1243,11 +1330,15 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
                                                       :  m_spotLights[i].range);
             s->setFloat(Indexed("uSpotCosInner", i), m_spotLights[i].cosInner);
             s->setFloat(Indexed("uSpotCosOuter", i), m_spotLights[i].cosOuter);
+            const int layer = m_spotLights[i].castShadows ? m_spotShadowLayer[static_cast<std::size_t>(i)] : -1;
+            s->setInt(Indexed("uSpotShadowLayer", i), layer);
+            s->setFloat(Indexed("uSpotShadowBias", i), m_spotLights[i].shadowBias);
+            spotShadows = spotShadows || layer >= 0;
         }
         // Point shadows: one array for all of them (lit.frag, uShadowArr), and
         // per light its slot in it plus the numbers it was drawn with.
         s->setInt("uShadowCount", m_shadowedCount);
-        if (m_shadowedCount > 0) gpu.bindTexture(kPointShadowUnit, m_pointShadowArray);
+        if (m_shadowedCount > 0 || spotShadows) gpu.bindTexture(kPointShadowUnit, m_pointShadowArray);
         s->setInt("uShadowArr", kPointShadowUnit);
         for (int k = 0; k < m_shadowedCount; ++k) {
             s->setInt(Indexed("uShadowLayer", k), m_shadowLayer[k]);

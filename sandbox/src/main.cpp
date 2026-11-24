@@ -17056,6 +17056,8 @@ static int appMain(int argc, char** argv) {
                     sl.cosOuter  = std::cos(outer);
                     sl.cosInner  = std::cos(inner);
                     sl.inverseSquare = lc->falloff == 1;
+                    sl.castShadows   = lc->castShadows;
+                    sl.shadowBias    = lc->shadowBias;
                     spotLights.push_back(sl);
                 } else {                                      // point
                     PointLight pl;
@@ -18268,6 +18270,10 @@ static int appMain(int argc, char** argv) {
                 vp.sunColor = light.color;
                 vp.ambient  = fog.color;
                 vp.points   = &renderer.pointLights();   // lamps glowing in the mist
+                vp.spots    = &renderer.spotLights();    // ...and beams standing in it
+                for (int i = 0; i < Renderer::kMaxSpotLights; ++i)
+                    vp.spotShadowLayer[static_cast<std::size_t>(i)] = renderer.spotShadowLayer(i);
+                vp.lampShadows = renderer.pointShadowArray();
                 volFog.render(hdrRT, volFogVolumes, volFogSet, vp, fsQuad,
                               renderer.shadowsEnabled() ? &renderer.shadows() : nullptr);
             }

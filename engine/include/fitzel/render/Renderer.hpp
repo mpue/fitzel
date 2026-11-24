@@ -64,9 +64,14 @@ struct PointLight {
 };
 
 // A world-space spot light: a cone shining along `direction`. `color` is HDR
-// radiance (already scaled by intensity). Fed to lit-shader surfaces; unshadowed
-// (headlights and the like don't need it). cosInner/cosOuter are the cosines of
-// the inner (full-bright) and outer (fade-to-zero) cone half-angles.
+// radiance (already scaled by intensity). Fed to lit-shader surfaces.
+// cosInner/cosOuter are the cosines of the inner (full-bright) and outer
+// (fade-to-zero) cone half-angles.
+//
+// A spot may cast a shadow (a floodlight over a building site wants one; a
+// headlight does not need it): it then takes one of the shadowed point lights'
+// slots -- the same cached cube, drawn only on the faces the cone reaches --
+// after the point lights that cast have taken theirs (preparePointShadows).
 struct SpotLight {
     glm::vec3 position{0.0f};
     glm::vec3 direction{0.0f, 0.0f, -1.0f}; // normalized cone axis
@@ -75,6 +80,8 @@ struct SpotLight {
     float     cosInner = 0.95f;
     float     cosOuter = 0.86f;
     bool      inverseSquare = false; // physical fall-off (lampFalloff above)
+    bool      castShadows   = false; // opt-in, in a shadowed point light's slot
+    float     shadowBias    = 0.003f; // normalized depth bias, as a point light's
 };
 
 // Atmospheric fog: exponential height fog + aerial perspective. `color` is the
@@ -233,6 +240,13 @@ public:
     int pointShadowsRedrawn() const { return m_pointShadowsRedrawn; }
     int pointShadowsMoving()  const { return m_pointShadowsMoving; }
     int shadowedPointCount()  const { return m_shadowedCount; }
+    // The cubes of every lamp that casts, six layers a slot (R32F distance over
+    // the light's range): what the volumetric fog samples to cut a spot's beam
+    // where something stands in it. Spot i's slot, or -1 if it casts none.
+    rhi::TextureHandle pointShadowArray() const { return m_pointShadowArray; }
+    int spotShadowLayer(int i) const {
+        return i >= 0 && i < kMaxSpotLights ? m_spotShadowLayer[static_cast<std::size_t>(i)] : -1;
+    }
     // `castsPointShadow` false keeps a mesh out of the point-light shadow cubes
     // (e.g. the ground, which should receive but not cast omni shadows).
     // `reflective` true marks a mesh as an environment-probe surface: it is
@@ -587,15 +601,27 @@ private:
         std::uint64_t stillPrint  = 0;
         bool          movingDrawn = false;
         long long     lastUsed    = -1;
+        unsigned      faces       = 0x3Fu;   // the faces drawn (a spot's, fewer)
     };
     std::uint64_t casterPrint(std::size_t q) const;
+    // `faces`: a bit per cube face to draw (a spot's cone reaches only some).
     void drawPointShadowFaces(const PointLight& l, int slot,
-                              const std::vector<std::size_t>& items, bool overStatic);
+                              const std::vector<std::size_t>& items, bool overStatic,
+                              unsigned faces = 0x3Fu);
     std::array<PointShadowSlot, kMaxShadowedPoints> m_shadowSlots{};
-    std::array<int, kMaxShadowedPoints> m_shadowLayer{};   // light k -> its slot
+    // Shadowed lamp k -> its slot: the shadowed point lights first (k below
+    // m_shadowedCount), then the spots that cast.
+    std::array<int, kMaxShadowedPoints> m_shadowLayer{};
+    std::array<int, kMaxSpotLights> m_spotShadowLayer = [] {   // spot i -> its slot, or -1
+        std::array<int, kMaxSpotLights> a{};
+        a.fill(-1);
+        return a;
+    }();
     // Every caster's fingerprint near a shadowed light, last frame and this:
     // in both means it stood still.
-    std::unordered_set<std::uint64_t> m_casterPrev, m_casterNow;
+    // Every caster's fingerprint near a shadowed light, with how many frames in
+    // a row it has stood exactly so: last frame's and this one's.
+    std::unordered_map<std::uint64_t, int> m_casterPrev, m_casterNow;
     std::vector<std::uint64_t>        m_itemPrint;          // per queue entry
     long long         m_shadowFrame = 0;
     int               m_pointShadowsRedrawn = 0;

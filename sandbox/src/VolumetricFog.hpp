@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -12,7 +13,7 @@
 
 #include "FogMedium.hpp"
 
-namespace fitzel { struct PointLight; }
+namespace fitzel { struct PointLight; struct SpotLight; }
 
 namespace fitzel { class CascadedShadowMap; }
 
@@ -118,6 +119,13 @@ public:
         // The frame's point lights (the renderer's list), for media whose
         // lampIntensity is above zero. Unshadowed: their range keeps them local.
         const std::vector<fitzel::PointLight>* points = nullptr;
+        // ...and its spots, marched step by step rather than in closed form: a
+        // beam is a cone with a hard edge and the shadows of what stands in it,
+        // which no airlight integral has. A spot that casts is cut by its cube
+        // in `lampShadows` (the renderer's array), at `spotShadowLayer[i]`.
+        const std::vector<fitzel::SpotLight>* spots = nullptr;
+        std::array<int, 8> spotShadowLayer{-1, -1, -1, -1, -1, -1, -1, -1};
+        fitzel::rhi::TextureHandle lampShadows{};
     };
 
     // Load the shaders, bake the noise, build the proxy cube. False means one of

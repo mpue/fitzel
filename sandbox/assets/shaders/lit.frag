@@ -61,6 +61,10 @@ uniform vec3  uSpotColor[MAX_SPOT_LIGHTS];
 uniform float uSpotRange[MAX_SPOT_LIGHTS];
 uniform float uSpotCosInner[MAX_SPOT_LIGHTS]; // cos(inner half-angle): full bright
 uniform float uSpotCosOuter[MAX_SPOT_LIGHTS]; // cos(outer half-angle): fades to zero
+// A spot that casts: its slot in the point lights' shadow array (uShadowArr
+// below), -1 for none; the cube was drawn round the spot as a point light's.
+uniform int   uSpotShadowLayer[MAX_SPOT_LIGHTS];
+uniform float uSpotShadowBias[MAX_SPOT_LIGHTS];
 
 // How a lamp falls off with distance (Renderer.hpp, lampFalloff). The range
 // comes in signed: positive is the classic (1 - d/r)^2, negative the physical
@@ -100,11 +104,14 @@ uniform float uShadowStrength[MAX_SHADOWED_POINTS];
 // as that cube face would have been, so this fetches the same texel a
 // samplerCube would have.
 #include "cubeface.glsl"
-float pointShadow(int i, vec3 toFrag, float far, float bias) {
+float cubeShadow(int layer, vec3 toFrag, float far, float bias) {
     float cur = length(toFrag) / far;
     vec3  f = cubeFaceUv(toFrag);
-    float closest = texture(uShadowArr, vec3(f.xy, float(uShadowLayer[i]) * 6.0 + f.z)).r;
+    float closest = texture(uShadowArr, vec3(f.xy, float(layer) * 6.0 + f.z)).r;
     return (cur - bias > closest) ? 1.0 : 0.0; // 1 = shadowed
+}
+float pointShadow(int i, vec3 toFrag, float far, float bias) {
+    return cubeShadow(uShadowLayer[i], toFrag, far, bias);
 }
 
 // Environment reflection (dynamic scene cubemap probe).
@@ -1801,6 +1808,9 @@ void main() {
         float dst = length(d);
         vec3  Lp  = d / max(dst, 1e-4);
         float att = lampFalloff(dst, uPointRange[i]);
+        // Out of its reach: nothing to add, and no shadow to look up. Most lamps
+        // are out of reach of most of the frame, so this is most of the loop.
+        if (att <= 0.0) continue;
         float sh  = 0.0;
         if (i < uShadowCount) {
             sh = pointShadow(i, -d, uShadowFar[i], uShadowBias[i])
@@ -1824,6 +1834,10 @@ void main() {
         float cone = clamp((cosA - uSpotCosOuter[i]) /
                            max(uSpotCosInner[i] - uSpotCosOuter[i], 1e-3), 0.0, 1.0);
         cone *= cone; // smooth the cone edge
+        if (att * cone <= 0.0) continue;   // out of its reach or its cone
+        if (uSpotShadowLayer[i] >= 0)   // -d = light -> fragment
+            cone *= 1.0 - cubeShadow(uSpotShadowLayer[i], -d, max(abs(uSpotRange[i]), 0.5),
+                                     uSpotShadowBias[i]);
         float ps;
         float ap = widenForLight(alpha, min(1.0, 0.05 / max(dst, 1e-3)), ps);
         color += uSpotColor[i] * att * cone *

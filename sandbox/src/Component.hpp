@@ -2021,7 +2021,7 @@ public:
     float     range       = 12.0f;
     float     spotAngle   = 32.0f;   // spot: outer cone half-angle (degrees)
     float     spotBlend   = 0.2f;    // spot: 0 hard edge .. 1 fully soft
-    bool      castShadows = false;   // point only (spots are unshadowed)
+    bool      castShadows = false;   // a spot takes a free shadowed point light slot
     float     shadowBias  = 0.003f;
     // Point only: not drawn live at all -- it exists for the light-grid bake,
     // which writes its light (direct and bounced) into the grid. Free at run

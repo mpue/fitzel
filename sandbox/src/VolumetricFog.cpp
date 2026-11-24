@@ -226,6 +226,30 @@ void VolumetricFog::render(const fitzel::RenderTarget& hdr,
         }
     }
     m_march.setInt("uLampCount", lampCount);
+    // The spots, and the cubes of those that cast (unit 3, the renderer's
+    // point-shadow array: the same picture the surfaces are cut by).
+    int spotCount = 0;
+    bool spotCubes = false;
+    if (p.spots) {
+        for (const fitzel::SpotLight& l : *p.spots) {
+            if (spotCount >= fitzel::Renderer::kMaxSpotLights) break;
+            m_march.setVec3(Indexed("uSpotPos", spotCount), l.position);
+            m_march.setVec3(Indexed("uSpotDir", spotCount), glm::normalize(l.direction));
+            m_march.setVec3(Indexed("uSpotColor", spotCount), l.color);
+            m_march.setFloat(Indexed("uSpotRange", spotCount), l.inverseSquare ? -l.range : l.range);
+            m_march.setFloat(Indexed("uSpotCosInner", spotCount), l.cosInner);
+            m_march.setFloat(Indexed("uSpotCosOuter", spotCount), l.cosOuter);
+            const int layer = l.castShadows && p.lampShadows
+                                  ? p.spotShadowLayer[static_cast<std::size_t>(spotCount)] : -1;
+            m_march.setInt(Indexed("uSpotShadowLayer", spotCount), layer);
+            m_march.setFloat(Indexed("uSpotShadowBias", spotCount), l.shadowBias);
+            spotCubes = spotCubes || layer >= 0;
+            ++spotCount;
+        }
+    }
+    m_march.setInt("uSpotCount", spotCount);
+    if (spotCubes) gpu.bindTexture(3, p.lampShadows);
+    m_march.setInt("uShadowArr", 3);
 
     for (const Volume& v : m_draw) {
         // The light march has to cross a meaningful part of a bank to mean
