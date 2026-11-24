@@ -716,9 +716,9 @@ ImagePtr FrameSource::get(std::int64_t i, int waitMs) {
     m_want = i;
     // Close ahead of where ffmpeg is: reading on gets there sooner than a new
     // process would. Behind it, or far ahead: start over there.
-    const bool near = m_running && !m_eof && i >= m_next && i <= m_next + std::max<std::int64_t>(m_ahead * 2, static_cast<std::int64_t>(m_rate));
+    const bool closeAhead = m_running && !m_eof && i >= m_next && i <= m_next + std::max<std::int64_t>(m_ahead * 2, static_cast<std::int64_t>(m_rate));
     const bool pending = m_seek >= 0 && m_seek <= i && i <= m_seek + m_ahead;
-    if (!near && !pending) m_seek = i;
+    if (!closeAhead && !pending) m_seek = i;
     m_cv.notify_all();
     // Done waiting, too, when the stream ended short of `i` with nothing to
     // show for it.

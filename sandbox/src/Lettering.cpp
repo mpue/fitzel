@@ -36,7 +36,7 @@ int pieces(double deviation, double tol) {
     return std::clamp(static_cast<int>(std::ceil(std::sqrt(deviation / std::max(tol, 1e-9)))), 1, 32);
 }
 
-std::vector<std::vector<DV>> outlinesOf(const Font& f, int glyph) {
+std::vector<std::vector<DV>> glyphOutlines(const Font& f, int glyph) {
     std::vector<std::vector<DV>> cs;
     stbtt_vertex* v = nullptr;
     const int n = stbtt_GetGlyphShape(&f.info, glyph, &v);
@@ -85,7 +85,7 @@ const Shape* shapeFor(Font& f, int glyph) {
     auto it = f.shapes.find(glyph);
     if (it != f.shapes.end()) return &it->second;
     Shape s;
-    const std::vector<std::vector<DV>> outlines = outlinesOf(f, glyph);
+    const std::vector<std::vector<DV>> outlines = glyphOutlines(f, glyph);
     if (!outlines.empty()) {
         // Triangles when they cover exactly what the sweep covers and close
         // into a solid; otherwise the sweep's trapezoids.
@@ -173,7 +173,7 @@ const char* alignName(Align a) {
 
 std::vector<std::vector<polyfill::DV>> outlinesOf(Font& f, char32_t c) {
     const int g = stbtt_FindGlyphIndex(&f.info, static_cast<int>(c));
-    return g ? outlinesOf(static_cast<const Font&>(f), g) : std::vector<std::vector<polyfill::DV>>{};
+    return g ? glyphOutlines(f, g) : std::vector<std::vector<polyfill::DV>>{};
 }
 
 const Shape* shapeOf(Font& f, char32_t c) {
