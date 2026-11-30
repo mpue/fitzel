@@ -20,7 +20,9 @@
 #include <fitzel/ui/ImGuiTexture.hpp>
 
 #include "Component.hpp"   // MaterialComponent, CameraComponent
+#include "CustomShader.hpp"
 #include "MaterialPreview.hpp"
+#include "ShaderParamsUi.hpp"
 #include "UiStyle.hpp"
 #include "VideoLibrary.hpp"
 
@@ -577,6 +579,42 @@ void drawPanel(const PanelState& s) {
                                     "base texture's alpha; Cutout for hard edges (hair,\n"
                                     "leaves), Blend for soft ones.");
             ImGui::TextDisabled("Reflectivity mirrors the scene (env probe).");
+
+            // A shader of its own: the material's values above are what its
+            // surface() starts from, the parameters below are this material's.
+            if (s.shaders && ui::header("Shader", ImGuiTreeNodeFlags_DefaultOpen)) {
+                shaderui::shaderCombo("##matshader", *s.shaders, customshader::Kind::Surface,
+                                      md.shaderId, /*allowNone=*/true,
+                                      ImGui::GetContentRegionAvail().x - 150.0f);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("A shader of your own: it decides per pixel what this\n"
+                                      "material is (colour, normal, roughness, metal, glow,\n"
+                                      "opacity). Lighting, shadows, reflections and fog stay\n"
+                                      "the renderer's.");
+                ImGui::SameLine();
+                if (md.shaderId.valid()) {
+                    if (ImGui::Button("Edit...##editshader") && s.editShader) s.editShader(md.shaderId);
+                } else if (s.newShader) {
+                    if (ImGui::Button("New shader...##newshader")) {
+                        const fitzel::AssetId id = s.newShader(md.name);
+                        if (id.valid()) {
+                            md.shaderId = id;
+                            if (s.editShader) s.editShader(id);
+                        }
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Make a shader for this material (in the project's\n"
+                                          "shaders/ folder) and open it in the Shader Editor.");
+                }
+                if (const customshader::Library::Entry* e =
+                        md.shaderId.valid() ? s.shaders->find(md.shaderId) : nullptr) {
+                    shaderui::status(e);
+                    shaderui::params(e->params, md.shaderValues, s.assetDb, "matshaderparams");
+                } else if (md.shaderId.valid()) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.3f, 1.0f),
+                                       "The shader file is missing: drawn as a standard material.");
+                }
+            }
         }
         ImGui::EndChild();
     }

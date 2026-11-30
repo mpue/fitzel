@@ -26,6 +26,10 @@ set(SANDBOX_RUNTIME_SOURCES
     src/SandboxMath.cpp
     # The sun from a place, a date and a clock (the player lights its scenes too).
     src/SunPosition.cpp
+    # Custom shaders (.fshader): a material's surface or a post pass, typed or
+    # drawn as a node graph. Runtime: a shipped game draws its custom materials,
+    # and a graph's code is made again from the graph on load.
+    src/CustomShader.cpp src/ShaderGraph.cpp
     src/CameraPath.cpp
     src/ScriptSystem.cpp
     # C# scripts beside Lua: .NET hosted in-process, the game's .cs files one
@@ -313,6 +317,10 @@ set(SANDBOX_RUNTIME_SOURCES
 # by both -- the runtime render uses its TerrainLook/TerrainLayer structs -- but
 # TerrainPanel.cpp, the panel widget, is editor-only.)
 set(SANDBOX_EDITOR_SOURCES
+    # The Shader Editor: custom shaders as GLSL (with completion and live
+    # errors) or as node graphs, with the renderer's own preview.
+    src/ShaderEditor.cpp src/ShaderGraphCanvas.cpp src/ShaderParamsUi.cpp
+    src/ShaderPreview.cpp src/GlslLanguage.cpp
     # Crash recovery: the periodic scene snapshot and the dialog that offers it
     # back. Editor-only -- the player has no unsaved work to lose.
     src/Autosave.cpp
@@ -834,6 +842,25 @@ endif()
 #   build\release\bin\shadercheck.exe sandbox\assets\shaders
 add_executable(shadercheck tools/shadercheck.cpp)
 target_link_libraries(shadercheck PRIVATE fitzel)
+
+# Custom shaders against a real device (sandbox/tools/customshadercheck.cpp):
+# every template and every graph node compiles, messages land on the user's
+# line, a material and a post pass draw. Run it under FITZEL_RHI=vulkan as well.
+add_executable(customshadercheck tools/customshadercheck.cpp
+                                 src/CustomShader.cpp src/ShaderGraph.cpp src/ShaderPreview.cpp
+                                 src/Primitives.cpp)
+target_link_libraries(customshadercheck PRIVATE fitzel stb_headers nlohmann_json::nlohmann_json)
+add_dependencies(customshadercheck sandbox_assets)   # lit.frag and custom/ next to it
+
+# The shader editor's node canvas, driven by a simulated mouse and keyboard in a
+# headless ImGui context (sandbox/tools/shadergraphcanvascheck.cpp). No GPU.
+add_executable(shadergraphcanvascheck tools/shadergraphcanvascheck.cpp
+                                      src/ShaderGraphCanvas.cpp src/ShaderGraph.cpp
+                                      src/CustomShader.cpp src/UiStyle.cpp
+                                      src/ShaderEditor.cpp src/ShaderParamsUi.cpp
+                                      src/ShaderPreview.cpp src/GlslLanguage.cpp
+                                      src/CodeEditor.cpp src/Primitives.cpp)
+target_link_libraries(shadergraphcanvascheck PRIVATE fitzel imgui nlohmann_json::nlohmann_json)
 
 # The browser's point shadows look their cube faces up by hand (cubeface.glsl);
 # this holds that lookup against the driver's own samplerCube:
@@ -2339,6 +2366,15 @@ target_link_libraries(stalkerimport PRIVATE fitzel nlohmann_json::nlohmann_json 
 # forty-byte file): each must refuse to mount instead of terminating the process.
 add_executable(pakcheck tools/pakcheck.cpp)
 target_link_libraries(pakcheck PRIVATE fitzel)
+
+# The tools that load or draw a project through ProjectIO / SceneSubmit read and
+# apply materials' custom shaders (CustomShader.hpp), so they carry its sources.
+foreach(t assistcheck autosavecheck editorcheck prefabeditcheck projectcheck
+          splineplacecheck viewcheck)
+    if(TARGET ${t})
+        target_sources(${t} PRIVATE src/CustomShader.cpp src/ShaderGraph.cpp)
+    endif()
+endforeach()
 
 # Shader assets + Lua scripts next to the executable, so relative paths resolve at
 # runtime. This is a real build step keyed on the asset files themselves, not a

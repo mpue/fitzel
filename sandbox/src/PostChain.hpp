@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -116,7 +117,25 @@ public:
         float     blurStrength = 0.0f;   // already scaled by the craft's speed
         glm::vec3 blurAnchor{0.0f};
         bool      blurAnchorValid = false;
+
+        // The clock custom post shaders read (fz_Time), in seconds.
+        float     time = 0.0f;
     };
+
+    // --- Custom post shaders (CustomShader.hpp) --------------------------------
+    // Passes of the user's own, in their order: a compiled post program each and
+    // the call that puts its parameters on it (its textures from unit 2 on). A
+    // pass runs on the linear HDR picture after the temporal resolve -- before
+    // bloom, the meter and the tonemap see it, so a fog or a heat haze glows and
+    // exposes like the rest of the frame -- or, `display`, on the finished
+    // picture after the composite, where a look belongs. Set per frame (an
+    // empty list costs nothing).
+    struct UserPass {
+        const fitzel::Shader* program = nullptr;
+        bool display = false;
+        std::function<void(const fitzel::Shader&)> params;
+    };
+    void setUserPasses(std::vector<UserPass> passes) { m_userPasses = std::move(passes); }
 
     // Run the chain over `hdr` (colour + sampleable depth). Leaves the finished
     // low-dynamic-range image in an internal target, ready for present().
@@ -182,6 +201,17 @@ public:
 
 private:
     void readBackMeter(const Params& p);
+    // The user passes of one stage over `src`; returns where the last one wrote
+    // (`src` itself when there are none).
+    const fitzel::RenderTarget* runUserPasses(bool display, const fitzel::RenderTarget* src,
+                                              const fitzel::RenderTarget& hdr, const Params& p,
+                                              fitzel::Mesh& fsQuad);
+    std::vector<UserPass> m_userPasses;
+    // Their ping-pong targets, per stage; sized on first use.
+    fitzel::RenderTarget m_userRT[2]  = {{1, 1, fitzel::RenderTarget::Format::RGBA16F},
+                                         {1, 1, fitzel::RenderTarget::Format::RGBA16F}};
+    fitzel::RenderTarget m_userLdr[2] = {{1, 1, fitzel::RenderTarget::Format::RGBA8},
+                                         {1, 1, fitzel::RenderTarget::Format::RGBA8}};
 
     int m_w = 0, m_h = 0;
 

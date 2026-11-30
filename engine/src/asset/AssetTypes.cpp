@@ -27,6 +27,8 @@ AssetType assetTypeForExtension(std::string_view ext) {
     // *source* file: the importer transcodes it and registers the .fvid.
     if (e == "fvid")
         return AssetType::Video;
+    if (e == "fshader")
+        return AssetType::Shader;
     return AssetType::Unknown;
 }
 

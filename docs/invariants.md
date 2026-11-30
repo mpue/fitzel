@@ -52,6 +52,7 @@ derselben Unit sind ein Typkonflikt.
 | 3,4,5,6,8,9 | `uLayerTex[n]` — Terrain-Albedo-Layer (`terrainLayerUnit`) | nur Terrain |
 | 18 + n | `uLayerNorm[n]` — Terrain-Layer-Normalen | nur Terrain |
 | 8–11 | `uPaintTex[0..3]` — Mesh-Paint-Slots | nur bemalte Meshes |
+| 14, 15, 5, 6, 8–11 | die Texturen eines eigenen Material-Shaders, in der Reihenfolge ihrer Deklaration (`customshader::kSurfaceTextureUnits`, [custom-shaders.md](custom-shaders.md)) | Materialien mit eigenem Shader (ein eigenes Programm: kollidiert nicht mit Terrain-Layern; auf einem bemalten Mesh überschreiben die Paint-Slots 8–11) |
 
 Für etwas Neues ist ab **30** frei; 27 hat der Renderer (`kSceneCopyUnit`), 28 das
 Occlusion Culling während seines einen Draws, 29 und 31 Bergschatten und Wolken.

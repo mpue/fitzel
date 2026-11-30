@@ -15,6 +15,7 @@ class AssetDatabase;
 class Texture;
 }
 class VideoLibrary;
+namespace customshader { class Library; }
 
 // The editor's "Materials" panel: the scene's material library, and the editor
 // for whichever one is selected -- colour, the surface numbers, and the texture
@@ -53,6 +54,13 @@ struct PanelState {
     // it draws out of the thumbnail cache, which is the editor's and not this
     // panel's business.
     std::function<void(const std::shared_ptr<fitzel::Texture>&, fitzel::AssetId)> texSwatch;
+
+    // Custom shaders (CustomShader.hpp): the library a material picks its
+    // shader from, the shader editor to open one in, and a new one made for the
+    // material (a file in the project, returned by id). Unset: no Shader section.
+    const customshader::Library*                      shaders = nullptr;
+    std::function<void(fitzel::AssetId)>              editShader;
+    std::function<fitzel::AssetId(const std::string&)> newShader;
 };
 
 void drawPanel(const PanelState& s);

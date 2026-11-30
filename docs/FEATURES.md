@@ -360,9 +360,30 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Kontaktschatten und SSR aus der Pose des letzten Frames.
 - **Scharfe Sonnenschatten nah an der Kamera**: die erste Kaskade reicht bis etwa 20 m
   (Cascade split 0,9; Szenen mit dem alten Standard 0,65 bekommen beim Laden den neuen),
-  ein Schatten setzt am Gegenstand an statt eine Handbreit daneben. Das Rauschen, mit dem
-  der Schattenfilter, die Kontaktschatten und SSR abtasten, wechselt mit TAA jedes Bild
-  und wird zu einem glatten Verlauf gemittelt statt als feine Schraffur stehen zu bleiben.
+  ein Schatten setzt am Gegenstand an statt eine Handbreit daneben. Der Filter der
+  Sonnenschatten ist ein glatter 16-Tap-Hardwarefilter (Shadow-Sampler, ein Zelt über
+  sieben Texel): weiche Halbschatten ohne Rauschen, auch ohne TAA. Das Rauschen, mit dem
+  Kontaktschatten, SSR und SSAO abtasten, wechselt mit TAA jedes Bild und wird zu einem
+  glatten Verlauf gemittelt statt als feine Schraffur stehen zu bleiben; die SSAO liegt
+  dafür schon vor dem TAA im Bild.
+- **Himmelslicht**: Der lebende Himmel (Wolken, Dämmerung, Sterne) wird alle paar hundert
+  Millisekunden in einen kleinen Würfel gerendert, unter dem Horizont der Boden eingesetzt,
+  und daraus Umgebungslicht und -spiegelung gefaltet (*Environment > Sky light*). Was zum
+  Himmel zeigt, wird himmelblau, was nach unten zeigt, nimmt den Bodenreflex, und jede
+  Fläche spiegelt den Himmel an ihrem Rand. Tagsüber so hell, wie der Himmel neben dieser
+  Sonne wirklich ist (vorher fünfmal dunkler, Schatten fast schwarz), nachts das
+  abgestimmte Mondlicht der Szene. Light Grids gehen weiter vor; HDRIs ersetzen es.
+- **Energieerhaltung**: Diffus und Spiegelung teilen sich das Umgebungslicht, raue Metalle
+  bekommen ihre Mehrfachstreuung zurück (nicht mehr zu dunkel).
+- **Wasserspiegelung in HDR**: Reflexion und Refraktion des Sees sind 16-Bit-Gleitkomma;
+  der Sonnenglanz im Wasser ist so hell wie die Sonne, dunkle Partien zeigen keine Stufen.
+- **Eigene Shader** für Materialien und Post-Processing, als GLSL oder als Node-Graph, im
+  *Shader Editor* (View > World) mit Live-Vorschau des echten Renderers, Fehlern an der
+  Zeile, Vervollständigung, 63 Knoten und Vorlagen (Lava, Hologramm, Moosfels, Abbrennen;
+  Nebel, Tusche-Outline, Pixel-Art, chromatische Aberration …). Material-Shader laufen in
+  `lit.frag` mit: Schatten, Himmelslicht, Spiegelungen, Nebel und Regen bleiben.
+  Post-Shader vor oder nach dem Tonemapping, als Stack je Szene. OpenGL und Vulkan.
+  Siehe [custom-shaders.md](custom-shaders.md).
 - **Ansichten**: orthografisch per Num 5, mehrere Shading-Modi und bis zu vier 3D-Ansichten
   nebeneinander, jede mit eigener Kamera, Shading und Post FX.
 - **Offline-Pfadtracer**: Tiefenschärfe, weiche Sonne, Speichern als EXR, Wälder mit über

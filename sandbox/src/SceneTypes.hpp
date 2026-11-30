@@ -13,6 +13,7 @@
 #include <fitzel/world/Model.hpp>
 
 #include "Component.hpp"
+#include "ShaderValues.hpp"
 
 // Editor scene data types, shared across the sandbox translation units.
 
@@ -246,6 +247,16 @@ struct MaterialDef {
     // (its map is written out, see the Materials panel's Duplicate), so the copy
     // -- a library material, saved to its own .fmat -- keeps it across a reload.
     fitzel::AssetId ormTexId;
+
+    // A custom surface shader (a .fshader asset, CustomShader.hpp): the material
+    // is drawn with lit.frag carrying that shader's surface() instead of the
+    // plain path. Everything above still applies -- it is what surface() starts
+    // from, and what the shadow passes and the path tracer read, which never run
+    // user code. The values are this material's own for the shader's
+    // parameters: one shader, as many looks as materials wearing it. None: the
+    // standard material.
+    fitzel::AssetId      shaderId;
+    customshader::Values shaderValues;
 };
 
 // Reflectivity at and above which a material counts as a MIRROR rather than

@@ -32,7 +32,7 @@ using Entry = AssetDatabase::Entry;
 
 // The types the Type filter offers, in the order it lists them.
 constexpr AssetType kTypes[] = {AssetType::Texture, AssetType::Model, AssetType::Material,
-                                AssetType::Sound, AssetType::Video};
+                                AssetType::Shader, AssetType::Sound, AssetType::Video};
 
 // The plural for the Type filter ("Textures"); the singular is assetTypeName().
 const char* pluralName(AssetType t) {
@@ -42,6 +42,7 @@ const char* pluralName(AssetType t) {
         case AssetType::Material: return "Materials";
         case AssetType::Sound:    return "Sounds";
         case AssetType::Video:    return "Videos";
+        case AssetType::Shader:   return "Shaders";
         case AssetType::Unknown:  break;
     }
     return "All types";
@@ -55,6 +56,7 @@ const char* tagFor(AssetType t) {
         case AssetType::Material: return "MAT";
         case AssetType::Sound:    return "SND";
         case AssetType::Video:    return "VID";
+        case AssetType::Shader:   return "SHD";
         case AssetType::Unknown:  break;
     }
     return "?";
@@ -176,6 +178,9 @@ void interact(EditorContext& ed, State& s, const Host& h, const Entry& e, bool t
         if (e.type == AssetType::Sound && h.editSound &&
             ImGui::MenuItem("Edit in Wave editor"))
             h.editSound(e.absPath.generic_string());
+        if (e.type == AssetType::Shader && h.editShader &&
+            ImGui::MenuItem("Edit in Shader Editor"))
+            h.editShader(e.id);
         if (ImGui::MenuItem("Copy path"))
             ImGui::SetClipboardText(e.absPath.generic_string().c_str());
         if (ImGui::MenuItem("Copy GUID"))
@@ -184,6 +189,9 @@ void interact(EditorContext& ed, State& s, const Host& h, const Entry& e, bool t
     }
     if (tooltip && ImGui::IsItemHovered() && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
         ImGui::SetTooltip("%s\n%s", assetTypeName(e.type), e.relPath.c_str());
+    if (e.type == AssetType::Shader && h.editShader && ImGui::IsItemHovered() &&
+        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        h.editShader(e.id);
     if (e.type == AssetType::Sound && h.editSound && ImGui::IsItemHovered() &&
         ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
         h.editSound(e.absPath.generic_string());

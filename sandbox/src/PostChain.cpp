@@ -245,6 +245,12 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     }
     m_motionThisFrame = false;
 
+    // --- The user's own passes on the linear picture (setUserPasses). The
+    //     reflections' history is taken from before them: a pixelation or a
+    //     tint is the look of this frame, not something the scene mirrors. ---
+    const fitzel::RenderTarget* history = scene;
+    scene = runUserPasses(false, scene, hdr, p, fsQuad);
+
     // --- Bloom pyramid: threshold + downsample, then tent-upsample the levels
     //     back on top of each other (additive) -----------------------------
     // The sun rays march the same pyramid, so it is only skipped with both off.
@@ -403,7 +409,47 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
         m_result = &m_mbRT;
     }
 
-    keepHistory(hdr, scene);
+    // --- The user's own passes on the finished picture --------------------
+    m_result = runUserPasses(true, m_result, hdr, p, fsQuad);
+
+    keepHistory(hdr, history);
+}
+
+const fitzel::RenderTarget* PostChain::runUserPasses(bool display, const fitzel::RenderTarget* src,
+                                                     const fitzel::RenderTarget& hdr,
+                                                     const Params& p, fitzel::Mesh& fsQuad) {
+    rhi::Device& gpu = rhi::device();
+    fitzel::RenderTarget* rt = display ? m_userLdr : m_userRT;
+    const auto fmt = display ? fitzel::RenderTarget::Format::RGBA8 : fitzel::RenderTarget::Format::RGBA16F;
+    int next = 0;
+    for (const UserPass& pass : m_userPasses) {
+        if (pass.display != display || !pass.program || !pass.program->isValid()) continue;
+        fitzel::RenderTarget& dst = rt[next];
+        if (dst.width() != m_w || dst.height() != m_h) dst = fitzel::RenderTarget(m_w, m_h, fmt);
+        dst.bind();
+        gpu.setDepthTest(false);
+        gpu.setDepthWrite(false);
+        gpu.setCullEnabled(false);
+        gpu.setBlendEnabled(false);
+        const fitzel::Shader& s = *pass.program;
+        s.bind();
+        src->bindColorTexture(0);  s.setInt("fz_Scene", 0);
+        hdr.bindDepthTexture(1);   s.setInt("fz_Depth", 1);
+        s.setVec2("fz_Resolution", {static_cast<float>(m_w), static_cast<float>(m_h)});
+        s.setVec2("fz_Texel", {1.0f / m_w, 1.0f / m_h});
+        s.setFloat("fz_Near", p.nearPlane);
+        s.setFloat("fz_Far", p.farPlane);
+        s.setInt("fz_Ortho", p.ortho ? 1 : 0);
+        s.setMat4("fz_InvViewProj", glm::inverse(p.viewProj));
+        s.setVec3("fz_CameraPos", p.camPos);
+        s.setInt("fz_Display", display ? 1 : 0);
+        s.setFloat("fz_Time", p.time);
+        if (pass.params) pass.params(s);
+        fsQuad.draw();
+        src = &dst;
+        next = 1 - next;
+    }
+    return src;
 }
 
 // Keep this frame for the next one's reflections: its depth (always a copy --

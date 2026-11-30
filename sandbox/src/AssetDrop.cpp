@@ -25,6 +25,7 @@ const char* folderFor(fitzel::AssetType t) {
         case fitzel::AssetType::Sound:    return "sounds";
         case fitzel::AssetType::Material: return "materials";
         case fitzel::AssetType::Video:    return "videos";
+        case fitzel::AssetType::Shader:   return "shaders";
         case fitzel::AssetType::Unknown:  break;
     }
     return nullptr;

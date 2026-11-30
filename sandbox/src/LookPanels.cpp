@@ -13,6 +13,8 @@
 #include <fitzel/graphics/EnvironmentIBL.hpp>
 #include <fitzel/render/Renderer.hpp>
 
+#include "CustomShader.hpp"
+#include "ShaderParamsUi.hpp"
 #include "SkyLayers.hpp"
 #include "UiStyle.hpp"
 
@@ -404,6 +406,68 @@ void drawPostPanel(const PostPanelState& s) {
             ImGui::Checkbox("FXAA", &look.fxaaEnabled);
             ImGui::EndDisabled();
             ui::hint("The player's Graphics menu sets these as well.");
+        }
+
+        // The scene's own post shaders, run in this order after the built-in
+        // effects of their stage.
+        if (s.postShaders && s.shaders && s.assetDb && postSection("Custom effects", nullptr)) {
+            std::vector<customshader::PostEntry>& stack = *s.postShaders;
+            int moveUp = -1, moveDown = -1, remove = -1;
+            for (std::size_t i = 0; i < stack.size(); ++i) {
+                customshader::PostEntry& e = stack[i];
+                ImGui::PushID(static_cast<int>(i));
+                const customshader::Library::Entry* en = s.shaders->find(e.shader);
+                ImGui::Checkbox("##on", &e.enabled);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Run this effect");
+                ImGui::SameLine();
+                const std::string name = en ? en->asset.name : "(missing shader)";
+                const bool open = ImGui::TreeNodeEx("##fx", ImGuiTreeNodeFlags_DefaultOpen, "%s%s",
+                                                    name.c_str(),
+                                                    en ? (en->asset.stage == customshader::PostStage::Hdr
+                                                              ? "   before tonemap" : "   after tonemap")
+                                                       : "");
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - 118.0f);
+                ImGui::BeginDisabled(i == 0);
+                if (ImGui::ArrowButton("##up", ImGuiDir_Up)) moveUp = static_cast<int>(i);
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(i + 1 == stack.size());
+                if (ImGui::ArrowButton("##down", ImGuiDir_Down)) moveDown = static_cast<int>(i);
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Edit") && s.editShader && e.shader.valid()) s.editShader(e.shader);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take it out of the stack");
+                if (open) {
+                    if (en) {
+                        shaderui::status(en);
+                        shaderui::params(en->params, e.values, *s.assetDb, "postfxparams");
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            if (moveUp > 0) std::swap(stack[moveUp], stack[moveUp - 1]);
+            if (moveDown >= 0 && moveDown + 1 < static_cast<int>(stack.size()))
+                std::swap(stack[moveDown], stack[moveDown + 1]);
+            if (remove >= 0) stack.erase(stack.begin() + remove);
+
+            fitzel::AssetId add;
+            if (shaderui::shaderCombo("##addfx", *s.shaders, customshader::Kind::Post, add, false,
+                                      ImGui::GetContentRegionAvail().x - 110.0f) && add.valid())
+                stack.push_back({add, true, {}});
+            ImGui::SameLine();
+            if (ImGui::Button("New effect...") && s.newShader) {
+                const fitzel::AssetId id = s.newShader("Effect");
+                if (id.valid()) {
+                    stack.push_back({id, true, {}});
+                    if (s.editShader) s.editShader(id);
+                }
+            }
+            ui::hint("Add a post shader from the project (the list), or make a new\n"
+                     "one. They run in this order, after the built-in effects of\n"
+                     "their stage; their values are this scene's.");
         }
     }
     ImGui::End();

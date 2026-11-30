@@ -1378,6 +1378,46 @@ vec3 bodyDrops(vec2 uv, float wet, out float h) {
     return normalize(vec3(slope * 0.45, 1.0));
 }
 
+// The material's own metalness, roughness and baked occlusion, before the
+// weather has its say: the sliders, an ORM map scaling them, and the two cases
+// that override the material (the terrain's one dial, solid-lit view).
+// The same trade PathTrace.cpp's surfaceAt() makes, so a render and the
+// viewport agree: uReflectivity is metalness (F0 climbs from a dielectric's
+// 4% towards the base colour while the diffuse lobe gives way), uRoughness
+// the perceptual roughness, squared into the GGX alpha.
+void materialBrdf(out float metal, out float rough, out float occlusion) {
+    metal = clamp(uReflectivity, 0.0, 1.0);
+    rough = clamp(uRoughness, 0.03, 1.0);
+    occlusion = 1.0;   // baked cavity darkening; ambient light only
+    if (uHasOrmMap == 1) {
+        vec3 orm = texture(uOrmMap, vUV).rgb;
+        occlusion = orm.r;
+        // A map that averages to (nearly) nothing has no shape to hand out, and
+        // the slider's value then applies evenly -- which is also what makes a
+        // slider raised on an all-dielectric map do anything at all.
+        if (uOrmMean.x > 0.004) rough = clamp(rough * orm.g / uOrmMean.x, 0.03, 1.0);
+        if (uOrmMean.y > 0.004) metal = clamp(metal * orm.b / uOrmMean.y, 0.0, 1.0);
+    }
+    if (uColorMode == 1) {
+        // The ground keeps its one dial. Gloss (0..0.4) used to scale a Phong
+        // highlight; now it sweeps the terrain from bone dry to damp loam. The
+        // default 0.05 lands near 0.9, which is what soil and grass actually are.
+        metal = 0.0;
+        rough = mix(1.0, 0.35, clamp(uTerrainSpec / 0.4, 0.0, 1.0));
+    }
+    if (uShade == 2) { metal = 0.0; rough = 0.6; } // solid lit: the light, not the paint
+}
+
+// A custom surface shader (sandbox CustomShader.hpp): this file compiled again
+// with FITZEL_CUSTOM_SURFACE defined and the user's surface() function put in
+// at the marker below. main() hands it the material as the standard path has
+// it so far, and carries on from whatever it gives back -- weather, wounds,
+// lights, reflections, fog and all.
+#ifdef FITZEL_CUSTOM_SURFACE
+#include "custom/surface.glsl"
+// @@FITZEL_CUSTOM_SURFACE_CODE@@
+#endif
+
 void main() {
     // The face's own normal, turned to the eye on the back of a double-sided
     // surface -- otherwise a leaf or a grating seen from behind is lit as if
@@ -1538,6 +1578,48 @@ void main() {
 
     albedo = pow(albedo, vec3(2.2)); // sRGB -> linear for correct lighting
 
+    // The material's metalness, roughness and occlusion (the weather adjusts
+    // them further down).
+    float metal, rough, occlusion;
+    materialBrdf(metal, rough, occlusion);
+
+    // The custom surface: everything the material has decided so far goes in,
+    // and what comes back is the material from here on. Its alpha clip is
+    // carried to the end of main(): derivatives are taken after this point.
+    vec3 customEmission = vec3(0.0);
+    bool customCut      = false;
+#ifdef FITZEL_CUSTOM_SURFACE
+    vec3 customN = N;
+    if (uShade == 0) {
+        Surface sf;
+        sf.position       = vWorldPos;
+        sf.objectPosition = vModelT;
+        sf.viewDir        = dot(uOrthoFront, uOrthoFront) > 0.5 ? -uOrthoFront
+                                                                : normalize(uViewPos - vWorldPos);
+        sf.geometryNormal = faceN;
+        sf.uv             = vUV;
+        sf.time           = fz_Time;
+        sf.albedo         = albedo;
+        sf.alpha          = texA;
+        sf.normal         = (uHasNormalMap == 1)
+                          ? applyNormalMap(N, vRelPos, vUV, uNormalMap, uNormalTopDown == 1) : N;
+        sf.roughness      = rough;
+        sf.metallic       = metal;
+        sf.occlusion      = occlusion;
+        sf.emission       = vec3(0.0);
+        surface(sf);
+        albedo    = clamp(sf.albedo, vec3(0.0), vec3(1.0));
+        texA      = clamp(sf.alpha, 0.0, 1.0);
+        customN   = (dot(sf.normal, sf.normal) > 1e-8 && !any(isnan(sf.normal)))
+                  ? normalize(sf.normal) : faceN;
+        rough     = clamp(sf.roughness, 0.03, 1.0);
+        metal     = clamp(sf.metallic, 0.0, 1.0);
+        occlusion = clamp(sf.occlusion, 0.0, 1.0);
+        customEmission = any(isnan(sf.emission)) ? vec3(0.0) : max(sf.emission, vec3(0.0));
+        customCut = uAlphaCutout == 1 && texA < uAlphaCutoff;
+    }
+#endif
+
     if (uWounds > 0) {
         float fine = dzNoise(vPaint.xyz / gWoundSize * 9.0);
         vec3  blood = vec3(0.10, 0.004, 0.004) * (0.6 + 0.8 * gWoundFine);
@@ -1565,6 +1647,10 @@ void main() {
     // perturb the geometry normal with a tangent-space normal map.
     if (uColorMode == 1) {
         N = terrainNrm;
+#ifdef FITZEL_CUSTOM_SURFACE
+    } else if (uShade == 0) {
+        N = customN;   // already normal-mapped, or replaced, by surface()
+#endif
     } else if (uHasNormalMap == 1) {
         N = applyNormalMap(N, vRelPos, vUV, uNormalMap, uNormalTopDown == 1);
     }
@@ -1703,30 +1789,8 @@ void main() {
     float NoV = max(dot(N, V), 1e-4);
 
     // --- The surface as the BRDF sees it ----------------------------------
-    // The same trade PathTrace.cpp's surfaceAt() makes, so a render and the
-    // viewport agree: uReflectivity is metalness (F0 climbs from a dielectric's
-    // 4% towards the base colour while the diffuse lobe gives way), uRoughness
-    // the perceptual roughness, squared into the GGX alpha.
-    float metal = clamp(uReflectivity, 0.0, 1.0);
-    float rough = clamp(uRoughness, 0.03, 1.0);
-    float occlusion = 1.0;   // baked cavity darkening; ambient light only
-    if (uHasOrmMap == 1) {
-        vec3 orm = texture(uOrmMap, vUV).rgb;
-        occlusion = orm.r;
-        // A map that averages to (nearly) nothing has no shape to hand out, and
-        // the slider's value then applies evenly -- which is also what makes a
-        // slider raised on an all-dielectric map do anything at all.
-        if (uOrmMean.x > 0.004) rough = clamp(rough * orm.g / uOrmMean.x, 0.03, 1.0);
-        if (uOrmMean.y > 0.004) metal = clamp(metal * orm.b / uOrmMean.y, 0.0, 1.0);
-    }
-    if (uColorMode == 1) {
-        // The ground keeps its one dial. Gloss (0..0.4) used to scale a Phong
-        // highlight; now it sweeps the terrain from bone dry to damp loam. The
-        // default 0.05 lands near 0.9, which is what soil and grass actually are.
-        metal = 0.0;
-        rough = mix(1.0, 0.35, clamp(uTerrainSpec / 0.4, 0.0, 1.0));
-    }
-    if (uShade == 2) { metal = 0.0; rough = 0.6; } // solid lit: the light, not the paint
+    // metal, rough and occlusion came from materialBrdf() (and a custom
+    // surface) above; the weather takes them from there.
     // Water smooths whatever it lies on: a film down to a sheen, standing water
     // to a mirror. This is what the Phong exponents 160 and 600 used to fake.
     rough = mix(rough, min(rough, 0.2), rainWet);
@@ -2019,7 +2083,7 @@ void main() {
     // Emission: self-illumination added after lighting/reflection (so it isn't
     // dimmed by them) but before fog (distant glows still haze). An emission map
     // (Unity _Illum) restricts the glow to its lit texels.
-    vec3 emissive = pow(uEmission, vec3(2.2)) * uEmissionStrength;
+    vec3 emissive = pow(uEmission, vec3(2.2)) * uEmissionStrength + customEmission;
     if (uHasEmissionMap == 1)
         emissive *= pow(texture(uEmissionMap, vUV * uEmissionUVScale).rgb, vec3(2.2));
     // Windows are ADDED, not multiplied in: they are their own light sources, not
@@ -2056,6 +2120,7 @@ void main() {
     if (woundMeat) color = color * 0.18 + albedo * (0.05 + 0.2 * woundRaw);
     else if (uWounds > 0 && woundRaw > 0.0) color += albedo * 0.06 * woundRaw;
     if (uWounds > 0 && gWoundEdge < 1.0) discard;
+    if (customCut) discard;   // a custom surface's alpha clip (see the hook)
     // the burning edge of a surface coming apart (uDissolve); in blocks, the
     // surface black first and the cubes' edges glowing on it
     if (dissolveGone) discard;

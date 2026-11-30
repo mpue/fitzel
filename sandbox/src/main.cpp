@@ -163,6 +163,7 @@
 #include "LuaCompletion.hpp"
 #include "ThumbCache.hpp"
 #include "ScriptEditor.hpp"
+#include "ShaderEditor.hpp"
 #include "CSharpProject.hpp"
 #include "CSharpEditor.hpp"
 #include "AssistantPanel.hpp"
@@ -644,6 +645,25 @@ static int appMain(int argc, char** argv) {
         float skyLightStrength = 1.0f;
         double    skyLightAt   = -1.0;          // when it was last captured
         glm::vec3 skyLightSun{0.0f}, skyLightEye{0.0f};
+
+        // Custom shaders (CustomShader.hpp): every .fshader of the open project,
+        // compiled -- what materials naming one are drawn with, and what the
+        // scene's post stack runs. Scanned whole when the project changes, file
+        // by file as the asset poll sees them change.
+        customshader::Library shaderLib;
+        std::string           shaderLibProject = "\x01";   // never a real path
+        // The textures their parameters name, held so the asset database's
+        // weak cache keeps them between frames.
+        std::unordered_map<AssetId, std::shared_ptr<Texture>> shaderTexCache;
+        const customshader::TextureLoader shaderTexture = [&](AssetId id) {
+            auto& t = shaderTexCache[id];
+            if (!t) t = assetDb.loadTexture(id);
+            return t;
+        };
+        // The scene's post stack: custom post shaders run in this order, each
+        // with its own values. Scene data ("postShaders" in the settings).
+        using PostShaderEntry = customshader::PostEntry;
+        std::vector<PostShaderEntry> postShaders;
         // The panorama at the brightness its file says, instead of normalised
         // to a common one (EnvironmentIBL, normalizeEquirect): a sky that is
         // MEANT to be dim or bright -- a World from Blender, which the exporter
@@ -3444,8 +3464,35 @@ static int appMain(int argc, char** argv) {
         // Either window has the keyboard: Space, Del, S, the arrows are the
         // song's or the film's then, not the scene's.
         auto songOwnsKeys = [&] { return songPanel.hasKeyboard() || filmPanel.hasKeyboard(); };
+        // The Shader Editor (ShaderEditor.hpp): custom shaders for materials and
+        // the post stack, as code or as node graphs. Its keys are its own while
+        // it has the focus (Ctrl+Z undoes the shader, not the scene).
+        bool showShaderEditor = false;
+        ShaderEditor shaderEditor({shaderLib, assetDb,
+            [&] {
+                return currentProject.empty()
+                           ? std::string()
+                           : std::filesystem::path(currentProject).parent_path().generic_string();
+            },
+            shaderTexture, [&] { return gui.monoFont(); }});
+        auto shaderOwnsKeys = [&] { return shaderEditor.ownsKeys(); };
+        const std::function<void(AssetId)> editShaderFn = [&](AssetId id) {
+            showShaderEditor = true;
+            shaderEditor.open(id);
+        };
+        // A new shader for a material (the Materials panel) or for the post
+        // stack (the Post panel), from the plain template, opened for editing.
+        const std::function<AssetId(const std::string&)> newMaterialShaderFn =
+            [&](const std::string& name) {
+                return shaderEditor.create(customshader::Kind::Surface, name + " shader", 0, false);
+            };
+        const std::function<AssetId(const std::string&)> newPostShaderFn =
+            [&](const std::string& name) {
+                return shaderEditor.create(customshader::Kind::Post, name, 0, false);
+            };
 #else
         auto songOwnsKeys = [] { return false; };
+        auto shaderOwnsKeys = [] { return false; };
 #endif
         // The Synth components' players. After `audio`, like every voice.
         SynthSystem synths;
@@ -4087,6 +4134,28 @@ static int appMain(int argc, char** argv) {
         addF("iblIntensity", iblIntensity);    addB("iblAbsolute", iblAbsolute);
         addB("skyLight", skyLightOn);          addF("skyLightStrength", skyLightStrength);
         addB("skyLightReal", skyLightReal);
+        // The custom post stack, as a list: shader GUID, on/off, values.
+        tunables.push_back({"postShaders",
+            [&](nlohmann::json& j) {
+                nlohmann::json a = nlohmann::json::array();
+                for (const PostShaderEntry& e : postShaders)
+                    a.push_back({{"shader", e.shader.toString()}, {"enabled", e.enabled},
+                                 {"values", customshader::valuesJson(e.values)}});
+                j["postShaders"] = a;
+            },
+            [&](const nlohmann::json& j) {
+                postShaders.clear();
+                const auto it = j.find("postShaders");
+                if (it == j.end() || !it->is_array()) return;
+                for (const auto& o : *it) {
+                    if (!o.is_object()) continue;
+                    PostShaderEntry e;
+                    e.shader  = AssetId::fromString(o.value("shader", std::string()));
+                    e.enabled = o.value("enabled", true);
+                    if (o.contains("values")) e.values = customshader::valuesFromJson(o["values"]);
+                    if (e.shader.valid()) postShaders.push_back(std::move(e));
+                }
+            }});
         // Volumetric fog. Every knob of it is scene data: where the bank stands,
         // how thick it is and how its noise moves are things the world's author
         // decided, so they travel with the world -- only `volFogSteps` and
@@ -9133,6 +9202,7 @@ static int appMain(int argc, char** argv) {
             {"World",    "Post processing",    nullptr, &showPost},
             {"World",    "Shadows & reflections", nullptr, &showShadows},
             {"World",    "Environment",        nullptr, &showEnv},
+            {"World",    "Shader Editor",      nullptr, &showShaderEditor},
             {"World",    "Advanced nature",    nullptr, &showNature},
             {"Planting", "Vegetation",         nullptr, &showVegetation},
             {"Planting", "Scatter",            nullptr, &showScatter},
@@ -9234,6 +9304,7 @@ static int appMain(int argc, char** argv) {
             {"World",    "Post processing",    "Post processing",    &showPost},
             {"World",    "Shadows & reflections", "Shadows & reflections", &showShadows},
             {"World",    "Environment",        "Environment",        &showEnv},
+            {"World",    "Shader Editor",      "Shader Editor###ShaderEditor", &showShaderEditor},
             {"World",    "Advanced nature",    "Advanced nature",    &showNature},
             {"Planting", "Vegetation",         "Vegetation",         &showVegetation},
             {"Planting", "Scatter",            "Scatter",            &showScatter},
@@ -9926,13 +9997,47 @@ static int appMain(int argc, char** argv) {
             // shows up while you work, and while Play is running you are not
             // editing files -- Stop picks up everything that changed meanwhile on
             // the very next scan.
+            // The custom shaders of a project just opened (the player's too):
+            // compiled before its first frame draws a material that names one.
+            if (shaderLibProject != currentProject) {
+                shaderLib.scan(assetDb);
+                shaderLibProject = currentProject;
+#ifndef FITZEL_PLAYER
+                // FITZEL_SHADER_EDIT="<shader name>[|code][|full]": the Shader
+                // Editor open on that shader once the project is in -- for
+                // screenshots and harnesses, which cannot click their way there.
+                // "|code" shows a graph shader's generated code instead of its
+                // canvas, "|full" puts it where the 3D view was.
+                if (const char* want = std::getenv("FITZEL_SHADER_EDIT")) {
+                    const std::string spec = want;
+                    const std::string name = spec.substr(0, spec.find('|'));
+                    for (customshader::Kind k : {customshader::Kind::Surface, customshader::Kind::Post})
+                        for (const customshader::Library::Entry* e : shaderLib.list(k))
+                            if (e->asset.name == name) {
+                                editShaderFn(e->asset.id);
+                                shaderEditor.showCode(spec.find("|code") != std::string::npos);
+                                // "|full": in the 3D view's area, at its size.
+                                if (spec.find("|full") != std::string::npos)
+                                    areas::showInstead("Shader Editor###ShaderEditor", "Scene");
+                                std::printf("[Fitzel] FITZEL_SHADER_EDIT: %s\n", name.c_str());
+                            }
+                }
+#endif
+            }
             if (now >= nextAssetPoll && !playMode) {
                 FZ_ZONE("assets (0.5s poll)");
                 nextAssetPoll = now + 0.5;
                 const std::vector<AssetChange> changes = assetDb.pollChanges();
                 bool materialsChanged = false;
-                for (const AssetChange& ch : changes)
+                for (const AssetChange& ch : changes) {
                     if (ch.type == AssetType::Material) materialsChanged = true;
+                    // A shader file written (by the editor's Save, or from
+                    // outside): compiled again, its materials pick it up.
+                    if (ch.type == AssetType::Shader) {
+                        if (ch.kind == AssetChange::Kind::Removed) shaderLib.remove(ch.id);
+                        else shaderLib.reload(assetDb, ch.id);
+                    }
+                }
                 if (materialsChanged && !currentProject.empty())
                     loadProjectMaterials(
                         std::filesystem::path(currentProject).parent_path()
@@ -10457,7 +10562,7 @@ static int appMain(int argc, char** argv) {
 
             // Undo / redo: Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z. Suppressed while a
             // text field has focus (so typing a name doesn't undo the scene).
-            if (!playMode && !ImGui::GetIO().WantTextInput && !songOwnsKeys()) {
+            if (!playMode && !ImGui::GetIO().WantTextInput && !songOwnsKeys() && !shaderOwnsKeys()) {
                 const bool ctrl  = input.isKeyDown(GLFW_KEY_LEFT_CONTROL) ||
                                    input.isKeyDown(GLFW_KEY_RIGHT_CONTROL);
                 const bool shift = input.isKeyDown(GLFW_KEY_LEFT_SHIFT) ||
@@ -14503,13 +14608,13 @@ static int appMain(int argc, char** argv) {
                     // clears what is selected in the picture. And never while a
                     // field (an Inspector value, a name) is being edited: there
                     // Del deletes a character.
-                    if (sel.valid() && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() &&
+                    if (sel.valid() && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() && !shaderOwnsKeys() &&
                         !imageEditor.hasKeyboard() && !waveEditor.hasKeyboard() &&
                         !ImGui::GetIO().WantTextInput &&
                         !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete))
                         deleteSelection();
                     // Ctrl+J: the selected meshes become one (Blender's Join).
-                    if (sel.count() >= 2 && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() &&
+                    if (sel.count() >= 2 && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() && !shaderOwnsKeys() &&
                         !imageEditor.hasKeyboard() && !waveEditor.hasKeyboard() &&
                         !ImGui::GetIO().WantTextInput &&
                         !ImGui::IsAnyItemActive() && ImGui::GetIO().KeyCtrl &&
@@ -14666,7 +14771,8 @@ static int appMain(int argc, char** argv) {
                                   }});
 
             lookui::drawPostPanel({showPost, postLook, postFx, playMode,
-                                   post.autoExposureScale()});
+                                   post.autoExposureScale(),
+                                   &postShaders, &shaderLib, &assetDb, editShaderFn, newPostShaderFn});
             lookui::drawShadowsPanel({showShadows, postLook, renderer});
 
             lookui::drawWaterPanel({showWater, waterLevel, oceanSet, waveChoppy, whitecaps,
@@ -14758,6 +14864,7 @@ static int appMain(int argc, char** argv) {
             if (showWaveEditor) waveEditor.panel(showWaveEditor);
             procPanel.draw(showProcedural);
             behaviourPanel.draw(showBehaviour);
+            shaderEditor.draw(showShaderEditor);
 
             if (showHouses) {
                 houseui::drawPanel({
@@ -15881,7 +15988,8 @@ static int appMain(int argc, char** argv) {
             // assigned one via the Inspector; edits here update every mesh using it.
             materialsui::drawPanel({showMaterials, materials, document, entities,
                                     matSel, matFilter, sizeof(matFilter),
-                                    assetDb, videos, texSwatch});
+                                    assetDb, videos, texSwatch,
+                                    &shaderLib, editShaderFn, newMaterialShaderFn});
 
             // Model import: list glTF/GLB files under models/ and drop one into
             // the scene in front of the camera as a Model entity.
@@ -15947,7 +16055,8 @@ static int appMain(int argc, char** argv) {
                                  [&](const std::string& file) {
                                      showWaveEditor = true;
                                      waveEditor.open(file);
-                                 }});
+                                 },
+                                 editShaderFn});
             }
 
 
@@ -16815,7 +16924,9 @@ static int appMain(int argc, char** argv) {
                                      return it->second.first;
                                  },
                                  [&](int id) { return woundBook.of(id); },
-                                 /*lightMarkers=*/!showIcons},
+                                 /*lightMarkers=*/!showIcons,
+                                 // Custom shaders: their programs and textures.
+                                 &shaderLib, shaderTexture},
                                 submitScratch);
             // ...and the holes scripts threw, in the same frame's materials.
             decalSys.submitThrown(renderer, submitScratch.gpuMats, materials, document, entities,
@@ -17288,6 +17399,12 @@ static int appMain(int argc, char** argv) {
                 else
                     cloudShadowInfo().mtnOn = false;
                 applyCloudShadow(lit);
+                // The custom surface shaders are lit.frag too: the same frame
+                // state, and their clock.
+                shaderLib.forEachProgram(customshader::Kind::Surface, [&](Shader& s) {
+                    applyCloudShadow(s);
+                    s.setFloat("fz_Time", static_cast<float>(now));
+                });
             }
             {
                 FZ_GPU_ZONE("GPU shadows");
@@ -18486,6 +18603,31 @@ static int appMain(int argc, char** argv) {
                 taaPrevVPRelv = relUnjittered.viewProj;
                 taaPrevEyev  = camPos;
                 taaHavePrevv = useTaa;
+                // The scene's own post shaders, in their order -- with the rest
+                // of the effects: a view mode or a pane with Post FX off runs
+                // none of them.
+                pp.time = static_cast<float>(now);
+                {
+                    static std::vector<std::shared_ptr<Texture>> postShaderTex;
+                    postShaderTex.clear();
+                    std::vector<PostChain::UserPass> passes;
+                    const bool paneFx = shadeFull && (xt ? xPostFx : (playMode || firstPostFx));
+                    for (const PostShaderEntry& e : postShaders) {
+                        const customshader::Library::Entry* en = paneFx && e.enabled ? shaderLib.find(e.shader)
+                                                                                     : nullptr;
+                        if (!en || !en->ok() || en->asset.kind != customshader::Kind::Post) continue;
+                        PostChain::UserPass up;
+                        up.program = en->program.get();
+                        up.display = en->asset.stage == customshader::PostStage::Display;
+                        const customshader::Values* vals = &e.values;
+                        up.params = [&, en, vals](const Shader& s) {
+                            customshader::Library::applyToProgram(*en, *vals, s,
+                                customshader::kPostFirstTextureUnit, shaderTexture, postShaderTex);
+                        };
+                        passes.push_back(std::move(up));
+                    }
+                    post.setUserPasses(std::move(passes));
+                }
                 FZ_GPU_ZONE("GPU post (bloom/blur)");
                 post.run(hdrRT, pp, fsQuad);
                 // What the script put on the lens: stepped once a frame, over each

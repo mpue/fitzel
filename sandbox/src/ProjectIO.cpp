@@ -19,6 +19,7 @@
 #include <fitzel/asset/Vfs.hpp>
 
 #include "CameraTexture.hpp"   // camtex::save / load
+#include "CustomShader.hpp"    // a material's shader values
 #include "GameSettings.hpp"
 #include "PropertyMeta.hpp"
 
@@ -112,7 +113,22 @@ nlohmann::json materialJson(const MaterialDef& md) {
         m["ormMap"]  = md.ormTexId.toString();
         m["ormMean"] = vec2Json(md.ormMean);
     }
+    // A custom shader, and this material's values for it. Absent reads back as
+    // the standard material.
+    if (md.shaderId.valid()) {
+        m["shader"] = md.shaderId.toString();
+        if (!md.shaderValues.empty()) m["shaderValues"] = customshader::valuesJson(md.shaderValues);
+    }
     return m;
+}
+
+// A material's custom shader and its values (see materialJson), shared by the
+// two readers.
+void readShader(const nlohmann::json& m, MaterialDef& md) {
+    md.shaderId = (m.contains("shader") && m["shader"].is_string())
+                ? AssetId::fromString(m["shader"].get<std::string>()) : AssetId{};
+    md.shaderValues = m.contains("shaderValues") ? customshader::valuesFromJson(m["shaderValues"])
+                                                 : customshader::Values{};
 }
 
 // Serialise one material to <dir>/<name>-<guid8>.fmat (+ its .meta).
@@ -496,6 +512,7 @@ bool loadMaterialFile(Context& ctx, const std::string& file, MaterialDef& md) {
             md.emissionTexId = AssetId::fromString(m["emissionMap"].get<std::string>());
             if (md.emissionTexId.valid()) md.emissionTex = ctx.assetDb.loadTexture(md.emissionTexId);
         }
+        readShader(m, md);
     }
     return true;
 }
@@ -592,6 +609,7 @@ static void loadInlineMaterials(Context& ctx, const nlohmann::json& j) {
             md.opacityTexId = AssetId::fromString(m["opacityMap"].get<std::string>());
             if (md.opacityTexId.valid()) md.opacityTex = ctx.assetDb.loadTexture(md.opacityTexId);
         }
+        readShader(m, md);
         ctx.materials.push_back(std::move(md));
     }
     if (ctx.materials.empty()) ctx.seedDefaultMaterials();

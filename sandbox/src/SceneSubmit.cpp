@@ -128,7 +128,11 @@ void submit(const Context& c, Scratch& scratch) {
     scratch.clear();
     scratch.gpuMats.reserve(c.materials.size());
     for (const MaterialDef& md : c.materials) {
-        Material& m = scratch.gpuMats.emplace_back(c.lit);
+        // A custom shader's program when it has one that compiles; the plain
+        // lit program otherwise (none set, or it failed: the material keeps its
+        // standard look rather than vanishing).
+        fitzel::Shader* custom = c.shaders ? c.shaders->surfaceProgram(md.shaderId) : nullptr;
+        Material& m = scratch.gpuMats.emplace_back(custom ? *custom : c.lit);
         m.set("uWaterLevel", -1.0e4f)
          .set("uWetness", c.roadWetness)
          .set("uReflectivity", md.reflectivity)
@@ -202,6 +206,12 @@ void submit(const Context& c, Scratch& scratch) {
         // shared program hands the last painted object's flag to the next
         // thing drawn with the same shader.
         m.set("uMeshPaint", 0);
+        // The custom shader's parameters, this material's values (or their
+        // defaults), its textures on the units CustomShader.hpp reserves.
+        if (custom)
+            if (const customshader::Library::Entry* e = c.shaders->find(md.shaderId))
+                customshader::Library::applyToMaterial(*e, md.shaderValues, m, c.shaderTexture,
+                                                       scratch.shaderTex);
     }
     // Per-drawn-piece copies for the modelled meshes somebody has painted: the
     // layer textures and the flag are per OBJECT, while scratch.gpuMats is shared

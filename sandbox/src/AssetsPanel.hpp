@@ -66,6 +66,9 @@ struct Host {
     // Open a sound in the Wave editor (a sound's right-click menu, or a
     // double-click on it).
     std::function<void(const std::string& file)> editSound = {};
+    // Open a custom shader (.fshader) in the Shader Editor (its right-click
+    // menu, or a double-click on it).
+    std::function<void(fitzel::AssetId)> editShader = {};
 };
 
 void panel(EditorContext& ed, State& s, const Host& h);
