@@ -10003,11 +10003,12 @@ static int appMain(int argc, char** argv) {
                 shaderLib.scan(assetDb);
                 shaderLibProject = currentProject;
 #ifndef FITZEL_PLAYER
-                // FITZEL_SHADER_EDIT="<shader name>[|code][|full]": the Shader
-                // Editor open on that shader once the project is in -- for
-                // screenshots and harnesses, which cannot click their way there.
-                // "|code" shows a graph shader's generated code instead of its
-                // canvas, "|full" puts it where the 3D view was.
+                // FITZEL_SHADER_EDIT="<shader name>[|code][|full][|materials][|post]":
+                // the Shader Editor open on that shader once the project is in --
+                // for screenshots and harnesses, which cannot click their way
+                // there. "|code" shows a graph shader's generated code instead of
+                // its canvas, "|full" puts it where the 3D view was, "|materials"
+                // and "|post" open those panels on it too.
                 if (const char* want = std::getenv("FITZEL_SHADER_EDIT")) {
                     const std::string spec = want;
                     const std::string name = spec.substr(0, spec.find('|'));
@@ -10019,6 +10020,17 @@ static int appMain(int argc, char** argv) {
                                 // "|full": in the 3D view's area, at its size.
                                 if (spec.find("|full") != std::string::npos)
                                     areas::showInstead("Shader Editor###ShaderEditor", "Scene");
+                                // "|materials": the Materials panel on the first
+                                // material wearing it; "|post": the Post panel.
+                                if (spec.find("|materials") != std::string::npos) {
+                                    showMaterials = true;
+                                    for (std::size_t mi = 0; mi < materials.size(); ++mi)
+                                        if (materials[mi].shaderId == e->asset.id) {
+                                            matSel = static_cast<int>(mi);
+                                            break;
+                                        }
+                                }
+                                if (spec.find("|post") != std::string::npos) showPost = true;
                                 std::printf("[Fitzel] FITZEL_SHADER_EDIT: %s\n", name.c_str());
                             }
                 }

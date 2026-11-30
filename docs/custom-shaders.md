@@ -233,6 +233,12 @@ gedacht ist, Fehlerzeilen, Parameter, Datei- und Graph-Rundreise, gezeichnete Ku
 Post-Pässe (Bilder in den Ausgabeordner). `shadergraphcanvascheck`: die Graph-Leinwand
 und der Code-Editor mit simulierter Maus und Tastatur, ohne GPU.
 
-`FITZEL_SHADER_EDIT="<Shadername>[|code][|full]"` öffnet den Shader-Editor nach dem Laden
-eines Projekts auf diesem Shader (für Screenshots); `|code` zeigt bei einem Graph den
-erzeugten Code, `|full` legt den Editor in die Fläche der 3D-Ansicht.
+`FITZEL_SHADER_EDIT="<Shadername>[|code][|full][|materials][|post]"` öffnet den
+Shader-Editor nach dem Laden eines Projekts auf diesem Shader (für Screenshots); `|code`
+zeigt bei einem Graph den erzeugten Code, `|full` legt den Editor in die Fläche der
+3D-Ansicht, `|materials` öffnet das Materials-Panel auf dem ersten Material, das ihn
+trägt, `|post` das Post-Panel.
+
+Das Materials-Panel zeichnet die Vorschau eines Materials mit eigenem Shader ebenfalls mit
+dem Renderer (`ShaderPreview`); die Vorschau der übrigen Materialien bleibt
+`matpreview.frag`.
