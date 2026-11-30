@@ -1459,6 +1459,7 @@ void main() {
     vec3 albedo;
     vec3 terrainNrm = N; // terrain's perturbed normal (filled in layer mode)
     float texA = 1.0; // texture alpha, folded into the output alpha
+    float glassFilm = 0.0; // glass: how much of the pane its picture covers (below)
     // Taken out here, in uniform control flow, for the meadow below.
     float groundPx = length(fwidth(vRelPos.xz));
     if (uColorMode == 1) {
@@ -1498,6 +1499,12 @@ void main() {
     } else if (uColorMode == 2) {
         vec4 t = texture(uTexture, vUV);
         albedo = t.rgb * uTint; texA = t.a;
+        // Glass with a picture: the picture is a film ON the pane -- dust, grime,
+        // a smear -- lit like any other surface, its alpha how much of the pane
+        // it covers. The tint is then the glass's own colour, the one what is
+        // seen through takes (below), and the film's alpha is not the pane's:
+        // the pane stays whole where nothing lies on it.
+        if (uGlass == 1) { albedo = t.rgb; glassFilm = texA; texA = 1.0; }
     } else {
         albedo = uAlbedo;
     }
@@ -2023,6 +2030,7 @@ void main() {
     // it, and the alpha goes to 1 below: the background has been composited here
     // by hand, and letting the blend add it a second time is what makes glass
     // look like fog.
+    vec3 filmLit = color;   // the film on the pane, lit (laid on top below)
     if (uGlass == 1 && uHasSceneCopy == 1) {
         vec2 uvS = (gl_FragCoord.xy - uSceneCopyRect.xy)
                  / max(uSceneCopyRect.zw, vec2(1.0));
@@ -2056,7 +2064,8 @@ void main() {
         // Gentle on purpose -- a pane a centimetre thick is not a bottle, and a
         // response steep enough to make one out of the other turns every tinted
         // material black the moment somebody drags Thickness.
-        behind *= pow(max(albedo, vec3(0.002)),
+        vec3 through = (uColorMode == 2) ? pow(uTint, vec3(2.2)) : albedo;   // a film's glass: its tint
+        behind *= pow(max(through, vec3(0.002)),
                       vec3(1.0 + clamp(uGlassThickness, 0.0, 2.0) * 6.0));
         // The steep edge of a drop sends the light elsewhere: a dark rim. What
         // has dried leaves a faint grey bloom.
@@ -2078,6 +2087,9 @@ void main() {
         vec3  env  = reflectedRadiance(vWorldPos, R, rough, probeRadiance(R, rough));
         float fres = glassF0 + (1.0 - glassF0) * pow(1.0 - NoV, 5.0);
         color = mix(color, env, clamp(fres, 0.0, 1.0));
+        // The film lies on the glass: where it covers the pane it hides both what
+        // is behind and the mirror image, and shows itself in the lamps' light.
+        color = mix(color, filmLit, glassFilm);
     }
 
     // Emission: self-illumination added after lighting/reflection (so it isn't
@@ -2156,7 +2168,7 @@ void main() {
         // grazing angle -- and a pane that needed its opacity turned down as
         // well was two settings for one idea, with the one named "Glass" doing
         // the lesser half of it. Colour it with the albedo, not with alpha.
-        outA = (uHasSceneCopy == 1) ? 1.0 : clamp(F, 0.0, 1.0) * texA;
+        outA = (uHasSceneCopy == 1) ? 1.0 : mix(clamp(F, 0.0, 1.0) * texA, 1.0, glassFilm);
     }
     // Road edge fade: distance (in metres) from the nearest ribbon edge, ramped
     // over uRoadFade. Only active on the road material (uRoadFade > 0).

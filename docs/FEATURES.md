@@ -567,6 +567,10 @@ für Standbilder und ein Synthesizer für eigene Musik.
   manche wachsen zu Tropfen und laufen herunter, der Film trocknet wieder; das Glas bricht
   das Dahinterliegende durch jeden Tropfen. Gilt für Glas-Materialien, auch auf bewegten
   Objekten (die Fenster einer fahrenden Straßenbahn).
+- **Schmutz auf Glas**: Ein Glas-Material mit Textur trägt sie als Film auf der Scheibe --
+  ihre Farbe beleuchtet wie jede Oberfläche (Staub fängt nachts das Lampenlicht, statt nur
+  das Dahinterliegende abzudunkeln), ihr Alpha sagt, wie viel der Scheibe er bedeckt; was man
+  hindurch sieht, nimmt dann den Tint des Materials als Glasfarbe (`lit.frag`, `glassFilm`).
 - **Zwischensequenzen aus Lua mitten im Level**: ein Skript führt die Kamera
   (`game.setCameraPos`/`Dir`/`Fov`) und gibt sie danach mit `game.releaseCamera()` an den
   laufenden Spieler zurück, dessen Kapsel die ganze Zeit stehen blieb.
