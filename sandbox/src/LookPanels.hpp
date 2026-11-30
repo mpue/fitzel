@@ -60,6 +60,12 @@ struct EnvironmentPanelState {
     bool&                   iblSkybox;     // draw it as the sky background
     float&                  iblIntensity;
     bool&                   iblAbsolute;   // its own brightness, not normalised
+    // The sky light (Renderer::setSkyLight): the live sky lights the ambient
+    // when no HDRI does -- by day as bright as it really is (skyLightReal) or
+    // as the scene's tuned ambient -- times the strength.
+    bool&                   skyLight;
+    bool&                   skyLightReal;
+    float&                  skyLightStrength;
 };
 void drawEnvironmentPanel(const EnvironmentPanelState& s);
 

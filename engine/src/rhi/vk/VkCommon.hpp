@@ -54,6 +54,21 @@ struct FormatTable {
 
 bool isIntegerFormat(Format f);
 
+// The depth/stencil test's and a shadow sampler's comparison.
+inline VkCompareOp compareOf(CompareOp c) {
+    switch (c) {
+        case CompareOp::Never:        return VK_COMPARE_OP_NEVER;
+        case CompareOp::Less:         return VK_COMPARE_OP_LESS;
+        case CompareOp::Equal:        return VK_COMPARE_OP_EQUAL;
+        case CompareOp::LessEqual:    return VK_COMPARE_OP_LESS_OR_EQUAL;
+        case CompareOp::Greater:      return VK_COMPARE_OP_GREATER;
+        case CompareOp::NotEqual:     return VK_COMPARE_OP_NOT_EQUAL;
+        case CompareOp::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+        case CompareOp::Always:       return VK_COMPARE_OP_ALWAYS;
+    }
+    return VK_COMPARE_OP_LESS;
+}
+
 // Convert `count` texels from `src` (laid out as `from`) to `dst` (as `to`).
 // Any colour format to any colour format; depth to depth. Unknown pairs leave
 // `dst` zeroed.

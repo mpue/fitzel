@@ -22,6 +22,7 @@ uniform float uBias;      // horizon starts at this elevation (radians): self-sh
 uniform float uPower;     // contrast curve on the result
 uniform float uFadeStart; // view distance where AO begins to fade out
 uniform float uFadeEnd;   // ..and where it reaches zero
+uniform float uNoiseShift; // turns the dither per frame while TAA averages the frames (0 = fixed)
 
 const int   kDirections = 6; // screen-space marching directions
 const int   kSteps      = 5; // taps along each direction
@@ -88,7 +89,7 @@ void main() {
     float radiusUv  = clamp(uRadius * projScale, 2.0 * texel.y, 0.08);
     vec2  aspectFix = vec2(size.y / size.x, 1.0);
 
-    float noise = ign(gl_FragCoord.xy);
+    float noise = ign(gl_FragCoord.xy + uNoiseShift);
     float sinBias = sin(uBias);
     float aoSum = 0.0;
 

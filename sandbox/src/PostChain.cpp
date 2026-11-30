@@ -37,6 +37,7 @@ bool PostChain::init() {
     const Load loads[] = {
         {&m_ssao,       "assets/shaders/ssao.frag",       "ssao"},
         {&m_ssaoBlur,   "assets/shaders/ssaoblur.frag",   "ssao blur"},
+        {&m_aoApply,    "assets/shaders/aoapply.frag",    "ao apply"},
         {&m_bloomDown,  "assets/shaders/bloomdown.frag",  "bloom down"},
         {&m_bloomUp,    "assets/shaders/bloomup.frag",    "bloom up"},
         {&m_composite,  "assets/shaders/composite.frag",  "composite"},
@@ -83,6 +84,7 @@ void PostChain::resize(int w, int h) {
     using RT = fitzel::RenderTarget;
     m_ssaoRT     = RT(std::max(1, w / 2), std::max(1, h / 2));
     m_ssaoBlurRT = RT(std::max(1, w / 2), std::max(1, h / 2));
+    m_aoRT       = RT(w, h, RT::Format::RGBA16F);
     m_postRT     = RT(w, h, RT::Format::RGBA8);
     m_mbRT       = RT(w, h, RT::Format::RGBA8);
     m_taaRT[0]   = RT(w, h, RT::Format::RGBA16F);
@@ -153,15 +155,76 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     gpu.setCullEnabled(false);
     gpu.setBlendEnabled(false);
 
+    // --- SSAO: occlusion from the HDR depth buffer (half-res), laid onto the
+    //     frame BEFORE the temporal resolve (aoapply.frag says why). Skipped
+    //     while it would be multiplied by nothing. -------------------------
+    const fitzel::RenderTarget* lit = &hdr;
+    if (p.ssaoStrength > 0.0f) {
+        m_ssaoRT.bind();
+        gpu.clear(rhi::ClearColor);
+        m_ssao.bind();
+        hdr.bindDepthTexture(0);
+        m_ssao.setInt("uDepth", 0);
+        m_ssao.setMat4("uProjection", p.proj);
+        m_ssao.setMat4("uInvProjection", glm::inverse(p.proj));
+        m_ssao.setFloat("uRadius", p.ssaoRadius);
+        m_ssao.setFloat("uBias", p.ssaoBias);
+        m_ssao.setFloat("uPower", p.ssaoPower);
+        // Distance fade: depth precision toward the horizon isn't worth an AO term,
+        // and the far field reads better hazy than dirty.
+        m_ssao.setFloat("uFadeStart", 60.0f);
+        m_ssao.setFloat("uFadeEnd", 160.0f);
+        // A different turn of the march each frame when TAA averages them --
+        // six directions a frame become dozens -- and a fixed one without.
+        m_ssao.setFloat("uNoiseShift",
+                        p.taa ? 5.588238f * static_cast<float>(p.frame % 64u) : 0.0f);
+        fsQuad.draw();
+
+        // --- SSAO denoise: depth-aware blur, so the dither resolves without
+        //     dragging occlusion across silhouettes ----------------------------
+        m_ssaoBlurRT.bind();
+        gpu.clear(rhi::ClearColor);
+        m_ssaoBlur.bind();
+        m_ssaoRT.bindColorTexture(0);  m_ssaoBlur.setInt("uAO", 0);
+        hdr.bindDepthTexture(1);       m_ssaoBlur.setInt("uDepth", 1);
+        m_ssaoBlur.setVec2("uTexel", {1.0f / m_ssaoRT.width(), 1.0f / m_ssaoRT.height()});
+        m_ssaoBlur.setFloat("uNear", p.nearPlane);
+        m_ssaoBlur.setFloat("uFar", p.farPlane);
+        m_ssaoBlur.setInt("uOrtho", p.ortho ? 1 : 0);
+        m_ssaoBlur.setFloat("uDepthSigma", 0.4f);
+        fsQuad.draw();
+
+        // --- ...brought up to full resolution against the depth, sun-aware,
+        //     and multiplied into the frame -------------------------------
+        m_aoRT.bind();
+        m_aoApply.bind();
+        hdr.bindColorTexture(0);           m_aoApply.setInt("uHdr", 0);
+        m_ssaoBlurRT.bindColorTexture(1);  m_aoApply.setInt("uAO", 1);
+        hdr.bindDepthTexture(2);           m_aoApply.setInt("uDepth", 2);
+        m_aoApply.setVec2("uAoSize", {static_cast<float>(m_ssaoBlurRT.width()),
+                                      static_cast<float>(m_ssaoBlurRT.height())});
+        m_aoApply.setFloat("uNear", p.nearPlane);
+        m_aoApply.setFloat("uFar", p.farPlane);
+        m_aoApply.setInt("uOrtho", p.ortho ? 1 : 0);
+        m_aoApply.setFloat("uAoStrength", p.ssaoStrength);
+        applySunShadows(m_aoApply, p.shadows, p.camPos, p.viewForward);
+        m_aoApply.setFloat("uAoSunlitShare", p.shadows ? p.aoSunlitShare : 1.0f);
+        m_aoApply.setVec3("uAoSunDir", p.sunDir);
+        m_aoApply.setMat4("uInvViewProj", glm::inverse(p.viewProj));
+        fsQuad.draw();
+        lit = &m_aoRT;
+    }
+
+
     // --- Temporal anti-aliasing: the jittered frame into the running history.
     //     Everything after reads the resolve instead of the raw frame -- bloom
     //     and the meter too, or they would flicker with the jitter. -----------
-    const fitzel::RenderTarget* scene = &hdr;
+    const fitzel::RenderTarget* scene = lit;
     if (p.taa) {
         const int next = 1 - m_taaCur;
         m_taaRT[next].bind();
         m_taa.bind();
-        hdr.bindColorTexture(0);              m_taa.setInt("uCur", 0);
+        lit->bindColorTexture(0);             m_taa.setInt("uCur", 0);
         m_taaRT[m_taaCur].bindColorTexture(1); m_taa.setInt("uHistory", 1);
         hdr.bindDepthTexture(2);              m_taa.setInt("uDepth", 2);
         gpu.bindTexture(3, m_motionTex);       m_taa.setInt("uMotion", 3);
@@ -181,41 +244,6 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
         m_taaValid = false;   // what is in there now would be stale when it returns
     }
     m_motionThisFrame = false;
-
-    // --- SSAO: occlusion from the HDR depth buffer (half-res) ---------------
-    // Skipped while it would be multiplied by nothing: the composite mixes it in
-    // by uAoStrength, so what the target still holds is never seen.
-    if (p.ssaoStrength > 0.0f) {
-        m_ssaoRT.bind();
-        gpu.clear(rhi::ClearColor);
-        m_ssao.bind();
-        hdr.bindDepthTexture(0);
-        m_ssao.setInt("uDepth", 0);
-        m_ssao.setMat4("uProjection", p.proj);
-        m_ssao.setMat4("uInvProjection", glm::inverse(p.proj));
-        m_ssao.setFloat("uRadius", p.ssaoRadius);
-        m_ssao.setFloat("uBias", p.ssaoBias);
-        m_ssao.setFloat("uPower", p.ssaoPower);
-        // Distance fade: depth precision toward the horizon isn't worth an AO term,
-        // and the far field reads better hazy than dirty.
-        m_ssao.setFloat("uFadeStart", 60.0f);
-        m_ssao.setFloat("uFadeEnd", 160.0f);
-        fsQuad.draw();
-
-        // --- SSAO denoise: depth-aware blur, so the dither resolves without
-        //     dragging occlusion across silhouettes ----------------------------
-        m_ssaoBlurRT.bind();
-        gpu.clear(rhi::ClearColor);
-        m_ssaoBlur.bind();
-        m_ssaoRT.bindColorTexture(0);  m_ssaoBlur.setInt("uAO", 0);
-        hdr.bindDepthTexture(1);       m_ssaoBlur.setInt("uDepth", 1);
-        m_ssaoBlur.setVec2("uTexel", {1.0f / m_ssaoRT.width(), 1.0f / m_ssaoRT.height()});
-        m_ssaoBlur.setFloat("uNear", p.nearPlane);
-        m_ssaoBlur.setFloat("uFar", p.farPlane);
-        m_ssaoBlur.setInt("uOrtho", p.ortho ? 1 : 0);
-        m_ssaoBlur.setFloat("uDepthSigma", 0.4f);
-        fsQuad.draw();
-    }
 
     // --- Bloom pyramid: threshold + downsample, then tent-upsample the levels
     //     back on top of each other (additive) -----------------------------
@@ -312,9 +340,6 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     m_composite.setFloat("uFocusNear", p.dofNear);
     m_composite.setFloat("uFocusFar", p.dofFar);
     m_composite.setFloat("uDofMax", p.dofMax);
-    m_ssaoBlurRT.bindColorTexture(2);
-    m_composite.setInt("uAO", 2);
-    m_composite.setFloat("uAoStrength", p.ssaoStrength);
     // The bloom pyramid's top level: already thresholded and blurred, so the
     // composite only samples it (for the glow and the god rays).
     if (!m_bloom.empty()) m_bloom[0].bindColorTexture(3);
@@ -335,10 +360,6 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     m_composite.setFloat("uSplit", p.split);
     m_composite.setFloat("uVibrance", p.vibrance);
     m_composite.setInt("uCurve", p.curve);
-    applySunShadows(m_composite, p.shadows, p.camPos, p.viewForward);
-    m_composite.setFloat("uAoSunlitShare", p.shadows ? p.aoSunlitShare : 1.0f);
-    m_composite.setVec3("uAoSunDir", p.sunDir);
-    m_composite.setMat4("uInvViewProj", glm::inverse(p.viewProj));
     m_composite.setFloat("uVignette", p.vignette);
     m_composite.setFloat("uGrain", p.grain);
     m_composite.setFloat("uComic", p.comic);

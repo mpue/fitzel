@@ -205,6 +205,19 @@ public:
     void setEnvironmentIBL(const EnvironmentIBL* ibl, bool enabled, float intensity) {
         m_ibl = ibl; m_iblEnabled = enabled; m_iblIntensity = intensity;
     }
+    // The sky light: the live sky's irradiance and reflection, captured into a
+    // small EnvironmentIBL (EnvironmentIBL::captureSky), lighting the ambient of
+    // every lit surface where no HDRI and no baked grid does. The flat ambient
+    // knows only one colour for every direction, so whatever the sun did not
+    // reach came out as one flat tone: no sky-blue on what faces up, no darker
+    // ground bounce on what faces down, and no reflection of the sky along the
+    // rim of every surface. The light keeps the scene's own brightness -- its
+    // straight-up irradiance is scaled to the ambient the scene was tuned with,
+    // times `strength` -- and takes only its direction and colour from the sky.
+    void setSkyLight(const EnvironmentIBL* sky, bool enabled, float strength) {
+        m_skyIbl = sky; m_skyLightOn = enabled; m_skyStrength = strength;
+    }
+    bool skyLightActive() const;
     // Baked indirect light, sampled by world position (see LightGrid in the
     // sandbox and pathtrace::bakeProbes). Replaces the flat ambient term where
     // it covers: a probe under a bridge has no sky over it and says so, which
@@ -671,6 +684,9 @@ private:
     const EnvironmentIBL* m_ibl = nullptr;
     bool             m_iblEnabled  = false;
     float            m_iblIntensity = 1.0f;
+    const EnvironmentIBL* m_skyIbl = nullptr;   // see setSkyLight
+    bool             m_skyLightOn  = false;
+    float            m_skyStrength = 1.0f;
     float            m_exposure = 1.0f;
     int              m_vpWidth   = 1;
     int              m_vpHeight  = 1;

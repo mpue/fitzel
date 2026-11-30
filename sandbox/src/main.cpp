@@ -634,6 +634,16 @@ static int appMain(int argc, char** argv) {
         bool  iblEnabled   = false;
         bool  iblSkybox    = false;   // draw the HDRI as the sky background
         float iblIntensity = 1.0f;
+        // The sky light (Renderer::setSkyLight): the live sky, captured into a
+        // small cube every few hundred milliseconds, lights the ambient with its
+        // direction and colour wherever no HDRI and no light grid do. Scene
+        // settings; the strength scales the ambient the scene was tuned with.
+        EnvironmentIBL skyLight;
+        bool  skyLightOn       = true;
+        bool  skyLightReal     = true;    // by day as bright as the sky really is
+        float skyLightStrength = 1.0f;
+        double    skyLightAt   = -1.0;          // when it was last captured
+        glm::vec3 skyLightSun{0.0f}, skyLightEye{0.0f};
         // The panorama at the brightness its file says, instead of normalised
         // to a common one (EnvironmentIBL, normalizeEquirect): a sky that is
         // MEANT to be dim or bright -- a World from Blender, which the exporter
@@ -685,7 +695,11 @@ static int appMain(int argc, char** argv) {
         // of the ring mesh's edge (OceanRenderer.cpp), past it the far terrain
         // draws its own flat ones.
         constexpr float kOceanReach = 2500.0f;
-        RenderTarget reflectRT(640, 360);
+        // Both HDR, like the frame they are mirrored into: drawn linear (tonemap
+        // off) into eight bits, every highlight clipped at 1 -- the sun's glint
+        // in the lake came out a flat white patch no brighter than a cloud --
+        // and the dark half of the picture banded.
+        RenderTarget reflectRT(640, 360, RenderTarget::Format::RGBA16F);
         // Whether the lake drew a pixel lately: its reflection and refraction
         // are rendered only then (see OcclusionGate.hpp).
         OcclusionGate waterGate;
@@ -699,7 +713,7 @@ static int appMain(int argc, char** argv) {
         const bool occlusionAudit = std::getenv("FITZEL_OCCLUSION_AUDIT") != nullptr;
         long long auditFrames = 0, auditHidden = 0, auditWrong = 0, auditFrustum = 0, auditDrawn = 0;
         renderer.setOcclusionAudit(occlusionAudit);
-        RenderTarget refractRT(640, 360, RenderTarget::Format::RGBA8, /*depthTex=*/true);
+        RenderTarget refractRT(640, 360, RenderTarget::Format::RGBA16F, /*depthTex=*/true);
 
 #ifndef FITZEL_PLAYER
         // The animation graph editor's fade preview (GraphPanel.hpp).
@@ -4071,6 +4085,8 @@ static int appMain(int argc, char** argv) {
         addS("hdri", hdriLoaded);
         addB("ibl", iblEnabled);               addB("iblSkybox", iblSkybox);
         addF("iblIntensity", iblIntensity);    addB("iblAbsolute", iblAbsolute);
+        addB("skyLight", skyLightOn);          addF("skyLightStrength", skyLightStrength);
+        addB("skyLightReal", skyLightReal);
         // Volumetric fog. Every knob of it is scene data: where the bank stands,
         // how thick it is and how its noise moves are things the world's author
         // decided, so they travel with the world -- only `volFogSteps` and
@@ -11990,6 +12006,26 @@ static int appMain(int argc, char** argv) {
             // Lightning flash lights the scene briefly.
             light.color   += glm::vec3(0.8f, 0.85f, 1.0f) * (flash * 6.0f);
             light.ambient += glm::vec3(0.5f, 0.55f, 0.7f) * flash;
+            // The sky light's brightness. The ambient above is tuned by hand and
+            // runs about five times darker than a clear sky really is next to
+            // this sun (0.14 against the 0.7 a captured noon sky sends onto
+            // flat ground): everything the sun did not reach went near black.
+            // With the sky light on, by day the ambient is lifted to what the
+            // sky above actually sends -- read back from its capture, a capture
+            // or two late -- and never lowered: at night the hand-tuned
+            // moonlit fill is the brighter one and stays. Done here, on the one
+            // colour every shader takes, so grass, trees and water brighten in
+            // step with the surfaces the lit shader draws.
+            if (skyLightOn && !(iblEnabled && environment.valid())) {
+                const auto lum = [](const glm::vec3& c) {
+                    return glm::dot(c, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+                };
+                glm::vec3 skyUp;
+                const float amb = lum(light.ambient);
+                if (skyLightReal && skyLight.skyUpIrradiance(skyUp) && amb > 1e-6f)
+                    light.ambient *= std::max(1.0f, lum(skyUp) / amb);
+                light.ambient *= std::max(skyLightStrength, 0.0f);
+            }
             // Times what auto exposure applied a couple of frames ago: the
             // renderer's exposure is what the path tracer's capture reads, and a
             // render has to come out as bright as the viewport it was taken from.
@@ -15944,7 +15980,8 @@ static int appMain(int argc, char** argv) {
 
             // HDRI environment lighting (image-based lighting).
             lookui::drawEnvironmentPanel({showEnv, environment, assetDb, hdriLoaded, hdriAbsPath,
-                                          iblEnabled, iblSkybox, iblIntensity, iblAbsolute});
+                                          iblEnabled, iblSkybox, iblIntensity, iblAbsolute,
+                                          skyLightOn, skyLightReal, skyLightStrength});
 
             // The Vehicle and Glider windows live with their tools (VehicleTool.cpp,
             // GliderTool.cpp); the drive and flight themselves are main's.
@@ -17419,6 +17456,39 @@ static int appMain(int argc, char** argv) {
             }
 #endif
 
+            // The sky light: the background as it is now, convolved into the
+            // ambient (EnvironmentIBL::captureSky). Recaptured when the sun has
+            // moved, the eye has travelled far (the clouds have parallax), or
+            // a few hundred milliseconds have passed (the clouds drift) -- a
+            // fraction of a millisecond each time, at 64 texels a face. Not
+            // while an HDRI lights the scene: that one is the ambient then.
+            {
+                const bool hdriLights = iblEnabled && environment.valid();
+                const bool wantSky = skyLightOn && !hdriLights;
+                if (wantSky) {
+                    const glm::vec3 eyeNow = camera.position();
+                    const bool stale = skyLightAt < 0.0 || now - skyLightAt > 0.35 ||
+                                       now < skyLightAt ||
+                                       glm::dot(light.direction, skyLightSun) < 0.99999f ||
+                                       glm::length(eyeNow - skyLightEye) > 200.0f;
+                    if (stale) {
+                        FZ_GPU_ZONE("GPU sky light");
+                        skyLight.captureSky(
+                            [&](const glm::mat4& ivp, const glm::vec3& eye) {
+                                drawBackground(ivp, eye, false);
+                            },
+                            eyeNow, light.color * std::max(light.direction.y, 0.0f));
+                        skyLightAt  = now;
+                        skyLightSun = light.direction;
+                        skyLightEye = eyeNow;
+                    }
+                }
+                // Strength and the sky's real brightness are in light.ambient
+                // already (see the day/night block), which the lit shader
+                // scales its sky to.
+                renderer.setSkyLight(&skyLight, wantSky, 1.0f);
+            }
+
             // Instanced 3D trees for a given view (used by the main pass and the
             // water reflection, so trees mirror in the water). Two-sided.
 
@@ -17745,8 +17815,8 @@ static int appMain(int argc, char** argv) {
                         }
                     }
                     if (reflectRT.width() != reflW || reflectRT.height() != reflH) {
-                        reflectRT = RenderTarget(reflW, reflH);
-                        refractRT = RenderTarget(reflW, reflH, RenderTarget::Format::RGBA8,
+                        reflectRT = RenderTarget(reflW, reflH, RenderTarget::Format::RGBA16F);
+                        refractRT = RenderTarget(reflW, reflH, RenderTarget::Format::RGBA16F,
                                                  /*depthTex=*/true);
                     }
                 }
@@ -18455,7 +18525,12 @@ static int appMain(int argc, char** argv) {
               // the edges' aliasing).
               const bool upscaled = rw < paneW;
               const float sharp = useTaa ? postLook.taaSharpen : (upscaled ? 0.35f : 0.0f);
-              post.present(fsQuad, postLook.fxaaEnabled && !useTaa,
+              // Where TAA was asked for but cannot run (split screen, a
+              // non-textured view mode), FXAA stands in: the graphics settings
+              // switch FXAA off whenever TAA is on, and those panes were left
+              // with no anti-aliasing at all.
+              const bool fxaa = (postLook.fxaaEnabled || postLook.taaEnabled) && !useTaa;
+              post.present(fsQuad, fxaa,
                            upscaled ? std::min(1.0f, sharp + 0.25f) : sharp, upscaled); }
 #ifndef FITZEL_PLAYER
             // A further view is finished here: its grid goes on now, while its

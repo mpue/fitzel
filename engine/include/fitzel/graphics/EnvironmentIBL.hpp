@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
+
+#include <glm/glm.hpp>
 
 #include "fitzel/graphics/Shader.hpp"
 #include "fitzel/rhi/Types.hpp"
@@ -51,6 +54,31 @@ public:
     // Drop the maps: valid() is false until the next load().
     void unload() { deleteMaps(); m_exposureScale = 1.0f; }
 
+    // --- The sky light ------------------------------------------------------
+    // The same three maps built from a LIVE sky instead of a file: `drawSky`
+    // draws the sky into whatever target is bound, through the camera
+    // `invViewProj` from `eye` (the signature of Renderer::SkyDrawer), and is
+    // called once per cube face. Below the horizon the sky has nothing real to
+    // show (haze, or black), and a surface facing down sees the GROUND: that half
+    // is replaced by a lambertian ground of `groundAlbedo`, lit by the sky above
+    // it and by `sunIrradiance` (the sun's colour times the cosine it falls on
+    // flat ground at, in the units the sky is drawn in).
+    //
+    // Small on purpose -- a 64-texel radiance cube, 16-texel irradiance, a
+    // 64-texel prefilter -- because a sky light is what every surface is lit
+    // with, not something to be looked at: a fraction of a millisecond, cheap
+    // enough to redo whenever the sun or the clouds have moved. Leaves the
+    // caller's framebuffer, viewport, program and render state as it found them.
+    using SkyDrawer = std::function<void(const glm::mat4& invViewProj, const glm::vec3& eye)>;
+    bool captureSky(const SkyDrawer& drawSky, const glm::vec3& eye,
+                    const glm::vec3& sunIrradiance, float groundAlbedo = 0.2f);
+    // What the captured sky sends onto a surface facing straight up (its
+    // irradiance, in the units the sky is drawn in), as of a capture or two ago:
+    // read back without stalling, so the CPU can light what does not go through
+    // the lit shader (grass, trees, water) as brightly as the sky does. False
+    // until the first read-back has landed.
+    bool skyUpIrradiance(glm::vec3& out);
+
     void bindIrradiance(std::uint32_t unit) const; // diffuse ambient
     void bindPrefilter(std::uint32_t unit) const;  // specular (mipped by roughness)
     void bindEnvCube(std::uint32_t unit) const;    // raw radiance, for the skybox
@@ -69,6 +97,22 @@ private:
     Shader m_toCube;      // equirectangular -> cubemap
     Shader m_irradiance;  // diffuse convolution
     Shader m_prefilterSh; // GGX specular prefilter
+    Shader m_ground;      // the sky light's ground, over the lower half (captureSky)
+
+    // One radiance/irradiance/prefilter pass over all six faces of `cube` at
+    // `mip`, with `sh` bound; false if the capture framebuffer is incomplete.
+    bool renderFaces(const Shader& sh, rhi::TextureHandle cube, int size, int mip);
+    // The convolutions of m_envCube into m_irradMap and m_prefilter.
+    bool convolve(int envSize, int prefilterSize, float irradianceLod, float irradianceStep);
+    // Whether the maps were made by captureSky (sizes differ from load()'s).
+    bool m_skyMaps = false;
+    // The sky's straight-up irradiance, read back through a small ring.
+    static constexpr int kUpRing = 3;
+    rhi::BufferHandle m_upBuf[kUpRing];
+    rhi::FenceHandle  m_upFence[kUpRing];
+    int       m_upWrite = 0;
+    bool      m_upKnown = false;
+    glm::vec3 m_upIrr{0.0f};
 
     rhi::VertexArrayHandle m_cubeVao;
     rhi::BufferHandle      m_cubeVbo;

@@ -151,6 +151,11 @@ void GlDevice::applySampler(GLenum target, const SamplerDesc& s) {
     if (m_caps.maxAnisotropy > 1.0f)
         glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY,
                         std::clamp(s.anisotropy, 1.0f, m_caps.maxAnisotropy));
+    glTexParameteri(target, GL_TEXTURE_COMPARE_MODE,
+                    s.compare ? GL_COMPARE_REF_TO_TEXTURE : GL_NONE);
+    if (s.compare)
+        glTexParameteri(target, GL_TEXTURE_COMPARE_FUNC,
+                        static_cast<GLint>(compareOp(s.compareOp)));
 #ifndef __EMSCRIPTEN__
     if (s.wrapU == Wrap::ClampToBorder || s.wrapV == Wrap::ClampToBorder ||
         s.wrapW == Wrap::ClampToBorder) {

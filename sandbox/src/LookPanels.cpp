@@ -557,6 +557,36 @@ void drawEnvironmentPanel(const EnvironmentPanelState& s) {
         ImGui::EndDisabled();
         ImGui::TextDisabled("Lights surfaces from the panorama\n"
                             "(diffuse irradiance + specular).");
+
+        ImGui::SeparatorText("Sky light");
+        const bool hdriLights = s.iblEnabled && s.environment.valid();
+        ImGui::BeginDisabled(hdriLights);
+        ImGui::Checkbox("Ambient from the sky", &s.skyLight);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("The sky as it is now -- its colour, its clouds, the\n"
+                              "ground under the horizon -- lights everything the\n"
+                              "sun does not reach: faces turned up go sky-blue,\n"
+                              "faces turned down take the ground's bounce, and\n"
+                              "every surface mirrors the sky along its rim.\n"
+                              "Off: one flat ambient colour for every direction.\n"
+                              "A baked light grid still wins where it lies.");
+        ImGui::BeginDisabled(!s.skyLight);
+        ImGui::Checkbox("As bright as the real sky", &s.skyLightReal);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("By day the shade is lit as brightly as the sky\n"
+                              "above really lights it -- about five times the\n"
+                              "old flat ambient, which left shadows near black.\n"
+                              "At night the scene's own moonlit fill stays.\n"
+                              "Off: the sky gives direction and colour only, at\n"
+                              "the brightness the scene's ambient was tuned to.\n"
+                              "(A room with no light grid sees no sky: turn this\n"
+                              "off there, or bake the grid.)");
+        ImGui::SliderFloat("Strength", &s.skyLightStrength, 0.0f, 3.0f, "%.2f");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Scales the sky light (the ambient), 1 = as is.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (hdriLights) ImGui::TextDisabled("(the HDRI lights the scene)");
     }
     ImGui::End();
 }

@@ -40,8 +40,9 @@ vec3 toOutput(vec3 c) {
     return c;
 }
 
-// Shadows (cascaded).
-uniform sampler2DArray uShadowMap;
+// Shadows (cascaded). A shadow sampler: every read compares, 1 = lit, and the
+// hardware filters the four texels around the point (CascadedShadowMap.cpp).
+uniform sampler2DArrayShadow uShadowMap;
 uniform mat4  uLightSpace[MAX_CASCADES];
 uniform float uCascadeSplits[MAX_CASCADES];
 uniform int   uCascadeCount;
@@ -201,7 +202,7 @@ vec3 bakedIrradiance(vec3 wp, vec3 n) {
 }
 
 // Image-based lighting from an HDRI (diffuse irradiance + specular prefilter).
-uniform int         uUseIBL;         // 1 = light ambient from the HDRI
+uniform int         uUseIBL;         // 1 = light ambient from the HDRI, 2 = from the live sky
 #ifndef FITZEL_WEB
 uniform samplerCube uIrradiance;     // diffuse convolution
 #endif
@@ -209,13 +210,17 @@ uniform samplerCube uPrefilter;      // specular, mipped by roughness
 uniform float       uPrefilterMaxLod;
 uniform float       uIBLIntensity;
 
-// Karis' analytic environment BRDF (split-sum approximation, no LUT texture).
-vec3 envBRDFApprox(vec3 F0, float rough, float NoV) {
+// Karis' analytic environment BRDF (split-sum approximation, no LUT texture):
+// the scale and bias on F0 of the specular lobe's directional albedo.
+vec2 envBRDFTerms(float rough, float NoV) {
     const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
     const vec4 c1 = vec4( 1.0,  0.0425,  1.040, -0.04);
     vec4 r = rough * c0 + c1;
     float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
-    vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return vec2(-1.04, 1.04) * a004 + r.zw;
+}
+vec3 envBRDFApprox(vec3 F0, float rough, float NoV) {
+    vec2 ab = envBRDFTerms(rough, NoV);
     return F0 * ab.x + ab.y;
 }
 
@@ -760,8 +765,32 @@ float shadowTexelWorld(int layer) {
     return 2.0 / max(scale * float(textureSize(uShadowMap, 0).x), 1.0e-4);
 }
 
+// The PCF kernel along one axis: a tent of radius 3.5 texels centred on the
+// lookup, over the eight texels it can touch, paired into four bilinear taps
+// (a pair of neighbouring texels with weights a, b is exactly one hardware tap
+// at b / (a + b) between their centres, weighted a + b). `t` is the lookup in
+// texel-centre units. Out: the taps' offsets from the texel `base` in the same
+// units, their weights, and their sum.
+void pcfAxis(float t, out float base, out vec4 off, out vec4 w) {
+    base = floor(t);
+    float f = t - base;
+    // tent weights of texels base-3 .. base+4 (distance k - f from the centre)
+    float w0 = max(0.0, 0.5 - f), w1 = 1.5 - f, w2 = 2.5 - f, w3 = 3.5 - f;
+    float w4 = 2.5 + f, w5 = 1.5 + f, w6 = 0.5 + f, w7 = max(0.0, f - 0.5);
+    w   = vec4(w0 + w1, w2 + w3, w4 + w5, w6 + w7);
+    off = vec4(-3.0, -1.0, 1.0, 3.0) + vec4(w1, w3, w5, w7) / w;
+}
+
 // One cascade's PCF lookup at an already normal-offset world position.
-float shadowPcf(int layer, vec3 wp, float ndl, float rot) {
+//
+// Sixteen hardware-compared taps -- each already a bilinear 2x2 of comparisons
+// -- weighted into a separable tent seven texels wide: a smooth penumbra with
+// no noise in it. The kernel before was twenty-five point reads on a grid
+// rotated per pixel, which made a dither TAA had to blur into a gradient: with
+// TAA off (split screen, a non-textured view mode, the camera textures) every
+// shadow edge stayed hatched, and with it on the edges crawled while the camera
+// moved. Same width as that kernel, so shadows keep their softness.
+float shadowPcf(int layer, vec3 wp, float ndl) {
     vec4 lsPos = uLightSpace[layer] * vec4(wp, 1.0);
     vec3 proj  = lsPos.xyz / lsPos.w * 0.5 + 0.5;
     // Outside the cascade: unshadowed. Read on, the lookup clamps to the map's
@@ -775,26 +804,28 @@ float shadowPcf(int layer, vec3 wp, float ndl, float rot) {
     // glPolygonOffset in the depth pass covers the rest. A large depth bias only
     // detaches the shadow from its caster (peter-panning).
     float bias = max(0.0010 * (1.0 - ndl), 0.00025) * (1.0 + float(layer) * 0.35);
+    float ref  = proj.z - bias;
 
-    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0).xy);
-    // Rotate the 5x5 tap grid per pixel. A fixed grid quantises the penumbra into
-    // the same handful of levels everywhere, which reads as stepped, blocky
-    // shadow edges; rotating it turns those steps into a fine dither, which
-    // temporal AA resolves into a smooth gradient as the rotation changes from
-    // frame to frame (pixelNoise).
-    float s = sin(rot), c = cos(rot);
-    mat2  R = mat2(c, -s, s, c);
-    const float spread = 1.35;
+    vec2  size = vec2(textureSize(uShadowMap, 0).xy);
+    vec2  t    = proj.xy * size - 0.5;   // texel-centre units
+    float bx, by;
+    vec4  ox, oy, wx, wy;
+    pcfAxis(t.x, bx, ox, wx);
+    pcfAxis(t.y, by, oy, wy);
+    vec2 inv = 1.0 / size;
 
-    float shadow = 0.0;
-    for (int x = -2; x <= 2; ++x) {
-        for (int y = -2; y <= 2; ++y) {
-            vec2 o = R * (vec2(x, y) * spread) * texel;
-            float closest = texture(uShadowMap, vec3(proj.xy + o, float(layer))).r;
-            shadow += (proj.z - bias > closest) ? 1.0 : 0.0;
+    float lit = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        float v = (by + oy[j] + 0.5) * inv.y;
+        float row = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            float u = (bx + ox[i] + 0.5) * inv.x;
+            row += wx[i] * texture(uShadowMap, vec4(u, v, float(layer), ref));
         }
+        lit += wy[j] * row;
     }
-    return shadow / 25.0;
+    lit /= dot(wx, vec4(1.0)) * dot(wy, vec4(1.0));
+    return 1.0 - lit;
 }
 
 float computeShadow(int layer, vec3 N, vec3 L) {
@@ -807,13 +838,12 @@ float computeShadow(int layer, vec3 N, vec3 L) {
     float keep = 1.0 - smoothstep(0.9 * reach, reach, vViewDepth);
 
     float ndl = clamp(dot(N, L), 0.0, 1.0);
-    float rot = 6.2831853 * pixelNoise();   // the PCF kernel's turn
 
     // Normal offset: move the lookup off the surface by about one shadow texel,
     // more as the light grazes. This is what actually removes acne -- and unlike a
     // depth bias it doesn't slide the shadow away from the object's contact point.
     vec3 wp = vWorldPos + N * shadowTexelWorld(layer) * (1.0 + 2.0 * (1.0 - ndl));
-    float shadow = shadowPcf(layer, wp, ndl, rot);
+    float shadow = shadowPcf(layer, wp, ndl);
 
     // Cascade blend: cross-fade into the next cascade over the last stretch of
     // this one. Without it the filter width (and bias) jump at the split, and the
@@ -825,7 +855,7 @@ float computeShadow(int layer, vec3 N, vec3 L) {
         if (t > 0.001) {
             vec3 wp2 = vWorldPos +
                        N * shadowTexelWorld(layer + 1) * (1.0 + 2.0 * (1.0 - ndl));
-            shadow = mix(shadow, shadowPcf(layer + 1, wp2, ndl, rot), t);
+            shadow = mix(shadow, shadowPcf(layer + 1, wp2, ndl), t);
         }
     }
     return shadow * keep;
@@ -1739,8 +1769,13 @@ void main() {
     // unlike the lamps below -- the tracer samples the disc itself, so all of the
     // sun's light is reflected, only spread across the disc.
     float aSun   = min(alpha + 0.5 * 0.0087, 1.0);
+    // The multiple-scattering energy the single GGX lobe leaves out (see the
+    // ambient below), put back on every light's lobe as a plain factor.
+    vec2  ab  = envBRDFTerms(rough, NoV);
+    float Ess = ab.x + ab.y;
+    vec3  specEnergy = 1.0 + F0 * (1.0 / max(Ess, 0.05) - 1.0);
     vec3  direct = uLightColor * (diffuseCol * max(dot(N, L), 0.0) +
-                                  specLobe(N, V, L, F0, aSun, 1.0));
+                                  specLobe(N, V, L, F0, aSun, 1.0) * specEnergy);
 
     // --- Ambient: diffuse irradiance + a specular reflection of the world ---
     // Every surface reflects its surroundings, not only the ones marked
@@ -1758,17 +1793,7 @@ void main() {
     // ends (lightGridWeight).
     vec3 flatDiffuse  = uAmbient;
     vec3 flatSpecular = uAmbient * mix(0.35, 1.0, smoothstep(-0.2, 0.3, R.y));
-    float gridW = (uUseLightGrid == 1) ? lightGridWeight(vWorldPos) : 0.0;
-    if (gridW > 0.0) {
-        // The baked grid wins over both of the others where it exists, because
-        // it is the only one of the three that knows WHERE the surface is. A
-        // flat ambient lights the inside of a tunnel exactly as brightly as an
-        // open field; an HDRI convolution does the same, only in colour. Its L1
-        // lobe looked up along R is a blurred stand-in for radiance from there.
-        vec3 gridP  = lightGridPos(vWorldPos, faceN);
-        ambDiffuse  = mix(flatDiffuse,  bakedIrradiance(gridP, N), gridW);
-        ambSpecular = mix(flatSpecular, bakedIrradiance(gridP, R), gridW);
-    } else if (uUseIBL == 1) {
+    if (uUseIBL == 1) {
 #ifdef FITZEL_WEB
         // No room for the convolution in the browser's sampler budget: the
         // prefilter's roughest level is the same average over the sky, a
@@ -1779,12 +1804,47 @@ void main() {
 #endif
         ambSpecular = textureLod(uPrefilter, R, rough * uPrefilterMaxLod).rgb
                     * uIBLIntensity;
+    } else if (uUseIBL == 2) {
+        // The sky light (EnvironmentIBL::captureSky): the live sky and the
+        // ground under it, convolved -- so a face turned up is lit sky-blue, one
+        // turned down by the darker ground, and every surface mirrors the sky
+        // along its rim at the Fresnel angle. Scaled so that what faces straight
+        // up receives exactly the ambient the scene was tuned with (times the
+        // strength): the sky decides direction and colour, the scene brightness.
+        // A black sky (the night's, before the stars come out) has no direction
+        // to give; there the flat ambient carries on.
+        const vec3 lumW = vec3(0.2126, 0.7152, 0.0722);
+#ifdef FITZEL_WEB
+        vec3 irrUp = textureLod(uPrefilter, vec3(0.0, 1.0, 0.0), uPrefilterMaxLod).rgb;
+        vec3 irrN  = textureLod(uPrefilter, N, uPrefilterMaxLod).rgb;
+#else
+        vec3 irrUp = texture(uIrradiance, vec3(0.0, 1.0, 0.0)).rgb;
+        vec3 irrN  = texture(uIrradiance, N).rgb;
+#endif
+        float upL  = dot(irrUp, lumW);
+        float norm = uIBLIntensity * dot(uAmbient, lumW) / max(upL, 1e-6);
+        float have = smoothstep(1e-6, 1e-5, upL);
+        vec3  pre  = textureLod(uPrefilter, R, rough * uPrefilterMaxLod).rgb;
+        ambDiffuse  = mix(flatDiffuse,  irrN * norm, have);
+        ambSpecular = mix(flatSpecular, pre  * norm, have);
     } else {
         // No picture of the sky, only its average. uAmbient is what an up-facing
         // surface receives per unit albedo -- the sky's mean radiance -- and a
         // reflection that points at the ground sees the ground, which is darker.
         ambDiffuse  = flatDiffuse;
         ambSpecular = flatSpecular;
+    }
+    float gridW = (uUseLightGrid == 1) ? lightGridWeight(vWorldPos) : 0.0;
+    if (gridW > 0.0) {
+        // The baked grid wins over the others where it exists, because it is
+        // the only one that knows WHERE the surface is. A flat ambient lights
+        // the inside of a tunnel exactly as brightly as an open field; an HDRI
+        // or a sky convolution does the same, only in colour. Its L1 lobe
+        // looked up along R is a blurred stand-in for radiance from there.
+        // Where the grid ends, it fades into whichever of them lights the rest.
+        vec3 gridP  = lightGridPos(vWorldPos, faceN);
+        ambDiffuse  = mix(ambDiffuse,  bakedIrradiance(gridP, N), gridW);
+        ambSpecular = mix(ambSpecular, bakedIrradiance(gridP, R), gridW);
     }
     // A surface that asked for the probe reflects the actual scene instead.
     // Same gate the host uses to decide whether a probe is rendered at all
@@ -1796,8 +1856,20 @@ void main() {
     // Glass does its reflection below, by its index, over what it transmits.
     if (uGlass == 1) ambSpecular = vec3(0.0);
 
-    vec3 color = (diffuseCol * ambDiffuse
-                + ambSpecular * envBRDFApprox(F0, rough, NoV) * horizon) * occlusion
+    // The ambient split between its two lobes so that together they never
+    // reflect more than came in (Fdez-Aguera's multiple-scattering split sum):
+    // the single-scattering GGX lobe loses the light that bounces between
+    // microfacets more than once -- a rough metal came out too dark -- so that
+    // share is put back (Fms * Ems), and what the specular takes at a grazing
+    // angle the diffuse no longer also gives (the rim glowed twice).
+    vec3  FssEss = F0 * ab.x + ab.y;
+    float Ems   = 1.0 - Ess;
+    vec3  Favg  = F0 + (1.0 - F0) / 21.0;
+    vec3  Fms   = FssEss * Favg / (1.0 - Ems * Favg);
+    vec3  specAlbedo = FssEss + Fms * Ems;
+    vec3  diffWeight = (uGlass == 1) ? vec3(1.0) : max(1.0 - specAlbedo, vec3(0.0));
+    vec3 color = (diffuseCol * diffWeight * ambDiffuse
+                + ambSpecular * specAlbedo * horizon) * occlusion
                + (1.0 - shadow) * direct;
 
     // Point lights: range-limited falloff (lampFalloff: classic or inverse
@@ -1819,7 +1891,7 @@ void main() {
         float ps;
         float ap = widenForLight(alpha, min(1.0, 0.05 / max(dst, 1e-3)), ps);
         color += uPointColor[i] * att * (1.0 - sh) *
-                 (diffuseCol * max(dot(N, Lp), 0.0) + specLobe(N, V, Lp, F0, ap, ps));
+                 (diffuseCol * max(dot(N, Lp), 0.0) + specLobe(N, V, Lp, F0, ap, ps) * specEnergy);
     }
 
     // Spot lights: point-light falloff gated by a cone around the spot axis. The
@@ -1841,7 +1913,7 @@ void main() {
         float ps;
         float ap = widenForLight(alpha, min(1.0, 0.05 / max(dst, 1e-3)), ps);
         color += uSpotColor[i] * att * cone *
-                 (diffuseCol * max(dot(N, Lp), 0.0) + specLobe(N, V, Lp, F0, ap, ps));
+                 (diffuseCol * max(dot(N, Lp), 0.0) + specLobe(N, V, Lp, F0, ap, ps) * specEnergy);
     }
 
     // A wet surface is a mirror in its own right: water fills the pores of the

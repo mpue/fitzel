@@ -388,6 +388,10 @@ struct TargetGuard {
 
 const glm::vec4 Renderer::kNoClip = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e6f);
 
+bool Renderer::skyLightActive() const {
+    return m_skyLightOn && m_skyIbl && m_skyIbl->valid();
+}
+
 Renderer::Renderer(int shadowResolution, int cascades)
     : m_csm(shadowResolution, cascades),
       m_depthShader(Shader::fromSource(kDepthVert, kDepthFrag)),
@@ -1355,23 +1359,26 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
         s->setFloat("uEnvMaxLod", static_cast<float>(m_envRead->mipLevels() - 1));
         s->setInt("uUseProbe", m_envProbeOn ? 1 : 0);
 
-        // Image-based lighting from an HDRI. Bind the irradiance + prefilter
-        // cubemaps (or the probe cube as a harmless fallback so these samplerCubes
-        // never alias unit 0); the shader only reads them when uUseIBL == 1.
+        // Image-based lighting from an HDRI, or else from the live sky (see
+        // setSkyLight). Bind the irradiance + prefilter cubemaps (or the probe
+        // cube as a harmless fallback so these samplerCubes never alias unit 0);
+        // the shader reads them when uUseIBL is 1 (HDRI) or 2 (sky light).
         const bool useIbl = m_ibl && m_ibl->valid() && m_iblEnabled;
-        if (useIbl) {
-            m_ibl->bindIrradiance(kIrradianceUnit);
-            m_ibl->bindPrefilter(kPrefilterUnit);
+        const bool useSky = !useIbl && skyLightActive();
+        const EnvironmentIBL* ambientIbl = useIbl ? m_ibl : (useSky ? m_skyIbl : nullptr);
+        if (ambientIbl) {
+            ambientIbl->bindIrradiance(kIrradianceUnit);
+            ambientIbl->bindPrefilter(kPrefilterUnit);
         } else {
             m_envRead->bindTexture(kIrradianceUnit);
             m_envRead->bindTexture(kPrefilterUnit);
         }
         s->setInt("uIrradiance", kIrradianceUnit);
         s->setInt("uPrefilter", kPrefilterUnit);
-        s->setInt("uUseIBL", useIbl ? 1 : 0);
-        s->setFloat("uIBLIntensity", m_iblIntensity);
+        s->setInt("uUseIBL", useIbl ? 1 : (useSky ? 2 : 0));
+        s->setFloat("uIBLIntensity", useSky ? m_skyStrength : m_iblIntensity);
         s->setFloat("uPrefilterMaxLod",
-                    useIbl ? static_cast<float>(m_ibl->prefilterMipLevels() - 1) : 0.0f);
+                    ambientIbl ? static_cast<float>(ambientIbl->prefilterMipLevels() - 1) : 0.0f);
 
         // The baked light grid. Always bound, for the same reason as the probe
         // cube above.

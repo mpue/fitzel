@@ -55,20 +55,6 @@ std::uint64_t fnv(const void* data, std::size_t n, std::uint64_t h = 14695981039
     return h;
 }
 
-VkCompareOp compareOf(CompareOp c) {
-    switch (c) {
-        case CompareOp::Never:        return VK_COMPARE_OP_NEVER;
-        case CompareOp::Less:         return VK_COMPARE_OP_LESS;
-        case CompareOp::Equal:        return VK_COMPARE_OP_EQUAL;
-        case CompareOp::LessEqual:    return VK_COMPARE_OP_LESS_OR_EQUAL;
-        case CompareOp::Greater:      return VK_COMPARE_OP_GREATER;
-        case CompareOp::NotEqual:     return VK_COMPARE_OP_NOT_EQUAL;
-        case CompareOp::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
-        case CompareOp::Always:       return VK_COMPARE_OP_ALWAYS;
-    }
-    return VK_COMPARE_OP_LESS;
-}
-
 VkStencilOp stencilOf(StencilOp o) {
     switch (o) {
         case StencilOp::Keep:          return VK_STENCIL_OP_KEEP;

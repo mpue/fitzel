@@ -185,7 +185,7 @@ private:
 
     int m_w = 0, m_h = 0;
 
-    fitzel::Shader m_ssao, m_ssaoBlur, m_bloomDown, m_bloomUp;
+    fitzel::Shader m_ssao, m_ssaoBlur, m_aoApply, m_bloomDown, m_bloomUp;
     fitzel::Shader m_composite, m_motionBlur, m_fxaa, m_meter, m_taa;
 
     // TAA: two resolves, ping-ponged (one is this frame's, the other the
@@ -228,6 +228,9 @@ private:
     // live GL context and a size, and this object knows neither until the window
     // and the viewport panel do.
     fitzel::RenderTarget m_ssaoRT{1, 1}, m_ssaoBlurRT{1, 1};
+    // The lit frame with the AO laid on (aoapply.frag), full resolution: what
+    // the TAA resolve and everything after it read when AO is on.
+    fitzel::RenderTarget m_aoRT{1, 1, fitzel::RenderTarget::Format::RGBA16F};
     fitzel::RenderTarget m_postRT{1, 1}, m_mbRT{1, 1};
     // The bloom pyramid: [0] is half res, each level halves again. Levels stop
     // before they get degenerate, so a small viewport gets a shorter pyramid.
