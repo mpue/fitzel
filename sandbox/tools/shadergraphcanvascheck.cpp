@@ -31,7 +31,9 @@
 #include <fitzel/asset/AssetDatabase.hpp>
 
 #include "../src/CustomShader.hpp"
+#include "../src/Document.hpp"
 #include "../src/ShaderEditor.hpp"
+#include "../src/ShaderParamsUi.hpp"
 #include "../src/ShaderGraph.hpp"
 #include "../src/ShaderGraphCanvas.hpp"
 
@@ -222,6 +224,20 @@ int main() {
         const std::string code = editor.asset().code;
         check(code.find("float q = fz_noise") != std::string::npos,
               "Tab takes fz_noise into the shader's text");
+
+        // A shader picked at an object arrives through a material: made once,
+        // found again after that.
+        Document doc;
+        doc.addMaterial("Default", glm::vec3(0.7f), 0.0f, 0.5f);
+        const customshader::Library::Entry* entry = lib.find(id);
+        check(entry != nullptr, "the new shader is in the library");
+        if (entry) {
+            const int a = shaderui::materialFor(doc, *entry);
+            const int b = shaderui::materialFor(doc, *entry);
+            check(a == 1 && b == 1 && doc.materials().size() == 2 &&
+                      doc.materials()[1].shaderId == id && doc.materials()[1].name == "Typed",
+                  "materialFor makes the shader's material once and finds it again");
+        }
         fs::remove_all(dir, ec);
     }
 

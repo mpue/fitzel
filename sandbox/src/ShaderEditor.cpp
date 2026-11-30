@@ -337,11 +337,28 @@ void ShaderEditor::drawToolbar() {
         ImGui::SameLine();
         ImGui::Checkbox("Show code", &m_showGenerated);
     }
+    if (m_asset.kind == cs::Kind::Surface && m_host.useOnSelection) {
+        ImGui::SameLine();
+        if (ImGui::Button("Use on selection")) {
+            const int n = useOnSelection();
+            m_note = n > 0 ? "on " + std::to_string(n) + (n == 1 ? " object" : " objects")
+                           : "select an object (one with a material) first";
+            m_noteUntil = ImGui::GetTime() + 3.0;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Give the selected objects this shader: through the material\n"
+                              "named after it (made if there is none yet). The same is in\n"
+                              "every object's Material list in the Inspector, under Shaders.");
+    }
     ImGui::SameLine();
     ImGui::BeginDisabled(!m_dirty);
     if (ImGui::Button(m_dirty ? "Save*" : "Save")) save();
     ImGui::EndDisabled();
     ImGui::SameLine();
+    if (!m_note.empty() && ImGui::GetTime() < m_noteUntil) {
+        ImGui::TextColored(ImVec4(0.55f, 0.8f, 1.0f, 1.0f), "%s", m_note.c_str());
+        ImGui::SameLine();
+    }
     // Where the shader stands.
     const cs::Library::Entry* e = m_host.lib.find(m_asset.id);
     if (!m_graphError.empty() && m_asset.mode == cs::Mode::Graph) {

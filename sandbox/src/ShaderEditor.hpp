@@ -39,6 +39,9 @@ public:
         std::function<std::string()> projectFolder;   // "" with no project open
         customshader::TextureLoader  loadTexture;
         std::function<ImFont*()>     monoFont;        // the code font, or null
+        // A material shader onto the selected objects (through the material
+        // shaderui::materialFor finds or makes); how many it went onto.
+        std::function<int(fitzel::AssetId)> useOnSelection = {};
     };
     explicit ShaderEditor(Host h);
 
@@ -59,6 +62,11 @@ public:
     bool ownsKeys() const { return m_focused; }
     // A graph shader's generated code instead of its canvas (the View hook).
     void showCode(bool on) { m_showGenerated = on; }
+    // The open material shader onto the selected objects ("Use on selection");
+    // how many it went onto.
+    int useOnSelection() {
+        return (m_host.useOnSelection && m_asset.id.valid()) ? m_host.useOnSelection(m_asset.id) : 0;
+    }
 
 private:
     void load(const customshader::Asset& a);
@@ -120,4 +128,6 @@ private:
     customshader::Values m_values;    // the preview's parameter values
     std::vector<std::shared_ptr<fitzel::Texture>> m_keep;
     int    m_jumpLine = 0;
+    std::string m_note;            // what the last toolbar action did, for a moment
+    double      m_noteUntil = 0.0;
 };

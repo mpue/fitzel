@@ -37,6 +37,8 @@ namespace fitzel { class TerrainStreamer; }
 class SynthSystem;
 class SongSystem;
 
+namespace customshader { class Library; }
+
 namespace inspectorui {
 
 // A script's exported parameters (its module-level globals), as scanned from the
@@ -182,6 +184,11 @@ struct PanelState {
 
     // The Behaviour card's "Edit behaviour": the window that draws the graph.
     bool* showBehaviour = nullptr;
+
+    // Custom shaders (CustomShader.hpp): listed under the materials of every
+    // material picker, a pick giving the object a material that wears the
+    // shader (shaderui::materialFor). Null = not offered.
+    const customshader::Library* shaders = nullptr;
 };
 
 void drawPanel(const PanelState& s);

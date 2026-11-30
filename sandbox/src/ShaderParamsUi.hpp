@@ -6,6 +6,8 @@
 #include "CustomShader.hpp"
 
 namespace fitzel { class AssetDatabase; }
+class Document;
+struct MaterialDef;
 
 // The controls for a custom shader's parameters (CustomShader.hpp): the one set
 // of them the Materials panel, the post stack and the shader editor's preview
@@ -31,5 +33,18 @@ bool shaderCombo(const char* label, const customshader::Library& lib, customshad
 
 // One line saying whether the shader compiles: green, or the first error.
 void status(const customshader::Library::Entry* e);
+
+// A shader is worn through a material: what an object is given is always a
+// material. This is the one a shader picked straight from an object's list
+// arrives through -- the library's material named after the shader and wearing
+// it, or, when there is none, a new one made for it (saved with the project like
+// any material, its values the shader's defaults). Returns its index.
+int materialFor(Document& doc, const customshader::Library::Entry& e);
+
+// The surface shaders of the library as rows of an open material combo (an
+// object's, a model part's): a heading, then one Selectable per shader that
+// matches `filter`. A click makes or finds its material (materialFor) and
+// returns that material's index; -1 when nothing was clicked.
+int shaderRows(Document& doc, const customshader::Library& lib, const char* filter);
 
 } // namespace shaderui

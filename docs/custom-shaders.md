@@ -91,6 +91,17 @@ Himmelslicht, Probe- und Bildschirmspiegelungen, Nebel, Regen, Wunden.
 | `occlusion` | float, aus | Verdunkelung des Umgebungslichts 0..1 |
 | `emission` | vec3, aus | eigenes Licht, linear, nach der Beleuchtung addiert |
 
+**Einem Objekt geben:** Ein Objekt trägt immer ein Material, der Shader kommt über das
+Material. Am schnellsten geht das im Inspektor: Die Materialliste des Objekts (und die
+eines jeden Modellteils) führt unter den Materialien den Abschnitt *Shaders* mit allen
+Material-Shadern des Projekts. Ein Klick gibt dem Objekt das Material, das nach dem Shader
+heißt und ihn trägt; gibt es das noch nicht, wird es angelegt (mit den Standardwerten des
+Shaders, gespeichert wie jedes Material). Materialien mit Shader stehen in der Liste mit
+dem Shadernamen in Klammern. Im Shader-Editor macht *Use on selection* dasselbe für alle
+gewählten Objekte mit Material-Komponente, als ein Undo-Schritt. Wer mehrere Varianten
+eines Shaders braucht (andere Farben, andere Texturen), legt im Materials-Panel weitere
+Materialien an und wählt dort unter *Shader* denselben Shader.
+
 Der Shader wird **in** `lit.frag` kompiliert: Alles, was `lit.frag` deklariert, ist sichtbar.
 Die Parameter des Nutzers werden beim Einbau umbenannt (Präfix `fzu_`), sodass ein eigenes
 `uTint` nicht mit dem gleichnamigen Uniform von `lit.frag` kollidiert; Meldungen des
@@ -233,11 +244,12 @@ gedacht ist, Fehlerzeilen, Parameter, Datei- und Graph-Rundreise, gezeichnete Ku
 Post-Pässe (Bilder in den Ausgabeordner). `shadergraphcanvascheck`: die Graph-Leinwand
 und der Code-Editor mit simulierter Maus und Tastatur, ohne GPU.
 
-`FITZEL_SHADER_EDIT="<Shadername>[|code][|full][|materials][|post]"` öffnet den
-Shader-Editor nach dem Laden eines Projekts auf diesem Shader (für Screenshots); `|code`
-zeigt bei einem Graph den erzeugten Code, `|full` legt den Editor in die Fläche der
-3D-Ansicht, `|materials` öffnet das Materials-Panel auf dem ersten Material, das ihn
-trägt, `|post` das Post-Panel.
+`FITZEL_SHADER_EDIT="<Shadername>[|code][|full][|materials][|post][|use=<Objekt>]"`
+öffnet den Shader-Editor nach dem Laden eines Projekts auf diesem Shader (für
+Screenshots); `|code` zeigt bei einem Graph den erzeugten Code, `|full` legt den Editor in
+die Fläche der 3D-Ansicht, `|materials` öffnet das Materials-Panel auf dem ersten Material,
+das ihn trägt, `|post` das Post-Panel, `|use=<Objekt>` wählt das Objekt dieses Namens, sobald
+es geladen ist, und drückt *Use on selection* (das Log sagt, für wie viele Objekte).
 
 Das Materials-Panel zeichnet die Vorschau eines Materials mit eigenem Shader ebenfalls mit
 dem Renderer (`ShaderPreview`); die Vorschau der übrigen Materialien bleibt

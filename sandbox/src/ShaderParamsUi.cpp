@@ -8,6 +8,7 @@
 
 #include <fitzel/asset/AssetDatabase.hpp>
 
+#include "Document.hpp"
 #include "UiStyle.hpp"
 
 namespace shaderui {
@@ -181,6 +182,38 @@ bool shaderCombo(const char* label, const customshader::Library& lib, customshad
         ImGui::EndCombo();
     }
     return changed;
+}
+
+int materialFor(Document& doc, const customshader::Library::Entry& e) {
+    std::vector<MaterialDef>& mats = doc.materials();
+    for (int i = 0; i < static_cast<int>(mats.size()); ++i)
+        if (mats[i].shaderId == e.asset.id && mats[i].name == e.asset.name) return i;
+    doc.addMaterial(e.asset.name, glm::vec3(0.8f), 0.0f, 0.5f);
+    mats.back().shaderId = e.asset.id;
+    return static_cast<int>(mats.size()) - 1;
+}
+
+int shaderRows(Document& doc, const customshader::Library& lib, const char* filter) {
+    const std::vector<const customshader::Library::Entry*> list = lib.list(customshader::Kind::Surface);
+    if (list.empty()) return -1;
+    int picked = -1;
+    bool heading = false;
+    for (const customshader::Library::Entry* e : list) {
+        if (filter && filter[0] && !ui::icontains(e->asset.name.c_str(), filter)) continue;
+        if (!heading) {
+            ImGui::SeparatorText("Shaders");
+            heading = true;
+        }
+        ImGui::PushID(e->asset.id.toString().c_str());
+        std::string label = e->asset.name;
+        if (!e->ok()) label += "  (does not compile)";
+        if (ImGui::Selectable(label.c_str())) picked = materialFor(doc, *e);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A material wearing this shader (made for it if there is\n"
+                              "none yet). Its values are set in the Materials panel.");
+        ImGui::PopID();
+    }
+    return picked;
 }
 
 void status(const customshader::Library::Entry* e) {

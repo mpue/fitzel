@@ -164,6 +164,7 @@
 #include "ThumbCache.hpp"
 #include "ScriptEditor.hpp"
 #include "ShaderEditor.hpp"
+#include "ShaderParamsUi.hpp"
 #include "CSharpProject.hpp"
 #include "CSharpEditor.hpp"
 #include "AssistantPanel.hpp"
@@ -3474,8 +3475,31 @@ static int appMain(int argc, char** argv) {
                            ? std::string()
                            : std::filesystem::path(currentProject).parent_path().generic_string();
             },
-            shaderTexture, [&] { return gui.monoFont(); }});
+            shaderTexture, [&] { return gui.monoFont(); },
+            // "Use on selection": the selected objects get the material that
+            // wears the shader, as one undo step.
+            [&](AssetId shader) {
+                const customshader::Library::Entry* e = shaderLib.find(shader);
+                if (!e) return 0;
+                std::vector<int> ids;
+                for (int id : sel.ids()) {
+                    const int i = document.indexOf(id);
+                    if (i >= 0 && entities[static_cast<std::size_t>(i)].components.get<MaterialComponent>())
+                        ids.push_back(id);
+                }
+                if (ids.empty()) return 0;
+                const int mi = shaderui::materialFor(document, *e);
+                std::vector<Entity> before = editorCtx.snapshot(ids);
+                for (int id : ids)
+                    entities[static_cast<std::size_t>(document.indexOf(id))]
+                        .components.get<MaterialComponent>()->material =
+                        materials[static_cast<std::size_t>(mi)].assetId;
+                editorCtx.commitEdit(std::move(before), ids, "Shader material");
+                matSel = mi;
+                return static_cast<int>(ids.size());
+            }});
         auto shaderOwnsKeys = [&] { return shaderEditor.ownsKeys(); };
+        std::string shaderUsePending;   // FITZEL_SHADER_EDIT's "|use=" object
         const std::function<void(AssetId)> editShaderFn = [&](AssetId id) {
             showShaderEditor = true;
             shaderEditor.open(id);
@@ -9980,35 +10004,39 @@ static int appMain(int argc, char** argv) {
             // again -- a 43-part house was 43 reads of 1.2 s each.
             if (!sceneLoad.active) models.releasePixels();
 
-            // Hot reload: pick up on-disk asset edits ~twice a second. Textures
-            // and models reload in place (existing handles update automatically);
-            // edited/added/removed materials refresh the project's library.
-            //
-            // NOT WHILE PLAYING, and that is a frame-pacing decision rather than a
-            // tidiness one. The scan walks the project's asset tree, and on a real
-            // project it costs up to 12 ms -- measured, in a frame budget of 16.7.
-            // Twice a second that is a dropped frame twice a second, at a fixed
-            // interval, which is the worst kind of judder to look at: regular
-            // enough to feel like a rhythm and small enough that nobody suspects
-            // a file scan. It bites hardest in a cockpit view, where the whole
-            // image is rigid with the craft and has nothing to hide behind.
-            //
-            // Nothing is lost: hot reload exists so an edit made in Photoshop
-            // shows up while you work, and while Play is running you are not
-            // editing files -- Stop picks up everything that changed meanwhile on
-            // the very next scan.
+#ifndef FITZEL_PLAYER
+            // FITZEL_SHADER_EDIT's "|use=<object>": waited for by name -- the
+            // editor's own start-up scene is in before the project's, and has
+            // objects of its own.
+            if (!shaderUsePending.empty()) {
+                static const double since = glfwGetTime();
+                const Entity* target = nullptr;
+                for (const Entity& en : entities)
+                    if (en.name == shaderUsePending) { target = &en; break; }
+                if (target) {
+                    sel.select(target->id);
+                    std::printf("[Fitzel] FITZEL_SHADER_EDIT use: %d object(s)\n",
+                                shaderEditor.useOnSelection());
+                    shaderUsePending.clear();
+                } else if (glfwGetTime() - since > 60.0) {
+                    std::printf("[Fitzel] FITZEL_SHADER_EDIT use: no object '%s'\n", shaderUsePending.c_str());
+                    shaderUsePending.clear();
+                }
+            }
+#endif
             // The custom shaders of a project just opened (the player's too):
             // compiled before its first frame draws a material that names one.
             if (shaderLibProject != currentProject) {
                 shaderLib.scan(assetDb);
                 shaderLibProject = currentProject;
 #ifndef FITZEL_PLAYER
-                // FITZEL_SHADER_EDIT="<shader name>[|code][|full][|materials][|post]":
+                // FITZEL_SHADER_EDIT="<shader name>[|code][|full][|materials][|post][|use=<object>]":
                 // the Shader Editor open on that shader once the project is in --
                 // for screenshots and harnesses, which cannot click their way
                 // there. "|code" shows a graph shader's generated code instead of
                 // its canvas, "|full" puts it where the 3D view was, "|materials"
-                // and "|post" open those panels on it too.
+                // and "|post" open those panels on it too, "|use=" puts it on
+                // that object as "Use on selection" does.
                 if (const char* want = std::getenv("FITZEL_SHADER_EDIT")) {
                     const std::string spec = want;
                     const std::string name = spec.substr(0, spec.find('|'));
@@ -10031,11 +10059,35 @@ static int appMain(int argc, char** argv) {
                                         }
                                 }
                                 if (spec.find("|post") != std::string::npos) showPost = true;
+                                // "|use=<object>": that object selected and the
+                                // shader put on it, as "Use on selection" does --
+                                // once the scene's objects are in (it loads after
+                                // the project).
+                                if (const auto u = spec.find("|use="); u != std::string::npos)
+                                    shaderUsePending = spec.substr(u + 5, spec.find('|', u + 5) - (u + 5));
                                 std::printf("[Fitzel] FITZEL_SHADER_EDIT: %s\n", name.c_str());
                             }
                 }
 #endif
             }
+
+            // Hot reload: pick up on-disk asset edits ~twice a second. Textures
+            // and models reload in place (existing handles update automatically);
+            // edited/added/removed materials refresh the project's library.
+            //
+            // NOT WHILE PLAYING, and that is a frame-pacing decision rather than a
+            // tidiness one. The scan walks the project's asset tree, and on a real
+            // project it costs up to 12 ms -- measured, in a frame budget of 16.7.
+            // Twice a second that is a dropped frame twice a second, at a fixed
+            // interval, which is the worst kind of judder to look at: regular
+            // enough to feel like a rhythm and small enough that nobody suspects
+            // a file scan. It bites hardest in a cockpit view, where the whole
+            // image is rigid with the craft and has nothing to hide behind.
+            //
+            // Nothing is lost: hot reload exists so an edit made in Photoshop
+            // shows up while you work, and while Play is running you are not
+            // editing files -- Stop picks up everything that changed meanwhile on
+            // the very next scan.
             if (now >= nextAssetPoll && !playMode) {
                 FZ_ZONE("assets (0.5s poll)");
                 nextAssetPoll = now + 0.5;
@@ -15994,7 +16046,8 @@ static int appMain(int argc, char** argv) {
                                         showSongs = true;
                                         songPanel.open(name, songHost());
                                     },
-                                    &showBehaviour});
+                                    &showBehaviour,
+                                    &shaderLib});
 
             // Material library: create/edit reusable surface materials. Solids are
             // assigned one via the Inspector; edits here update every mesh using it.

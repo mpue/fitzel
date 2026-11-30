@@ -35,6 +35,8 @@
 #include "SynthSystem.hpp"
 #include "TimelinePanel.hpp"   // the key diamond, shared with the Timeline
 #include <fitzel/world/Terrain.hpp>
+#include "CustomShader.hpp"
+#include "ShaderParamsUi.hpp"
 #include "UiStyle.hpp"
 #include "VehicleTool.hpp"
 
@@ -494,6 +496,22 @@ void drawPanel(const PanelState& s) {
                                 s.matSel = i;
                             }
                             if (sel) ImGui::SetItemDefaultFocus();
+                            // A material with a shader of its own says which.
+                            if (const customshader::Library::Entry* se =
+                                    s.shaders && s.materials[i].shaderId.valid()
+                                        ? s.shaders->find(s.materials[i].shaderId) : nullptr) {
+                                ImGui::SameLine();
+                                ImGui::TextDisabled("(%s)", se->asset.name.c_str());
+                            }
+                        }
+                        // The shaders themselves: a pick gives the object a
+                        // material wearing it.
+                        if (s.shaders) {
+                            const int made = shaderui::shaderRows(s.document, *s.shaders, s.matPickFilter);
+                            if (made >= 0) {
+                                mc->material = s.materials[static_cast<std::size_t>(made)].assetId;
+                                s.matSel = made;
+                            }
                         }
                         ImGui::EndCombo();
                     }
@@ -561,6 +579,15 @@ void drawPanel(const PanelState& s) {
                                             lm->primMaterialId[pi] =
                                                 s.materials[i].assetId;
                                         if (sel) ImGui::SetItemDefaultFocus();
+                                    }
+                                    if (s.shaders) {
+                                        ImGui::PushID(pi);
+                                        const int made = shaderui::shaderRows(
+                                            s.document, *s.shaders, s.matPickFilter);
+                                        ImGui::PopID();
+                                        if (made >= 0)
+                                            lm->primMaterialId[pi] =
+                                                s.materials[static_cast<std::size_t>(made)].assetId;
                                     }
                                     ImGui::EndCombo();
                                 }
