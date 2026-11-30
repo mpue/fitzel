@@ -320,7 +320,7 @@ set(SANDBOX_EDITOR_SOURCES
     # The Shader Editor: custom shaders as GLSL (with completion and live
     # errors) or as node graphs, with the renderer's own preview.
     src/ShaderEditor.cpp src/ShaderGraphCanvas.cpp src/ShaderParamsUi.cpp
-    src/ShaderPreview.cpp src/GlslLanguage.cpp
+    src/ShaderPreview.cpp src/GlslLanguage.cpp src/ShaderGraphExamples.cpp
     # Crash recovery: the periodic scene snapshot and the dialog that offers it
     # back. Editor-only -- the player has no unsaved work to lose.
     src/Autosave.cpp
@@ -847,8 +847,8 @@ target_link_libraries(shadercheck PRIVATE fitzel)
 # every template and every graph node compiles, messages land on the user's
 # line, a material and a post pass draw. Run it under FITZEL_RHI=vulkan as well.
 add_executable(customshadercheck tools/customshadercheck.cpp
-                                 src/CustomShader.cpp src/ShaderGraph.cpp src/ShaderPreview.cpp
-                                 src/Primitives.cpp)
+                                 src/CustomShader.cpp src/ShaderGraph.cpp src/ShaderGraphExamples.cpp
+                                 src/ShaderPreview.cpp src/Primitives.cpp)
 target_link_libraries(customshadercheck PRIVATE fitzel stb_headers nlohmann_json::nlohmann_json)
 add_dependencies(customshadercheck sandbox_assets)   # lit.frag and custom/ next to it
 
@@ -856,6 +856,7 @@ add_dependencies(customshadercheck sandbox_assets)   # lit.frag and custom/ next
 # headless ImGui context (sandbox/tools/shadergraphcanvascheck.cpp). No GPU.
 add_executable(shadergraphcanvascheck tools/shadergraphcanvascheck.cpp
                                       src/ShaderGraphCanvas.cpp src/ShaderGraph.cpp
+                                      src/ShaderGraphExamples.cpp
                                       src/CustomShader.cpp src/UiStyle.cpp
                                       src/ShaderEditor.cpp src/ShaderParamsUi.cpp
                                       src/ShaderPreview.cpp src/GlslLanguage.cpp

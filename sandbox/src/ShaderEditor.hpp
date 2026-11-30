@@ -49,10 +49,10 @@ public:
     // Show this shader (asks first when the open one has unsaved changes).
     void open(fitzel::AssetId id);
     // A new shader file in the project's shaders/ folder, from template
-    // `templateIndex` of `kind` (or the starter graph, `graph`); registered with
-    // the asset database and compiled. Invalid id without a project.
+    // `templateIndex` of `kind` (or, `graph`, the starter graph or `example`);
+    // registered with the asset database and compiled. Invalid id without a project.
     fitzel::AssetId create(customshader::Kind kind, const std::string& name, int templateIndex,
-                           bool graph);
+                           bool graph, const shadergraph::Example* example = nullptr);
     // The open shader, if any, as it stands in the editor (saved or not).
     fitzel::AssetId current() const { return m_asset.id; }
     const customshader::Asset& asset() const { return m_asset; }

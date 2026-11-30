@@ -206,6 +206,31 @@ Im Graph-Modus steht in der Datei auch der erzeugte Code; beim Laden wird er aus
 Graph neu erzeugt, sodass eine Datei aus einem älteren Knotenkatalog das heutige GLSL
 bekommt.
 
+### Beispiele
+
+*File > New material shader* bzw. *New post shader > Node graph, from an example* legt
+einen fertigen Graph als neue Datei im Projekt an. Jeder hat einen Kommentar-Knoten, der
+erklärt, wie er funktioniert, und benannte Parameter, die jedes Material (bzw. jeder
+Eintrag im Post-Stack) für sich einstellt:
+
+| Beispiel | Art | Zeigt |
+|---|---|---|
+| Lava flow | Material | Fraktales Rauschen über der Weltposition, mit der Zeit treibend; Risse über *Smooth step*, Leuchten über *Emission* |
+| Snow cover | Material | Schnee auf allem, was nach oben zeigt (Y der Normale + Rauschen), über dem eigenen Material samt Textur (*Material*-Eingang); glättet die Normalmap |
+| Rust | Material | Eine Maske steuert drei Ausgänge: blankes Metall (glatt, metallisch) gegen Rost (rau, braun) |
+| Tiles | Material | Fliesen aus den UVs: *Floor* nummeriert, *Fraction* findet die Fuge, *Random* je Fliese verschiebt Farbton und Helligkeit; Fugen rau und verschattet (*Occlusion*) |
+| Force field | Material | Randleuchten (*Fresnel*), treibende Zellkanten (*Cells*) und eine Welle, die am Objekt hochläuft; mit Alpha-Modus *Blend* durchsichtig |
+| Vignette and grain | Post, nach dem Tonemapping | Dunkle Ecken über *Gradient* (Radial), Filmkorn per Pixel und Frame (*Random*, *Screen*, *Time*) |
+| Depth haze | Post, vor dem Tonemapping | Dunst nach Entfernung (*Scene depth*, Meter), Himmel ausgenommen |
+| Posterize | Post, nach dem Tonemapping | Helligkeit in wenige Stufen gerundet, Farbtöne bleiben |
+| Heat shimmer | Post, vor dem Tonemapping | Bildflimmern über heißem Boden: eine verschobene UV in *Scene colour* |
+
+Die Beispiele sind im Code gebaut (`ShaderGraphExamples.cpp`), nicht als Dateien
+mitgeliefert: Ändert sich ein Knotentyp so, dass ein Beispiel nicht mehr stimmt, schlägt
+`customshadercheck` fehl. Er baut jedes Beispiel, kompiliert es auf dem Backend, schreibt
+es als `.fshader` und liest es zurück, und zeichnet es (Bilder `example_*.png` und die
+Dateien unter `examples/` im Ausgabeordner).
+
 ## Technik
 
 - `CustomShader.hpp/.cpp`: Datei, Parameter-Parser, Zusammenbau (Material:
@@ -241,7 +266,10 @@ cd build/linux/bin && ./shadergraphcanvascheck
 
 `customshadercheck`: alle Vorlagen, jeder Knoten des Katalogs in jeder Art, für die er
 gedacht ist, Fehlerzeilen, Parameter, Datei- und Graph-Rundreise, gezeichnete Kugeln und
-Post-Pässe (Bilder in den Ausgabeordner). `shadergraphcanvascheck`: die Graph-Leinwand
+Post-Pässe, die Beispiel-Graphen (Bilder in den Ausgabeordner), und dass ein `float`
+hinter einem `vec3`-Parameter seinen Wert behält -- auch in einem Programm, das den
+Platz eines eben zerstörten bekommt (unter Vulkan las es seine letzten Uniforms früher
+durch das zwischengespeicherte Descriptor-Set des alten als 0). `shadergraphcanvascheck`: die Graph-Leinwand
 und der Code-Editor mit simulierter Maus und Tastatur, ohne GPU.
 
 `FITZEL_SHADER_EDIT="<Shadername>[|code][|full][|materials][|post][|use=<Objekt>]"`

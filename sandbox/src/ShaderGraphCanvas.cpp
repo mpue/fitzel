@@ -17,9 +17,9 @@ using customshader::Kind;
 namespace {
 
 // Metrics in graph units (pixels at zoom 1).
-constexpr float kNodeW   = 176.0f;
-constexpr float kHeaderH = 24.0f;
-constexpr float kRowH    = 21.0f;
+constexpr float kNodeW   = sg::kNodeWidth;
+constexpr float kHeaderH = sg::kNodeHeader;
+constexpr float kRowH    = sg::kNodeRow;
 constexpr float kPinR    = 5.0f;
 constexpr float kGrid    = 24.0f;
 
@@ -106,10 +106,13 @@ ShaderGraphCanvas::Layout ShaderGraphCanvas::layoutOf(const sg::Graph& g, const 
     float h = kHeaderH + rows * kRowH + 8.0f;
     float w = kNodeW;
     if (n.type == "comment") {
+        // As wide as its longest line (sg::nodeSize estimates the same for Arrange).
         int lines = 1;
         for (char c : n.note) lines += c == '\n';
         h = kHeaderH + 8.0f + lines * kRowH;
-        w = 220.0f;
+        w = sg::nodeSize(n).x;
+        if (ImGui::GetCurrentContext() && ImGui::GetFont())
+            w = std::max(220.0f, ImGui::CalcTextSize(n.note.c_str()).x + 20.0f);
     }
     l.min = toScreen(n.pos);
     l.max = ImVec2(l.min.x + w * m_zoom, l.min.y + h * m_zoom);
@@ -154,34 +157,7 @@ void ShaderGraphCanvas::frame(const sg::Graph& g, bool selectedOnly) {
 }
 
 void ShaderGraphCanvas::arrange(sg::Graph& g, Kind kind) {
-    // Columns by the longest path to the output; what reaches nothing at the far left.
-    std::map<int, int> depth;
-    const sg::Node* out = g.output(kind);
-    std::function<void(int, int)> walk = [&](int id, int d) {
-        if (d > 64) return;
-        if (depth.count(id) && depth[id] >= d) return;
-        depth[id] = d;
-        for (const sg::Link& l : g.links) if (l.toNode == id) walk(l.fromNode, d + 1);
-    };
-    if (out) walk(out->id, 0);
-    int maxDepth = 0;
-    for (auto& [id, d] : depth) maxDepth = std::max(maxDepth, d);
-    std::map<int, float> columnY;
-    for (sg::Node& n : g.nodes) {
-        const int d = depth.count(n.id) ? depth[n.id] : maxDepth + 1;
-        const float x = static_cast<float>(maxDepth + 1 - d) * (kNodeW + 70.0f);
-        float& y = columnY[d];
-        n.pos = glm::vec2(x, y);
-        const Layout l = layoutOf(g, n);
-        y += (l.max.y - l.min.y) / m_zoom + 26.0f;
-    }
-    // Each column centred on the tallest.
-    float tallest = 0.0f;
-    for (auto& [d, y] : columnY) tallest = std::max(tallest, y);
-    for (sg::Node& n : g.nodes) {
-        const int d = depth.count(n.id) ? depth[n.id] : maxDepth + 1;
-        n.pos.y += (tallest - columnY[d]) * 0.5f;
-    }
+    sg::layout(g, kind);
     m_frameRequest = 1;
 }
 
@@ -349,10 +325,13 @@ ShaderGraphCanvas::Result ShaderGraphCanvas::draw(sg::Graph& g, Kind kind, int e
         dl->AddText(font, fs, ImVec2(l.min.x + pad.x * 1.5f, l.min.y + (kHeaderH * m_zoom - fs) * 0.5f),
                     IM_COL32(240, 240, 245, 255), title.c_str());
         if (d->isParameter) {
+            // The tag only where the title leaves room for it (a long label wins).
             const char* tag = "param";
             const ImVec2 ts = font->CalcTextSizeA(fs * 0.8f, FLT_MAX, 0.0f, tag);
-            dl->AddText(font, fs * 0.8f, ImVec2(l.max.x - ts.x - pad.x * 1.5f, l.min.y + (kHeaderH * m_zoom - fs * 0.8f) * 0.5f),
-                        IM_COL32(255, 220, 170, 200), tag);
+            const float titleW = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, title.c_str()).x;
+            if (l.min.x + pad.x * 1.5f + titleW + pad.x * 2.0f < l.max.x - ts.x - pad.x * 1.5f)
+                dl->AddText(font, fs * 0.8f, ImVec2(l.max.x - ts.x - pad.x * 1.5f, l.min.y + (kHeaderH * m_zoom - fs * 0.8f) * 0.5f),
+                            IM_COL32(255, 220, 170, 200), tag);
         }
         // Inputs: pin, name, and the value while unwired.
         for (std::size_t i = 0; i < l.in.size(); ++i) {

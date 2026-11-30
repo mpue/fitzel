@@ -57,7 +57,8 @@ std::string ShaderEditor::uniqueFile(const std::string& name) const {
     return p.generic_string();
 }
 
-fitzel::AssetId ShaderEditor::create(cs::Kind kind, const std::string& name, int templateIndex, bool graph) {
+fitzel::AssetId ShaderEditor::create(cs::Kind kind, const std::string& name, int templateIndex, bool graph,
+                                     const sg::Example* example) {
     if (!m_host.projectFolder || m_host.projectFolder().empty()) return {};
     cs::Asset a;
     a.id   = fitzel::AssetId::generate();
@@ -65,10 +66,11 @@ fitzel::AssetId ShaderEditor::create(cs::Kind kind, const std::string& name, int
     a.kind = kind;
     a.path = uniqueFile(a.name);
     if (graph) {
+        const sg::Graph g = example ? example->build() : sg::starter(kind);
+        if (example && kind == cs::Kind::Post) a.stage = example->stage;
         a.mode  = cs::Mode::Graph;
-        a.graph = sg::toJson(sg::starter(kind));
-        const sg::CompileResult r = sg::compile(sg::starter(kind), kind, a.stage);
-        a.code  = r.code;
+        a.graph = sg::toJson(g);
+        a.code  = sg::compile(g, kind, a.stage).code;
     } else {
         const auto& t = cs::templates(kind);
         const int i = std::clamp(templateIndex, 0, static_cast<int>(t.size()) - 1);
@@ -219,6 +221,16 @@ void ShaderEditor::drawMenu() {
                 if (ImGui::MenuItem("Node graph")) {
                     const fitzel::AssetId id = create(kind, "", 0, true);
                     if (id.valid()) open(id);
+                }
+                ImGui::Separator();
+                ImGui::TextDisabled("Node graph, from an example");
+                for (const sg::Example& ex : sg::examples()) {
+                    if (ex.kind != kind) continue;
+                    if (ImGui::MenuItem(ex.name)) {
+                        const fitzel::AssetId id = create(kind, ex.name, 0, true, &ex);
+                        if (id.valid()) open(id);
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", ex.help);
                 }
                 ImGui::Separator();
                 ImGui::TextDisabled("Code, from a template");

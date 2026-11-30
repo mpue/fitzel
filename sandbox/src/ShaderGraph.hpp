@@ -124,6 +124,36 @@ bool fromJson(const nlohmann::json& j, Graph& g);
 // material passed through (surface) or the picture passed through (post).
 Graph starter(customshader::Kind kind);
 
+// The size a node is drawn at on the canvas, unzoomed: the grid Arrange and the
+// examples lay graphs out on (ShaderGraphCanvas draws with the same numbers).
+constexpr float kNodeWidth  = 176.0f;
+constexpr float kNodeHeader = 24.0f;
+constexpr float kNodeRow    = 21.0f;
+glm::vec2 nodeSize(const Node& n);
+// Lay the graph out in columns by how far each node is from the output, the
+// output on the right, each column centred on the tallest; comment nodes go in
+// a row above it all. What reaches nothing stands in a column on the far left.
+void layout(Graph& g, customshader::Kind kind);
+
+// --- Examples -------------------------------------------------------------------
+// Finished graphs to start from and to learn by (File > New ... > the examples):
+// each one a working shader of a few nodes with a comment saying how it works,
+// parameters named and labelled the way a person would. Built in code, so a
+// change to a node type that breaks one breaks customshadercheck, not a file
+// nobody opens.
+struct Example {
+    const char*             name;
+    const char*             help;
+    customshader::Kind      kind;
+    customshader::PostStage stage = customshader::PostStage::Hdr;   // post only
+    Graph (*build)();
+};
+const std::vector<Example>& examples();
+// Every example built once more, and the problems met (a wire that would not
+// connect, a node type that is gone); empty when each is as written. For the
+// check harness.
+std::vector<std::string> exampleProblems();
+
 // Can a wire carry a value of type `from` into an input of type `to`?
 bool compatible(Type from, Type to);
 // The type a node's output resolves to (Any outputs: the widest input).

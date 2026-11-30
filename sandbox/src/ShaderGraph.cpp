@@ -664,6 +664,62 @@ Graph starter(Kind kind) {
     return g;
 }
 
+glm::vec2 nodeSize(const Node& n) {
+    const NodeDef* d = find(n.type);
+    if (n.type == "comment") {
+        // As wide as its longest line, at about 7 units a character (the canvas
+        // measures the real text).
+        int lines = 1, longest = 0, run = 0;
+        for (char c : n.note) {
+            if (c == '\n') { ++lines; run = 0; continue; }
+            longest = std::max(longest, ++run);
+        }
+        return {std::max(220.0f, static_cast<float>(longest) * 7.0f + 20.0f),
+                kNodeHeader + 8.0f + static_cast<float>(lines) * kNodeRow};
+    }
+    // Outputs on the top rows, inputs under them; a constant or a parameter shows
+    // its value on a row of its own.
+    int rows = d ? static_cast<int>(d->ins.size() + d->outs.size()) : 0;
+    if (d && d->ins.empty() && !d->outs.empty() && !d->isOutput) rows += 1;
+    return {kNodeWidth, kNodeHeader + static_cast<float>(rows) * kNodeRow + 8.0f};
+}
+
+void layout(Graph& g, Kind kind) {
+    // Columns by the longest path to the output.
+    std::map<int, int> depth;
+    const Node* out = g.output(kind);
+    std::function<void(int, int)> walk = [&](int id, int d) {
+        if (d > 64) return;
+        if (depth.count(id) && depth[id] >= d) return;
+        depth[id] = d;
+        for (const Link& l : g.links) if (l.toNode == id) walk(l.fromNode, d + 1);
+    };
+    if (out) walk(out->id, 0);
+    int maxDepth = 0;
+    for (auto& [id, d] : depth) maxDepth = std::max(maxDepth, d);
+    const auto column = [&](const Node& n) { return depth.count(n.id) ? depth[n.id] : maxDepth + 1; };
+    std::map<int, float> columnY;
+    for (Node& n : g.nodes) {
+        if (n.type == "comment") continue;
+        const int d = column(n);
+        float& y = columnY[d];
+        n.pos = glm::vec2(static_cast<float>(maxDepth + 1 - d) * (kNodeWidth + 70.0f), y);
+        y += nodeSize(n).y + 26.0f;
+    }
+    float tallest = 0.0f;
+    for (auto& [d, y] : columnY) tallest = std::max(tallest, y);
+    for (Node& n : g.nodes)
+        if (n.type != "comment") n.pos.y += (tallest - columnY[column(n)]) * 0.5f;
+    // The comments in a row above, the first at the left edge.
+    float x = 0.0f, top = 0.0f;
+    for (const Node& n : g.nodes) if (n.type == "comment") top = std::max(top, nodeSize(n).y);
+    for (Node& n : g.nodes) {
+        if (n.type != "comment") continue;
+        n.pos = glm::vec2(x, -top - 40.0f);
+        x += nodeSize(n).x + 40.0f;
+    }
+}
+
 // --- Generating -------------------------------------------------------------------------
 
 const char* Gen::glslType(Type t) {

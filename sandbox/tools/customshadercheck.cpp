@@ -10,11 +10,13 @@
 //   cd build/linux/bin && ./customshadercheck [outDir]
 //   cd build/linux/bin && FITZEL_RHI=vulkan ./customshadercheck [outDir]
 //
-// Pictures (a lava sphere, a graph material, a post pass) go to outDir if given.
+// Pictures (a lava sphere, a graph material, a post pass, every node graph
+// example) go to outDir if given, the examples as .fshader files to outDir/examples.
 // Exits non-zero on the first kind of failure it counts.
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -390,6 +392,81 @@ int main(int argc, char** argv) {
                 check(px[c] > 150 && px[c + 1] > 150 && px[c + 2] < 100,
                       "floats after a vec3 parameter keep their values (material)");
             }
+        }
+
+        // --- The node graph examples ---------------------------------------------------
+        // Each one as File > New makes it: built, compiled from its graph, written
+        // as a .fshader and read back, and drawn with its parameters' defaults --
+        // a material on a sphere (the tiles on a cube), a post pass over the
+        // studio scene, against the plain sphere and the untouched scene.
+        const std::vector<std::string> problems = sg::exampleProblems();
+        for (const std::string& p : problems) std::printf("         %s\n", p.c_str());
+        check(problems.empty(), "every example is wired as written");
+        std::vector<unsigned char> untouched;
+        if (cs::Program pass = cs::compile(cs::Kind::Post, cs::templates(cs::Kind::Post)[0].code); pass.ok()) {
+            cs::Library::Entry e;
+            e.asset.kind = cs::Kind::Post;
+            e.params = cs::parseParams(cs::templates(cs::Kind::Post)[0].code);
+            std::vector<std::shared_ptr<fitzel::Texture>> keep;
+            preview.renderPost(*pass.shader, [&](const fitzel::Shader& s) {
+                cs::Library::applyToProgram(e, cs::Values{}, s, cs::kPostFirstTextureUnit, nullptr, keep);
+            }, false, 320, 200, 20.0f, 3.0f);
+            untouched = preview.read();
+        }
+        const std::string exampleDir = outDir.empty() ? std::string() : outDir + "/examples";
+        if (!exampleDir.empty()) std::filesystem::create_directories(exampleDir);
+        for (const sg::Example& ex : sg::examples()) {
+            const std::string name = ex.name;
+            std::string file;
+            for (char ch : name) file += ch == ' ' ? '_' : ch;
+            const sg::Graph g = ex.build();
+            const sg::CompileResult r = sg::compile(g, ex.kind, ex.stage);
+            check(r.ok, name + ": the graph compiles to GLSL" + (r.ok ? "" : " (" + r.error + ")"));
+            if (!r.ok) continue;
+            cs::Program prog = cs::compile(ex.kind, r.code);
+            check(prog.ok(), name + ": the GLSL compiles");
+            if (!prog.ok()) {
+                dumpDiags(prog.diags);
+                std::printf("%s\n", r.code.c_str());
+                continue;
+            }
+            const std::vector<cs::Param> params = cs::parseParams(r.code);
+            check(!params.empty(), name + ": " + std::to_string(params.size()) + " parameters");
+            // In a file and back, as the editor's File > New writes it.
+            if (!exampleDir.empty()) {
+                cs::Asset a;
+                a.id    = fitzel::AssetId::generate();
+                a.name  = name;
+                a.kind  = ex.kind;
+                a.mode  = cs::Mode::Graph;
+                a.stage = ex.stage;
+                a.graph = sg::toJson(g);
+                a.code  = r.code;
+                a.path  = exampleDir + "/" + file + ".fshader";
+                std::filesystem::remove(a.path + ".meta");
+                cs::Asset back;
+                check(cs::save(a) && cs::load(a.path, back) && back.code == r.code && back.stage == ex.stage,
+                      name + ": file round trip");
+            }
+            std::vector<std::shared_ptr<fitzel::Texture>> keep;
+            cs::Library::Entry e;
+            e.asset.kind = ex.kind;
+            e.params = params;
+            if (ex.kind == cs::Kind::Surface) {
+                fitzel::Material m(*prog.shader);
+                standardMaterial(m, glm::vec3(0.6f), 0.5f, 0.0f);
+                cs::Library::applyToMaterial(e, cs::Values{}, m, nullptr, keep);
+                const bool cube = name == "Tiles";
+                preview.renderSurface(m, cube ? ShaderPreview::Shape::Cube : ShaderPreview::Shape::Sphere,
+                                      256, 256, cube ? 35.0f : 30.0f, cube ? 25.0f : 20.0f, 3.0f);
+                check(preview.read() != ref, name + ": draws differently from the plain sphere");
+            } else {
+                preview.renderPost(*prog.shader, [&](const fitzel::Shader& s) {
+                    cs::Library::applyToProgram(e, cs::Values{}, s, cs::kPostFirstTextureUnit, nullptr, keep);
+                }, ex.stage == cs::PostStage::Display, 320, 200, 20.0f, 3.0f);
+                check(preview.read() != untouched, name + ": changes the picture");
+            }
+            check(writePng(outDir, ("example_" + file + ".png").c_str(), preview), name + ": picture written");
         }
     }
 
