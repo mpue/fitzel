@@ -1126,7 +1126,11 @@ void VulkanDevice::bindDescriptors(VkProg& p, VkPipelineBindPoint point) {
     // ride on the dynamic offset) binds one set.
     thread_local std::vector<std::uint64_t> key;
     key.clear();
-    key.push_back(m_program.id);
+    // The program's serial, not its slot: a set made for a program destroyed
+    // this frame holds that program's layout and uniform range, and the next
+    // program in the slot (a shader recompiled while editing it) read its own
+    // last uniforms through that range as zero.
+    key.push_back(p.serial);
     key.push_back(reinterpret_cast<std::uint64_t>(p.uboBuffer));
     struct Img { VkTex* tex; VkSampler sampler; };
     thread_local std::vector<Img> imgs;

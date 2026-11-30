@@ -320,6 +320,77 @@ int main(int argc, char** argv) {
             }, true, 320, 200, 20.0f, 0.0f);
             check(writePng(outDir, "post_outline.png", preview), "outline picture written");
         }
+
+        // A float declared right after a vec3 shares the vec3's 16 bytes in a
+        // uniform block (std140): it must still arrive as set, on both backends,
+        // in a post pass and inside lit.frag.
+        {
+            const std::string post =
+                "uniform vec3  uA;  // @default(0.25, 0.5, 0.75)\n"
+                "uniform float uB;  // @default(0.125)\n"
+                "uniform float uC;  // @default(0.625)\n"
+                "vec4 effect(vec2 uv) { return vec4(uv.x < 0.5 ? vec3(uB, uC, 0.0) : uA, 1.0); }\n";
+            cs::Program p = cs::compile(cs::Kind::Post, post);
+            if (p.ok()) {
+                cs::Library::Entry e;
+                e.asset.kind = cs::Kind::Post;
+                e.params = cs::parseParams(post);
+                std::vector<std::shared_ptr<fitzel::Texture>> keep;
+                preview.renderPost(*p.shader, [&](const fitzel::Shader& sh) {
+                    cs::Library::applyToProgram(e, cs::Values{}, sh, cs::kPostFirstTextureUnit, nullptr, keep);
+                }, true, 64, 16, 20.0f, 0.0f);
+                const std::vector<unsigned char> px = preview.read();
+                const auto at = [&](int x, int c) { return px[static_cast<std::size_t>((8 * 64 + x) * 4 + c)]; };
+                std::printf("         left %d %d %d, right %d %d %d\n", at(10, 0), at(10, 1), at(10, 2),
+                            at(50, 0), at(50, 1), at(50, 2));
+                check(std::abs(at(10, 0) - 32) <= 2 && std::abs(at(10, 1) - 159) <= 2 &&
+                      std::abs(at(50, 0) - 64) <= 2 && std::abs(at(50, 1) - 128) <= 2 &&
+                      std::abs(at(50, 2) - 191) <= 2,
+                      "floats after a vec3 parameter keep their values (post)");
+            }
+        }
+
+        // The same right after a smaller program was drawn and destroyed: the
+        // new one gets its slot, and the Vulkan backend once bound it through
+        // the old one's cached descriptor set, whose uniform range ended before
+        // uC -- which then read as zero (a shader recompiled in the editor).
+        {
+            cs::Program small = cs::compile(cs::Kind::Surface,
+                                            "uniform vec3 uA;  // @default(0.5, 0.5, 0.5)\n"
+                                            "void surface(inout Surface s) { s.emission = uA; }\n");
+            if (small.ok()) {
+                fitzel::Material m(*small.shader);
+                standardMaterial(m, glm::vec3(0.6f), 0.5f, 0.0f);
+                m.set(cs::uniformName(cs::Kind::Surface, "uA"), glm::vec3(0.5f));
+                preview.renderSurface(m, ShaderPreview::Shape::Sphere, 64, 64, 30.0f, 20.0f, 0.0f);
+            }
+        }
+        {
+            const std::string surf =
+                "uniform vec3  uA;  // @default(0.0, 0.0, 0.0)\n"
+                "uniform float uB;  // @default(1.0)\n"
+                "uniform float uC;  // @default(1.0)\n"
+                "void surface(inout Surface s) {\n"
+                "    s.albedo = vec3(0.0); s.roughness = 1.0;\n"
+                "    s.emission = vec3(uB, uC, 0.0) * 2.0 + uA;\n"
+                "}\n";
+            cs::Program p = cs::compile(cs::Kind::Surface, surf);
+            if (p.ok()) {
+                fitzel::Material m(*p.shader);
+                standardMaterial(m, glm::vec3(0.6f), 0.5f, 0.0f);
+                cs::Library::Entry e;
+                e.asset.kind = cs::Kind::Surface;
+                e.params = cs::parseParams(surf);
+                std::vector<std::shared_ptr<fitzel::Texture>> keep;
+                cs::Library::applyToMaterial(e, cs::Values{}, m, nullptr, keep);
+                preview.renderSurface(m, ShaderPreview::Shape::Sphere, 64, 64, 30.0f, 20.0f, 0.0f);
+                const std::vector<unsigned char> px = preview.read();
+                const std::size_t c = (32 * 64 + 32) * 4;
+                std::printf("         centre %d %d %d\n", px[c], px[c + 1], px[c + 2]);
+                check(px[c] > 150 && px[c + 1] > 150 && px[c + 2] < 100,
+                      "floats after a vec3 parameter keep their values (material)");
+            }
+        }
     }
 
     std::printf(g_fail ? "FAILED: %d check(s)\n" : "all checks passed\n", g_fail);
