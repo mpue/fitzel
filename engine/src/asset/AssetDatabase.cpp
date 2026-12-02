@@ -11,6 +11,7 @@
 #include "fitzel/asset/Vfs.hpp"
 #include "fitzel/graphics/Texture.hpp"
 #include "fitzel/world/Model.hpp"
+#include "fitzel/world/Usd.hpp"
 
 namespace fitzel {
 
@@ -39,7 +40,8 @@ const char* sourceKindName(AssetSourceKind k) {
     return k == AssetSourceKind::Project ? "Project" : "Engine";
 }
 
-// Load a model file, routing by extension: .dae -> Collada (assimp), else glTF.
+// Load a model file, routing by extension: .dae -> Collada (assimp), .usd* ->
+// the USD reader, else glTF.
 ModelData loadModelFile(const fs::path& p) {
     const std::string ext = lowerExt(p);
     if (ext == "dae") return loadCollada(p.string());
@@ -47,6 +49,7 @@ ModelData loadModelFile(const fs::path& p) {
     // that extracts a skeleton (and falls back to static output when there is no
     // animation in the file).
     if (ext == "fbx") return loadSkinnedModel(p.string());
+    if (isUsdPath(p.string())) return loadUsd(p.string());
     return loadGltf(p.string());
 }
 

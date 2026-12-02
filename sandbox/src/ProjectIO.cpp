@@ -17,6 +17,7 @@
 #include <fitzel/asset/AssetDatabase.hpp>
 #include <fitzel/asset/Pak.hpp>
 #include <fitzel/asset/Vfs.hpp>
+#include <fitzel/world/UsdLayer.hpp>
 
 #include "CameraTexture.hpp"   // camtex::save / load
 #include "CustomShader.hpp"    // a material's shader values
@@ -896,6 +897,7 @@ bool hasAssetExt(const std::string& name) {
     static const char* const exts[] = {
         "png", "jpg", "jpeg", "tga", "bmp", "exr", "hdr", // textures
         "gltf", "glb", "dae", "fbx", "obj",               // models
+        "usd", "usda", "usdc", "usdz",
         "bin", "mtl"                                       // model companions
     };
     for (const char* x : exts) if (e == x) return true;
@@ -1062,6 +1064,12 @@ void copyUsedContent(Context& ctx, const std::filesystem::path& out,
     };
     for (const fs::path& src : keep) {
         shipUnderContent(src);
+        // A USD layer names what it is made of by path: its sublayers,
+        // references and maps go along (a .usdz holds its own).
+        const std::string ue = lowerCopy(src.extension().string());
+        if (ue == ".usd" || ue == ".usda" || ue == ".usdc")
+            for (const std::string& dep : fitzel::usd::dependencies(src.generic_string()))
+                shipUnderContent(fs::path(dep));
         // Same-stem companions are for models (a .gltf's .bin). An image has
         // none -- its siblings are other formats of the same picture (a
         // normal map as .png AND .exr), which in a web download is the

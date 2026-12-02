@@ -118,7 +118,7 @@ Result importWithDialog(const std::string& projectFolder, fitzel::AssetDatabase&
     // that isn't an asset is counted as skipped, as for a drop.
     static const char* kSpec =
         "*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.exr;*.hdr;"
-        "*.gltf;*.glb;*.dae;*.fbx;"
+        "*.gltf;*.glb;*.dae;*.fbx;*.usd;*.usda;*.usdc;*.usdz;"
         "*.wav;*.ogg;*.mp3;*.flac;"
         "*.fmat;*.fvid;"
         "*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.mpg;*.mpeg;*.wmv";

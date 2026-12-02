@@ -59,6 +59,13 @@ struct FileMenuCtx {
     // (Export3mfDialog). Empty = not offered.
     std::function<void()>                          export3mf    = {};
     std::function<bool()>                          canExport3mf = {};
+    // "Export Selection as USD..." / "Export Scene as USD...": the selection
+    // or the whole scene for Blender, Omniverse and the AR viewers
+    // (ExportUsdDialog). Empty = not offered.
+    std::function<void()>                          exportUsd         = {};
+    std::function<bool()>                          canExportUsd      = {};
+    std::function<void()>                          exportSceneUsd    = {};
+    std::function<bool()>                          canExportSceneUsd = {};
 };
 
 struct SceneMenuCtx {

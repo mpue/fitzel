@@ -28,6 +28,18 @@ add_library(fitzel STATIC
     src/scene/Camera.cpp
     src/world/Terrain.cpp
     src/world/Model.cpp
+    # USD: layers read and written (text, crate, package), composed into a
+    # stage, the stage's meshes as models and models as USD (Usd.hpp).
+    src/world/usd/UsdLayer.cpp
+    src/world/usd/UsdCrate.cpp
+    src/world/usd/UsdaRead.cpp
+    src/world/usd/UsdaWrite.cpp
+    src/world/usd/UsdcRead.cpp
+    src/world/usd/UsdcWrite.cpp
+    src/world/usd/UsdPackage.cpp
+    src/world/usd/UsdStage.cpp
+    src/world/usd/UsdModel.cpp
+    src/world/usd/UsdExport.cpp
     src/ui/Gui.cpp
     src/audio/Audio.cpp
     src/audio/Waveform.cpp

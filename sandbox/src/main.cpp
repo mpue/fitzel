@@ -157,6 +157,7 @@
 #include "RecorderPanel.hpp"   // the game recorder: takes, replay, video
 #include "EditorMenus.hpp"
 #include "Export3mfDialog.hpp"
+#include "ExportUsdDialog.hpp"
 #include "Areas.hpp"
 #include "WindowIcons.hpp"
 #include "EditorViews.hpp"
@@ -2620,7 +2621,9 @@ static int appMain(int argc, char** argv) {
         auto isStructuredModel = [&](const std::string& p) {
             std::string e = std::filesystem::path(p).extension().string();
             for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (e != ".fbx" && e != ".glb" && e != ".gltf" && e != ".dae") return false;
+            if (e != ".fbx" && e != ".glb" && e != ".gltf" && e != ".dae" && e != ".usd" && e != ".usda" &&
+                e != ".usdc" && e != ".usdz")
+                return false;
             if (auto md = assetDb.loadModelData(p); md && md->animated()) return false;
             return models.nodes(p).size() > 1;
         };
@@ -9691,6 +9694,13 @@ static int appMain(int argc, char** argv) {
         export3mf::Dialog export3mfDialog;
         fileMenu.export3mf    = [&] { export3mf::begin(export3mfDialog, editorCtx); };
         fileMenu.canExport3mf = [&] { return export3mf::canExport(editorCtx); };
+        // The selection or the whole scene as USD (ExportUsdDialog.hpp), from the
+        // File menu and the scene tree's row menu.
+        exportusd::Dialog exportUsdDialog;
+        fileMenu.exportUsd         = [&] { exportusd::begin(exportUsdDialog, editorCtx, false); };
+        fileMenu.canExportUsd      = [&] { return exportusd::canExport(editorCtx); };
+        fileMenu.exportSceneUsd    = [&] { exportusd::begin(exportUsdDialog, editorCtx, true); };
+        fileMenu.canExportSceneUsd = [&] { return exportusd::canExportScene(editorCtx); };
         // The View menu, as data (see PanelEntry). "Close all panels" walks this
         // same table, so it can no longer fall behind the menu.
         const std::vector<editormenu::PanelEntry> viewPanels = {
@@ -14813,6 +14823,10 @@ static int appMain(int argc, char** argv) {
             export3mf::draw(export3mfDialog, editorCtx,
                             currentProject.empty() ? prefLocation
                                                    : std::filesystem::path(currentProject).parent_path().generic_string());
+            // --- Export as USD (ExportUsdDialog.cpp) -----------------------------
+            exportusd::draw(exportUsdDialog, editorCtx,
+                            currentProject.empty() ? prefLocation
+                                                   : std::filesystem::path(currentProject).parent_path().generic_string());
 
             // --- Scene manager dialogs: New / Rename / Delete (EditorMenus.cpp)
             editormenu::drawSceneDialogs(sceneMenu, {
@@ -16451,6 +16465,34 @@ static int appMain(int argc, char** argv) {
                         }
                         std::fflush(stdout);
                     }
+                    // FITZEL_EXPORT_USD=<file.usdz|.usdc|.usda>: the same for USD --
+                    // FITZEL_EXPORT_USD_OBJECT names the object, else the whole scene
+                    // goes; FITZEL_EXPORT_USD_ORIGIN=1 stands it on the origin.
+                    // FITZEL_EXPORT_USD=dialog opens the dialog on them instead.
+                    if (const char* f = std::getenv("FITZEL_EXPORT_USD")) {
+                        std::vector<int> ids;
+                        const char* want = std::getenv("FITZEL_EXPORT_USD_OBJECT");
+                        for (const Entity& e : entities)
+                            if (want ? e.name == want : e.parent < 0) ids.push_back(e.id);
+                        if (std::string(f) == "dialog") {
+                            sel.clear();
+                            sel.addMany(ids);
+                            exportusd::begin(exportUsdDialog, editorCtx, want == nullptr);
+                            std::printf("[Fitzel] FITZEL_EXPORT_USD: dialog open on %zu objects\n", ids.size());
+                        } else {
+                            exportUsdDialog.result = exportusd::gather(document, models, ids);
+                            exportUsdDialog.result.scene.rootName =
+                                std::filesystem::path(f).stem().string();
+                            exportUsdDialog.origin = std::getenv("FITZEL_EXPORT_USD_ORIGIN") != nullptr;
+                            std::string msg;
+                            const bool ok = exportusd::write(exportUsdDialog, f, msg);
+                            std::printf("[Fitzel] FITZEL_EXPORT_USD: %s %s -- %s; %zu maps, %d unread\n",
+                                        ok ? "wrote" : "FAILED", f, msg.c_str(),
+                                        exportUsdDialog.result.scene.images.size(), exportUsdDialog.result.skipped);
+                            exportUsdDialog.result = exportusd::Result{};
+                        }
+                        std::fflush(stdout);
+                    }
                 }
             }
             // FITZEL_VIEW="[front|back|left|right|top|bottom] [ortho] [select=<name>]
@@ -16725,7 +16767,7 @@ static int appMain(int argc, char** argv) {
                                     [&](int i) { sel.select(entities[i].id); alignSelectionToView(); },
                                     [&] { addCameraFromView(); },
                                     playMode ? std::function<bool(int)>{} : std::function<bool(int)>{hierarchyAddMenu},
-                                    fileMenu.export3mf});
+                                    fileMenu.export3mf, fileMenu.exportUsd});
 
             // The Inspector: the selected entity's fields and its components,
             // each card rendering from its own metadata (see InspectorPanel.cpp).

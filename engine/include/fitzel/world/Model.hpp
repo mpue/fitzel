@@ -98,6 +98,11 @@ struct ModelPrimitive {
     int   emissionHeight = 0;
     bool  alphaCutout = false;            // material uses MASK/BLEND (foliage)
     bool  doubleSided = false;            // glTF doubleSided (no back-face culling)
+    // A dielectric seen through: glTF's KHR_materials_transmission, USD's
+    // transparent (and still reflective) surface. Becomes MaterialDef::glass --
+    // what gets through is the index's business there, not the alpha's.
+    bool  glass = false;
+    float ior   = 1.5f;
     float baseColor[4] = {0.8f, 0.8f, 0.8f, 1.0f}; // PBR base-colour factor (tint)
     // glTF metallic-roughness. The map is re-packed into glTF's own channel
     // layout -- occlusion R, roughness G, metalness B -- so a packed ORM texture
@@ -151,6 +156,11 @@ std::vector<glm::mat4> sampleSkeletonBlend(const ModelData& model,
 // Mesh::update). A static primitive (no skin) is copied through unchanged.
 void skinPrimitive(const ModelPrimitive& prim, const std::vector<glm::mat4>& palette,
                    std::vector<Vertex>& out);
+
+// Does an RGBA base-colour map cut holes in the surface it dresses -- a
+// nearly binary alpha over a tenth of it or more, the leaf mask of a material
+// that claims to be opaque? Every loader asks before it believes "opaque".
+bool textureAlphaCutsHoles(const SharedPixels& rgba);
 
 // Load a glTF / GLB file (with embedded textures) via cgltf + stb_image.
 // Returns an empty ModelData on failure.

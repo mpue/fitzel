@@ -72,6 +72,16 @@ void drawFileMenu(const FileMenuCtx& c) {
         ImGui::MenuItem("Export Selection as 3MF...", nullptr, false,
                         c.canExport3mf && c.canExport3mf()))
         c.export3mf();
+    // ...and as USD, with its materials and its hierarchy: for Blender,
+    // Omniverse, Reality Composer and the AR viewers.
+    if (c.exportUsd &&
+        ImGui::MenuItem("Export Selection as USD...", nullptr, false,
+                        c.canExportUsd && c.canExportUsd()))
+        c.exportUsd();
+    if (c.exportSceneUsd &&
+        ImGui::MenuItem("Export Scene as USD...", nullptr, false,
+                        c.canExportSceneUsd && c.canExportSceneUsd()))
+        c.exportSceneUsd();
     if (!c.exportStatus.empty())
         ImGui::TextDisabled("%s", c.exportStatus.c_str());
     // When the last crash snapshot was taken. Not an action, just proof the

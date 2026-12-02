@@ -137,6 +137,14 @@ REM  und Laden, aufgenommener Kamerapfad als Kamera-Clip. seqpanelcheck bedient
 REM  das Fenster mit echten Maus- und Tasten-Ereignissen.
 call :run seqcheck
 call :run seqpanelcheck
+REM  usdcheck prueft USD hinein und hinaus: beide Kodierungen (Text und Crate)
+REM  Feld fuer Feld zurueckgelesen, die Komposition (Sublayer, References,
+REM  Payloads, Varianten, Inherits, ein Material-Binding im referenzierten
+REM  Asset), jede xformOp und Grundform daran, wo ihre Ecken landen, Z-up in
+REM  Zentimetern nach Y-up in Metern, und ein Export als .usda/.usdc/.usdz,
+REM  der wieder geladen wird. Ein Fehler sieht sonst aus wie "geladen, aber
+REM  ein Teil fehlt" oder "Textur steht auf dem Kopf".
+call :run usdcheck
 call :run autosavecheck "%OUT%\autosave"
 call :run meshpaintcheck
 REM  bridgecheck baut jede Bruecken-Vorlage ueber einem Tal: Flaechen richtig

@@ -131,6 +131,8 @@ void drawPanel(const PanelState& s) {
                 }
                 if (s.export3mf && ImGui::MenuItem("Export as 3MF..."))
                     s.export3mf();
+                if (s.exportUsd && ImGui::MenuItem("Export as USD..."))
+                    s.exportUsd();
                 if (s.unpackPrefab && s.entities[i].components.get<PrefabComponent>() &&
                     ImGui::MenuItem("Unpack Prefab"))
                     unpackReq = i;

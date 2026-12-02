@@ -16,6 +16,7 @@
 
 #include <fitzel/Version.hpp>
 #include <fitzel/asset/AssetDatabase.hpp>
+#include <fitzel/world/UsdLayer.hpp>
 
 #include "AnimGraph.hpp"
 
@@ -61,7 +62,8 @@ bool isTextureExt(const std::string& e) {
 // What the asset database knows as an asset (AssetTypes.cpp) -- the files a
 // component can name by file name and have the engine find by that name.
 bool isAssetExt(const std::string& e) {
-    return isTextureExt(e) || e == ".gltf" || e == ".glb" || e == ".dae" || e == ".fbx" ||
+    return isTextureExt(e) || e == ".gltf" || e == ".glb" || e == ".dae" || e == ".fbx" || e == ".usd" ||
+           e == ".usda" || e == ".usdc" || e == ".usdz" ||
            e == ".wav" || e == ".ogg" || e == ".mp3" || e == ".flac" || e == ".fmat" ||
            e == ".fvid" || e == ".fshader";
 }
@@ -292,8 +294,14 @@ struct Packer {
             gltfCompanions(abs);
         } else if (ext == ".fbx" || ext == ".dae") {
             modelTextures(abs);
+        } else if (ext == ".usd" || ext == ".usda" || ext == ".usdc") {
+            // A layer names its sublayers, references and maps by path; a
+            // .usdz carries them inside.
+            for (const std::string& dep : fitzel::usd::dependencies(abs.generic_string())) addAsset(fs::path(dep));
         }
-        if (ext == ".gltf" || ext == ".glb" || ext == ".fbx" || ext == ".dae") sawModel = true;
+        if (ext == ".gltf" || ext == ".glb" || ext == ".fbx" || ext == ".dae" || ext == ".usd" || ext == ".usda" ||
+            ext == ".usdc" || ext == ".usdz")
+            sawModel = true;
     }
 
     void byGuid(const std::string& v) {

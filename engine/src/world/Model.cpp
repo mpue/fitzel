@@ -1,4 +1,5 @@
 #include "fitzel/world/Model.hpp"
+#include "fitzel/world/Usd.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -813,6 +814,8 @@ ModelPrimitive gltfPrimitive(const cgltf_primitive& prim, const glm::mat4& model
 }
 
 } // namespace
+
+bool textureAlphaCutsHoles(const SharedPixels& rgba) { return alphaCutsHoles(rgba); }
 
 namespace {
 
@@ -1965,6 +1968,8 @@ std::vector<ModelNode> loadModelNodes(const std::string& path, bool flipV) {
     // the UV origin at top-left like our upload -- the toggle exists only for the
     // FBX/DAE exporters that disagree about it.
     if (isGltfPath(path)) return loadGltfNodes(path);
+    // USD has its own reader (Usd.hpp); its UV origin is fixed like glTF's.
+    if (isUsdPath(path)) return loadUsdNodes(path);
 
     std::vector<ModelNode> out;
     Assimp::Importer imp;

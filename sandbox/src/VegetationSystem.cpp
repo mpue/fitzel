@@ -19,6 +19,7 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
+#include <fitzel/world/Usd.hpp>
 #include <fitzel/scene/Camera.hpp>
 #include <fitzel/asset/Vfs.hpp>
 #include <fitzel/render/OcclusionCuller.hpp>
@@ -878,7 +879,7 @@ bool VegetationSystem::loadTreeMesh(const std::string& path, TreeSpecies& sp, Tr
 
     // Instanced mesh geometry normalized to unit height (instance scale = size),
     // split into per-material draw groups (combined layout: pos3 normal3 uv2).
-    fitzel::ModelData md = fitzel::loadGltf(path);
+    fitzel::ModelData md = fitzel::isUsdPath(path) ? fitzel::loadUsd(path) : fitzel::loadGltf(path);
     if (md.empty() || md.height() < 0.01f) {
         std::fprintf(stderr, "Tree model failed to load: %s\n", path.c_str());
         return false;

@@ -85,6 +85,9 @@ struct PanelState {
     // "Export as 3MF..." on a row: the selection (the right-click put the row
     // in it) as a file for a 3D printer. Empty = not offered.
     std::function<void()> export3mf = {};
+    // "Export as USD..." on a row: the same for Blender, Omniverse and the AR
+    // viewers (ExportUsdDialog). Empty = not offered.
+    std::function<void()> exportUsd = {};
 };
 
 void drawPanel(const PanelState& s);

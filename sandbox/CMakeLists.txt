@@ -360,6 +360,7 @@ set(SANDBOX_EDITOR_SOURCES
     # zipped with the same miniz.
     src/Export3mf.cpp src/Export3mfWrite.cpp
     src/Export3mfDialog.cpp
+    src/ExportUsd.cpp src/ExportUsdDialog.cpp
     src/MeshPaint.cpp
     # The scene tree and the selected entity's fields -- the editor's two
     # always-open panels. Editor-only: the player has no scene to edit.
@@ -1933,6 +1934,17 @@ add_executable(export3mfcheck tools/export3mfcheck.cpp src/Export3mf.cpp src/Exp
                               src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp
                               src/PropertyMeta.cpp src/MultiShot.cpp)
 target_link_libraries(export3mfcheck PRIVATE fitzel stb_headers tinyexr_dep nlohmann_json::nlohmann_json)
+
+# usdcheck -- USD in and out (Usd.hpp, UsdLayer.hpp): the text parser's
+# corners, both encodings written and read back field for field, LZ4 and the
+# integer coding, composition (sublayers, references, payloads, variants,
+# inherits, a binding inside a referenced asset), every xform op and shape by
+# where its corners land, Z-up centimetres into Y-up metres, and an export as
+# .usda/.usdc/.usdz loaded again. With files: what the reader makes of them.
+# OpenUSD's own view of the same files: sandbox/tools/usdoracle.py in Blender.
+#   build/linux/bin/usdcheck [file.usdz ...]
+add_executable(usdcheck tools/usdcheck.cpp)
+target_link_libraries(usdcheck PRIVATE fitzel tinyexr_dep)
 
 # qrcheck -- QR codes (QrEncode.hpp) and the objects made of them (QrCode.hpp):
 # the standard's numbers, every version at every level read back by a reader of

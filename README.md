@@ -80,6 +80,8 @@ With Fitzel you can:
 - turn a stack of layers into a PBR material
 - light a scene the same way in Blender and Fitzel, and pull edits back in from Blender
 - bring in Unity FBX models and crowd packs
+- open USD files (.usd, .usda, .usdc, .usdz) as models, and export the selection or the
+  whole scene as USD for Blender, Omniverse, Reality Composer and AR Quick Look
 - share prefabs between projects as a zip
 - write code in a built-in C# editor that works like VS Code
 - ask the local AI assistant to write a script or build the scene for you
@@ -162,7 +164,7 @@ drift apart for long.
 | Math                 | [GLM](https://github.com/g-truc/glm) |
 | Editor UI            | [Dear ImGui](https://github.com/ocornut/imgui) (docking) + [ImGuizmo](https://github.com/CedricGuillemet/ImGuizmo) gizmos + [ImGuiColorTextEdit](https://github.com/BalazsJako/ImGuiColorTextEdit) for the script editor |
 | Images               | [stb_image](https://github.com/nothings/stb), [tinyexr](https://github.com/syoyo/tinyexr) for the EXR normal maps and HDRIs |
-| Model loading        | [assimp](https://github.com/assimp/assimp), [cgltf](https://github.com/jkuhlmann/cgltf) |
+| Model loading        | [assimp](https://github.com/assimp/assimp), [cgltf](https://github.com/jkuhlmann/cgltf); USD is read and written by the engine itself (`engine/src/world/usd/`) |
 | Audio                | [miniaudio](https://github.com/mackron/miniaudio) |
 | Physics              | [Jolt](https://github.com/jrouwe/JoltPhysics) |
 | Gameplay scripting   | [Lua](https://www.lua.org/); C# on the installed .NET 10 SDK (not fetched -- only needed for C# projects) |
@@ -749,6 +751,38 @@ found on.
 controller: things are picked up with a mocap move (straight into the bag when they lie on
 a table), an inventory of icons equips and throws away, and the pistol is aimed over the
 shoulder, fired and reloaded from the bag.
+
+### USD in and out
+
+A `.usd`, `.usda`, `.usdc` or `.usdz` is a model like a `.glb`: drop it on the editor,
+import it, name it in a script. It is opened as a composed stage -- sublayers stacked,
+references and payloads followed, the selected variants applied, classes inherited --
+and its meshes come in the way glTF's do: transforms baked, the stage's up axis and
+units turned into Y up and metres (a file that does not say is in centimetres, as USD
+has it), each material's UsdPreviewSurface (or MaterialX standard surface, OpenPBR,
+Omniverse's OmniPBR) read into colour, normal, emission and the packed
+occlusion-roughness-metalness map, a mesh's GeomSubsets each with its own material.
+Cubes, spheres, cylinders, cones, capsules and planes are tessellated, point instancers
+spread their prototypes, guides and invisible prims stay out. Skeletons and animation
+are not read: a skinned mesh stands in its bind pose. A layer's files go along when a
+game or a prefab package is exported.
+
+**File > Export Selection as USD** (also on a row of the Hierarchy) and **File > Export
+Scene as USD** write the other way: the hierarchy as in the scene, every object an
+Xform, its surface a Mesh with normals and UVs, its materials UsdPreviewSurfaces with
+their maps. **USDZ** is one file with the maps inside (AR Quick Look, Blender,
+Omniverse, Reality Composer), **USDC** and **USDA** keep the maps in a folder beside
+the layer. "Stand it on the origin" centres the export and puts its lowest point at
+Y 0. `FITZEL_EXPORT_USD=<file>` (with `FITZEL_EXPORT_USD_OBJECT=<name>`,
+`FITZEL_EXPORT_USD_ORIGIN=1`) writes one once a scene has loaded, without the dialog.
+
+There is no USD library behind it: the text and crate formats, the packages and the
+composition are the engine's own (`engine/src/world/usd/`, `<fitzel/world/UsdLayer.hpp>`
+for the layer and stage level, `<fitzel/world/Usd.hpp>` for models). OpenUSD itself is
+the reference it is held against -- Blender carries its Python module, and
+`blender -b --python sandbox/tools/usdoracle.py -- summary|make|check|convert ...`
+writes test files with it, composes them, runs its validators on what Fitzel exported
+and imports that into Blender.
 
 ### Monitors and mirrors
 
@@ -1642,6 +1676,7 @@ one thing.
 | `audiocheck <wav> [--quick]` | Does the device give the engine more than one output channel? A mono output is the likeliest reason for a world with no direction in it. Before that, silently: does a sound stopped with a fade play again when asked? `--quick` runs only that. |
 | `oceancheck` · `watercheck` | Does the sea have the wave height its wind asks for (Pierson-Moskowitz), does the shore map know where the coast is, does the wave sim stay stable, does a box float at its height? And what do the lake, a storm and a beach look like offscreen -- dry and in the rain, from the eye, a jetty and the editor's height? |
 | `seqcheck` · `seqpanelcheck` · `seqaudiocheck` | Do shots cut where they should, do strips split, fade and survive a save -- does the panel do what a click promises -- and does the sound stay within 60 ms of the picture on a real device, over uneven frames, without being yanked back? |
+| `usdcheck [file.usdz ...]` | Does USD come in and go out as it should: both encodings (text and crate) written and read back field for field, LZ4 and the integer coding, composition (sublayers, references, payloads, variants, inherits, a binding inside a referenced asset), every xform op and shape by where its corners land, Z-up centimetres into Y-up metres, an export as `.usda`/`.usdc`/`.usdz` loaded again? With files: what the reader makes of them. `--same a b`, `--usda`/`--usdc in out` and `--summary` compare and convert; `sandbox/tools/usdoracle.py`, run in Blender's Python, gives OpenUSD's own answer for the same files. Exits non-zero. |
 | `importcheck` · `pakcheck` | Is a crafted file refused rather than read: a glTF whose index runs past its vertices, whose nodes form a loop, whose `.bin` is short, whose image path leaves the model's folder; an archive with a lying header or a tail no entry accounts for? Are STEP, CUBICSPLINE, sparse tracks and a second skin read right? Does a pack fail on a file it cannot read instead of leaving it out, and does a damaged `.meta` keep its GUID? |
 | `synthcheck` · `mixercheck` | Do the oscillators, envelopes, filters and effects measure what they should -- and do they survive NaN, infinity and nonsense in every dial without falling silent for good? Does a real test tone get through channel, send, bus and master? |
 | `vst3check [--list \| --plugin NAME]` | Does the VST3 host find a plugin by loading it and from its `moduleinfo.json`, let its processor and controller find each other, cut a long block up, carry a parameter to the audio and the state into a second instance and through the desk's JSON? Does the mixer's audio thread run it and stop on bypass, and does its editor open in an X window, grow on request and live on the host's run loop? Against a test plugin built beside it. |

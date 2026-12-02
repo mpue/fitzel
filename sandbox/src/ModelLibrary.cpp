@@ -1,5 +1,6 @@
 #include "ModelLibrary.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <set>
@@ -169,6 +170,7 @@ int ModelLibrary::buildFromData(const std::string& name, const std::string& path
                 if (glm::any(glm::greaterThan(glm::abs(m.albedo - albedo), glm::vec3(1e-3f))))
                     continue;
                 if (std::abs(m.opacity - opacity) > 1e-3f || m.alphaMode != alpha) continue;
+                if (m.glass != p.glass) continue;
                 // Compare against the maps the model shipped, not the live ones:
                 // a material whose texture the user overrode in the Materials
                 // panel still stands for the same source material.
@@ -190,6 +192,9 @@ int ModelLibrary::buildFromData(const std::string& name, const std::string& path
                                 : p.materialName;
             def.albedo    = albedo;
             def.opacity   = opacity;
+            // A pane: refracting by its index, tinted by its albedo (Beer's law).
+            def.glass     = p.glass;
+            if (p.glass) def.ior = std::clamp(p.ior, 1.0f, 3.0f);
             if (hasTex)
                 def.tex = std::make_shared<Texture>(Texture::fromPixels(
                     p.texPixels.data(), p.texWidth, p.texHeight, 4));
