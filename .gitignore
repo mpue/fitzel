@@ -71,3 +71,11 @@ __pycache__/
 
 # Claude Code: per-machine permissions, not shared
 .claude/settings.local.json
+
+# Leftovers in the repo root: pictures a check run or a session wrote next to the
+# checkout (pathcheck's renders, a winter stencil's overview), Bambu Studio's
+# result.json from slicing a 3MF, and a thesis PDF kept here locally.
+/pathcheck-*.png
+/winterstencil-overview.png
+/result.json
+/Masterarbeit-KI-als-Mitentwickler.pdf
