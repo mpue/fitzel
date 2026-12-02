@@ -951,7 +951,8 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Inhalt loopen; **Piano Roll** mit Zeichnen, Verschieben, Länge, Quantisieren,
   Transponieren, Legato und gemalter Velocity; Spielen und **Aufnehmen** über die
   Computertastatur oder ein MIDI-Keyboard; Loop-Bereich, Metronom, Mute/Solo, Pegel,
-  Pan, Meter, Undo/Redo samt Auswahl, MIDI-Import und -Export, **Bounce nach WAV**.
+  Pan, Meter, Undo/Redo samt Auswahl, MIDI-Import und -Export, **Bounce nach WAV**
+  (auch ohne Editor: `songcheck --bounce song.json out.wav [projekt]`).
 - **Video Sequencer** (View > Assets): Filme schneiden wie in einem Schnittprogramm –
   Trailer, Intro, ein Video für eine Werbetafel im Spiel. Medien-Bereich, Bild, Inspector,
   Spuren: **Videospuren** übereinander (die obere deckt), **Audiospuren** darunter; Clips
