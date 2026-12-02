@@ -789,6 +789,12 @@ struct ProbeSh {
     // would darken everything near it, so a consumer fills it from a neighbour
     // instead of trusting it.
     bool valid = true;
+    // How far the probe sees along -x, -y, -z and +x, +y, +z before the first
+    // surface, in metres (a buried probe: 0). A grid's consumer interpolates
+    // between neighbouring probes, and a probe above a ceiling sees the sky: read
+    // without this, its light runs down the top of every wall in the room under
+    // it. With it, a surface can tell which of its probes stand on its own side.
+    glm::vec3 reachNeg{1e30f}, reachPos{1e30f};
 };
 
 struct BakeSettings {

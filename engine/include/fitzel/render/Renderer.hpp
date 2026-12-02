@@ -156,6 +156,10 @@ public:
     // that channel's four spherical-harmonic coefficients in RGBA. Units 24-26
     // because the terrain's layer normal maps run to 23.
     static constexpr int kLightGridUnit = 24;
+    // Each probe's reach along the axes (which side of a wall or a ceiling it
+    // stands on), beside the three volumes: the last unit the list in
+    // docs/invariants.md had free.
+    static constexpr int kLightGridReachUnit = 30;
     // A copy of the opaque scene, taken between the opaque and the transparent
     // pass, so a refracting surface can look up what is BEHIND it and bend it.
     // Nothing else can: a transparent draw cannot read the target it is writing,
@@ -228,11 +232,16 @@ public:
     // interpolate between neighbouring probes correctly -- packing all twelve
     // into one volume would blend across coefficient boundaries.
     //
+    // `reach` is the fourth: per probe, how far it sees along each axis, so a
+    // surface interpolates only between probes on its own side of a wall
+    // (lightGridSh in lit.frag). The browser stacks it into `r` with the rest.
+    //
     // Pass nullptr to switch back to the flat ambient. `lo`/`hi` are the grid's
     // world bounds.
     void setLightGrid(const Texture3D* r, const Texture3D* g, const Texture3D* b,
+                      const Texture3D* reach,
                       const glm::vec3& lo, const glm::vec3& hi, float intensity) {
-        m_gridR = r; m_gridG = g; m_gridB = b;
+        m_gridR = r; m_gridG = g; m_gridB = b; m_gridReach = reach;
         m_gridLo = lo; m_gridHi = hi; m_gridIntensity = intensity;
     }
     bool lightGridEnabled() const { return m_gridR && m_gridG && m_gridB; }
@@ -674,6 +683,7 @@ private:
     const Texture3D* m_gridR = nullptr;
     const Texture3D* m_gridG = nullptr;
     const Texture3D* m_gridB = nullptr;
+    const Texture3D* m_gridReach = nullptr;
     glm::vec3        m_gridLo{0.0f}, m_gridHi{1.0f};
     float            m_gridIntensity = 1.0f;
     // A 1x1x1 black volume, bound whenever there is no grid. Same reason the

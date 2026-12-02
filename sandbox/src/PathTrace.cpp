@@ -2617,6 +2617,36 @@ std::vector<ProbeSh> bakeProbes(const Scene& scene,
             sh.valid = static_cast<float>(backfaces) /
                        static_cast<float>(rays) < 0.6f;
 
+            // How far it sees along each axis (ProbeSh::reachNeg/Pos). Five rays
+            // a direction, the axis and four leaning 0.25 rad off it, and the
+            // FARTHEST of them counts: a railing post or a chair leg in front of
+            // the probe stops one ray, a wall or a ceiling stops all five.
+            if (sh.valid) {
+                const float lean = 0.25f, c = std::cos(lean), s = std::sin(lean);
+                for (int axis = 0; axis < 3; ++axis)
+                    for (int sign = -1; sign <= 1; sign += 2) {
+                        glm::vec3 a(0.0f), u(0.0f), v(0.0f);
+                        a[axis] = static_cast<float>(sign);
+                        u[(axis + 1) % 3] = 1.0f;
+                        v[(axis + 2) % 3] = 1.0f;
+                        const glm::vec3 dirs[5] = {a, a * c + u * s, a * c - u * s,
+                                                   a * c + v * s, a * c - v * s};
+                        float reach = 0.0f;
+                        for (const glm::vec3& d : dirs) {
+                            Ray r;
+                            r.o = P;
+                            r.d = d;
+                            r.prepare();
+                            Hit h;
+                            const float t = bvh.closest(r, kInf, h) ? h.t : 1e30f;
+                            reach = std::max(reach, t * glm::dot(d, a));
+                        }
+                        (sign < 0 ? sh.reachNeg : sh.reachPos)[axis] = reach;
+                    }
+            } else {
+                sh.reachNeg = sh.reachPos = glm::vec3(0.0f);
+            }
+
             // Baked-only lamps: their DIRECT light as well, since nothing else
             // will draw it. Falloff as the lit shader's point lights, (1 - d/r)^2,
             // and what a surface facing the lamp gets matches that shader's

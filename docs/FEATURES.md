@@ -351,7 +351,13 @@ für Standbilder und ein Synthesizer für eigene Musik.
 - **Licht**: Sonne mit Kaskadenschatten, Punktlichter (16 aktiv) und Spots (8 aktiv), davon
   8 mit Schatten: Spots mit *Cast shadows* nehmen die Plätze, die die Punktlichter frei
   lassen, und zeichnen nur die Würfelseiten und was in ihrem Kegel steht (ihr eigenes
-  Gehäuse nicht). HDRI-Beleuchtung und ein gebackenes Lichtproben-Gitter.
+  Gehäuse nicht). HDRI-Beleuchtung und ein gebackenes Lichtproben-Gitter, wahlweise nur in
+  einem Kasten (*Only inside a box*, mit der Szene gespeichert): ein paar Räume bekommen so
+  halbmeterfeine Proben statt grober über alles, was die Szene sonst noch hält. Licht bleibt
+  auf seiner Seite der Wand: jede Probe weiß, wie weit sie entlang der Achsen sieht, und eine
+  Fläche mischt nur die Proben, die sie sehen (kein heller Streifen mehr oben an den Wänden
+  unter einem Dach, kein Himmel durch die Wand); der Bake glättet das Rauschen über sichtbare
+  Nachbarn, und das Probenbudget vergrößert die Zellen in allen Achsen gleich.
   Lampen-Schatten sind gecacht: was stillsteht, zeichnet eine Lampe einmal; pro Frame kommt
   nur hinzu, was sich bewegt (laufende Figuren, Türen), und still ist erst, was ein paar
   Frames stillsteht. Wechselt eine Lampe ihren Schattenplatz, blendet ihr Schatten vorher

@@ -2141,6 +2141,14 @@ target_link_libraries(gpucheck PRIVATE fitzel glfw glm::glm
 add_executable(pathcheck tools/pathcheck.cpp src/PathTrace.cpp src/TraceFunc.cpp src/TraceShapes.cpp)
 target_link_libraries(pathcheck PRIVATE glm::glm stb_headers)
 
+# lightgridcheck: the baked light grid -- cubic cells under the probe budget,
+# each probe's reach, a closed room staying dark through filling and smoothing,
+# and the file (FGRID1 still loads). No window; the engine only for the linker.
+#   build/linux/bin/lightgridcheck
+add_executable(lightgridcheck tools/lightgridcheck.cpp src/LightGrid.cpp src/LightGridBake.cpp
+                              src/PathTrace.cpp src/TraceFunc.cpp src/TraceShapes.cpp)
+target_link_libraries(lightgridcheck PRIVATE fitzel glm::glm stb_headers)
+
 # Strahl, the path tracer's scene language (Strahl.hpp): the command-line
 # renderer and its check. No GL -- a scene script builds a pathtrace::Scene and
 # the CPU tracer renders it. strahl defines the stb / tinyexr implementations

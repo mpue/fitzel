@@ -1381,6 +1381,20 @@ across coefficient boundaries. Probes that landed inside solid geometry are dete
 of their rays leave through the back of a surface) and filled from their neighbours,
 because an unfilled one is a black spot that smears into every surface near it.
 
+**Light stays on its side of a wall.** The hardware blends the eight probes round a point
+whatever stands between them, and a probe over a ceiling sees the open sky: upstairs in a
+house that ran down the top of every wall as a bright band. So each probe also records
+how far it sees along each axis (five rays a direction, the farthest counts, so a railing
+post is not a wall), in a fourth volume; `lit.frag` drops the probes that stop short of the
+point and lets the others share their weight -- where all eight see it, which is most of
+the world, it is the hardware's blend as before. The same reach keeps the bake's
+smoothing (two passes over the six neighbours, against the noise of rooms lit through a
+window or a strip of emissive light) from reaching through walls. The probe budget
+(200,000) grows the cells alike on every axis, so a dense grid never ends up tall-celled.
+Grids baked before this (`FGRID1`) still load, as probes that see everything: lit exactly
+as before until baked again. `lightgridcheck` checks the layout, the reach, a closed room
+staying dark and the file.
+
 ### Offline checks
 
 Several things here cannot be judged from inside the editor, and each has a small

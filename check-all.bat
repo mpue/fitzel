@@ -213,6 +213,9 @@ call :run collidecheck
 call :run streamcheck
 call :run shotcheck
 call :run pathcheck "%OUT%"
+REM  lightgridcheck: das gebackene Licht-Grid -- Zellen wuerfelig im Budget,
+REM  Reichweite jeder Probe, ein geschlossener Raum bleibt dunkel, die Datei.
+call :run lightgridcheck
 REM  gpucheck haelt den GPU-Pfadtracer gegen den CPU-Tracer: dieselbe Szene,
 REM  derselbe Beschleuniger, zwei Renderer. Auf einer Maschine ohne OpenGL 4.3
 REM  meldet es sich als uebersprungen und faellt NICHT durch -- dort rechnet

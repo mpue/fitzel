@@ -4343,6 +4343,32 @@ static int appMain(int argc, char** argv) {
         addB("volFogSelfShadow", volFogSet.medium.selfShadow);
         addI("volFogSteps", volFogSet.medium.steps);
         addI("volFogRes", volFogSet.resScale);
+        // The baked light's box (Render panel, "Only inside a box"): six numbers,
+        // or nothing for the whole scene. A scene without the key bakes the whole
+        // scene, not the last scene's box. Editor-only, as the bake and the
+        // Render panel holding the setting are: the player loads the grid baked.
+#ifndef FITZEL_PLAYER
+        tunables.push_back({"lightGridBox",
+            [&](nlohmann::json& j) {
+                const auto& g = pathRender.gridSettings;
+                if (g.useBox)
+                    j["lightGridBox"] = {g.boxLo.x, g.boxLo.y, g.boxLo.z, g.boxHi.x, g.boxHi.y, g.boxHi.z};
+            },
+            [&](const nlohmann::json& j) {
+                auto& g = pathRender.gridSettings;
+                g.useBox = false;
+                const auto it = j.find("lightGridBox");
+                if (it == j.end() || !it->is_array() || it->size() != 6) return;
+                float v[6];
+                for (int i = 0; i < 6; ++i) {
+                    if (!(*it)[static_cast<std::size_t>(i)].is_number()) return;
+                    v[i] = (*it)[static_cast<std::size_t>(i)].get<float>();
+                }
+                g.useBox = true;
+                g.boxLo  = glm::vec3(v[0], v[1], v[2]);
+                g.boxHi  = glm::vec3(v[3], v[4], v[5]);
+            }});
+#endif
         addF("exposure", postLook.exposure);            addF("bloom", postLook.bloomIntensity);
         addF("rays", postLook.rayIntensity);            addF("ssao", postLook.ssaoStrength);
         addF("ssaoRadius", postLook.ssaoRadius);        addF("ssaoBias", postLook.ssaoBias);
@@ -16744,11 +16770,16 @@ static int appMain(int argc, char** argv) {
                           .set("uGrassTop", look.snowLevel - 1.5f);
                 // The forest floor under the ecology's woods (ecology.glsl).
                 // The meadow's moisture from the horizon's finest ring, on a unit
-                // of its own (30: nothing else binds it).
+                // of its own (13: left over since the point shadows became one
+                // array on 12). Not 30: that is the light grid's reach, a
+                // sampler3D -- and since every object shares this one program
+                // and the unit leaks into their draws (docs/invariants.md), a
+                // sampler2D beside it made GL refuse every lit draw, the
+                // terrain first.
                 const rhi::TextureHandle moistTex =
                     farTerrain.ready() ? farTerrain.fineTexture() : rhi::TextureHandle{};
-                rhi::device().bindTexture(30, moistTex);
-                terrainMat.set("uMoistTex", 30)
+                rhi::device().bindTexture(13, moistTex);
+                terrainMat.set("uMoistTex", 13)
                           .set("uMoistRect", moistTex ? farTerrain.fineRect() : glm::vec4(0.0f))
                           .set("uGrassDry", veg.grassDryGrowth);
                 terrainMat.set("uForestLayer", veg.eco.enabled ? forestFloorLayer : -1)

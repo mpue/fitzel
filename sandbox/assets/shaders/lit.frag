@@ -187,18 +187,30 @@ uniform float uRoughness;      // 0 = sharp reflection, 1 = blurry
 // deliberately, because the constants belong where they can be checked against
 // an answer (see pathtrace::bakeProbes and pathcheck).
 #ifdef FITZEL_WEB
-// One volume in the browser, the three channels stacked along z (R, then G,
-// then B; LightGrid::upload): two samplers fewer against WebGL2's 16.
+// One volume in the browser, the three channels and the reach stacked along z
+// (R, G, B, reach; LightGrid::upload): three samplers fewer against WebGL2's 16.
 uniform sampler3D uLightGrid;
 #else
 uniform sampler3D uLightGridR;
 uniform sampler3D uLightGridG;
 uniform sampler3D uLightGridB;
+// Each probe's reach along the axes (lightgrid::Grid::reach): which side of a
+// wall or a ceiling it stands on.
+uniform sampler3D uLightGridReach;
 #endif
 uniform int   uUseLightGrid;
 uniform vec3  uLightGridLo;
 uniform vec3  uLightGridHi;
 uniform float uLightGridIntensity;
+
+// Probes along each axis.
+vec3 lightGridDim() {
+#ifdef FITZEL_WEB
+    return vec3(textureSize(uLightGrid, 0)) / vec3(1.0, 1.0, 4.0);
+#else
+    return vec3(textureSize(uLightGridR, 0));
+#endif
+}
 
 // Where a surface reads the grid: half a cell out along its face normal. A
 // floor sits between the probes over it and the probes under it, and the ones
@@ -206,12 +218,7 @@ uniform float uLightGridIntensity;
 // half of every floor came from there, which is black pools wherever a lamp
 // did not reach directly. Out along the normal it reads the room it faces.
 vec3 lightGridPos(vec3 wp, vec3 faceN) {
-#ifdef FITZEL_WEB
-    vec3 dim = vec3(textureSize(uLightGrid, 0)) / vec3(1.0, 1.0, 3.0);
-#else
-    vec3 dim = vec3(textureSize(uLightGridR, 0));
-#endif
-    vec3 cell = (uLightGridHi - uLightGridLo) / max(dim, vec3(1.0));
+    vec3 cell = (uLightGridHi - uLightGridLo) / max(lightGridDim(), vec3(1.0));
     return wp + faceN * 0.5 * max(cell.x, max(cell.y, cell.z));
 }
 
@@ -222,40 +229,103 @@ vec3 lightGridPos(vec3 wp, vec3 faceN) {
 // the screen-space reflections switching that sheen off and on as the camera
 // turned made the hills blink. Out there the flat ambient is the answer.
 float lightGridWeight(vec3 wp) {
-#ifdef FITZEL_WEB
-    vec3 dim = vec3(textureSize(uLightGrid, 0)) / vec3(1.0, 1.0, 3.0);
-#else
-    vec3 dim = vec3(textureSize(uLightGridR, 0));
-#endif
-    vec3  cell = (uLightGridHi - uLightGridLo) / max(dim, vec3(1.0));
+    vec3  cell = (uLightGridHi - uLightGridLo) / max(lightGridDim(), vec3(1.0));
     float fade = max(4.0, 2.0 * max(cell.x, max(cell.y, cell.z)));
     vec3  out3 = max(uLightGridLo - wp, vec3(0.0)) + max(wp - uLightGridHi, vec3(0.0));
     return 1.0 - smoothstep(0.0, fade, length(out3));
 }
 
-// What a Lambertian surface at `wp` facing `n` receives, per unit albedo --
-// the same quantity uAmbient is, which is what lets it stand in for it.
-vec3 bakedIrradiance(vec3 wp, vec3 n) {
+// The grid's four coefficients at a point, one vec4 per colour channel.
+struct GridSh { vec4 r; vec4 g; vec4 b; };
+
+// The hardware's trilinear blend of the eight probes round `wp`.
+GridSh lightGridFiltered(vec3 wp) {
+    vec3 dim = lightGridDim();
     vec3 t = (wp - uLightGridLo) / max(uLightGridHi - uLightGridLo, vec3(1e-4));
     // Half a texel in from each face: a sample exactly on the boundary picks up
     // the clamp, and the outermost probes are the ones sitting in whatever the
     // grid was cut off by.
+    t = clamp(t, 0.5 / dim, 1.0 - 0.5 / dim);
+    GridSh s;
 #ifdef FITZEL_WEB
-    vec3 dim = vec3(textureSize(uLightGrid, 0)) / vec3(1.0, 1.0, 3.0);
-    t = clamp(t, 0.5 / dim, 1.0 - 0.5 / dim);
     // The half-texel clamp keeps each lookup inside its own channel's slab.
-    vec4 r = texture(uLightGrid, vec3(t.xy, t.z / 3.0));
-    vec4 g = texture(uLightGrid, vec3(t.xy, (t.z + 1.0) / 3.0));
-    vec4 b = texture(uLightGrid, vec3(t.xy, (t.z + 2.0) / 3.0));
+    s.r = texture(uLightGrid, vec3(t.xy, t.z / 4.0));
+    s.g = texture(uLightGrid, vec3(t.xy, (t.z + 1.0) / 4.0));
+    s.b = texture(uLightGrid, vec3(t.xy, (t.z + 2.0) / 4.0));
 #else
-    vec3 dim = vec3(textureSize(uLightGridR, 0));
-    t = clamp(t, 0.5 / dim, 1.0 - 0.5 / dim);
-    vec4 r = texture(uLightGridR, t);
-    vec4 g = texture(uLightGridG, t);
-    vec4 b = texture(uLightGridB, t);
+    s.r = texture(uLightGridR, t);
+    s.g = texture(uLightGridG, t);
+    s.b = texture(uLightGridB, t);
 #endif
+    return s;
+}
+
+// One probe's texel: slab 0-2 its colour channels, 3 its reach.
+vec4 lightGridTexel(ivec3 p, int slab) {
+#ifdef FITZEL_WEB
+    int nz = textureSize(uLightGrid, 0).z / 4;
+    return texelFetch(uLightGrid, ivec3(p.xy, p.z + slab * nz), 0);
+#else
+    if (slab == 0) return texelFetch(uLightGridR, p, 0);
+    if (slab == 1) return texelFetch(uLightGridG, p, 0);
+    if (slab == 2) return texelFetch(uLightGridB, p, 0);
+    return texelFetch(uLightGridReach, p, 0);
+#endif
+}
+
+// The eight probes round `wp`, but only those on its side of a wall. The
+// hardware's blend takes all eight whatever stands between them, and a probe
+// over a ceiling sees the open sky: its light ran down the top of every wall in
+// the room under it as a bright band, and in through the walls from the garden.
+// Each probe knows how far it sees along each axis; one that stops short of
+// `wp` on any axis has a surface in between and drops out, and the others
+// share its weight. Where all eight see `wp` -- most of the world -- this is
+// exactly the hardware's blend, in its three looks.
+GridSh lightGridSh(vec3 wp) {
+    vec3  dim  = lightGridDim();
+    ivec3 idim = ivec3(dim);
+#ifndef FITZEL_WEB
+    if (textureSize(uLightGridReach, 0) != idim) return lightGridFiltered(wp);
+#endif
+    // In probes: probe i sits half a cell past i.
+    vec3  g  = clamp((wp - uLightGridLo) / max(uLightGridHi - uLightGridLo, vec3(1e-4)) * dim - 0.5,
+                     vec3(0.0), dim - 1.0);
+    ivec3 i0 = min(ivec3(floor(g)), idim - 2);
+    vec3  f  = g - vec3(i0);
+    float w[8];
+    float kept = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        ivec3 o     = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        vec3  tri   = mix(1.0 - f, f, vec3(o));
+        vec3  d     = g - vec3(i0 + o);              // wp seen from the probe, in cells
+        vec4  rc    = lightGridTexel(i0 + o, 3);
+        vec3  reach = mix(floor(rc.xyz / 32.0), mod(rc.xyz, 32.0), step(d, vec3(0.0))) / 31.0;
+        // Soft over a tenth of a cell, or where a probe drops out is a seam.
+        vec3  seen  = clamp((reach - abs(d)) * 10.0 + 1.0, 0.0, 1.0);
+        w[k] = tri.x * tri.y * tri.z * seen.x * seen.y * seen.z * rc.w;
+        kept += w[k];
+    }
+    // All eight see it: the hardware's blend. None does (a gap narrower than a
+    // cell): the hardware's blend too, the best there is.
+    if (kept > 0.9999 || kept < 1e-3) return lightGridFiltered(wp);
+    GridSh s;
+    s.r = s.g = s.b = vec4(0.0);
+    for (int k = 0; k < 8; ++k) {
+        if (w[k] <= 0.0) continue;
+        ivec3 p = i0 + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        s.r += lightGridTexel(p, 0) * w[k];
+        s.g += lightGridTexel(p, 1) * w[k];
+        s.b += lightGridTexel(p, 2) * w[k];
+    }
+    s.r /= kept; s.g /= kept; s.b /= kept;
+    return s;
+}
+
+// What a Lambertian surface facing `n` receives from the grid, per unit albedo
+// -- the same quantity uAmbient is, which is what lets it stand in for it.
+vec3 lightGridIrradiance(GridSh s, vec3 n) {
     vec4 basis = vec4(1.0, n.x, n.y, n.z);
-    return max(vec3(dot(r, basis), dot(g, basis), dot(b, basis)), vec3(0.0))
+    return max(vec3(dot(s.r, basis), dot(s.g, basis), dot(s.b, basis)), vec3(0.0))
            * uLightGridIntensity;
 }
 
@@ -1971,9 +2041,9 @@ void main() {
         // or a sky convolution does the same, only in colour. Its L1 lobe
         // looked up along R is a blurred stand-in for radiance from there.
         // Where the grid ends, it fades into whichever of them lights the rest.
-        vec3 gridP  = lightGridPos(vWorldPos, faceN);
-        ambDiffuse  = mix(ambDiffuse,  bakedIrradiance(gridP, N), gridW);
-        ambSpecular = mix(ambSpecular, bakedIrradiance(gridP, R), gridW);
+        GridSh grid = lightGridSh(lightGridPos(vWorldPos, faceN));
+        ambDiffuse  = mix(ambDiffuse,  lightGridIrradiance(grid, N), gridW);
+        ambSpecular = mix(ambSpecular, lightGridIrradiance(grid, R), gridW);
     }
     // A surface that asked for the probe reflects the actual scene instead.
     // Same gate the host uses to decide whether a probe is rendered at all

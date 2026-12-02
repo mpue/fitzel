@@ -1395,9 +1395,14 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
         (useGrid ? *m_gridR : m_gridFallback).bind(kLightGridUnit);
         (useGrid ? *m_gridG : m_gridFallback).bind(kLightGridUnit + 1);
         (useGrid ? *m_gridB : m_gridFallback).bind(kLightGridUnit + 2);
+        // No reach (a grid handed over without one): the black fallback reads as
+        // every probe buried, and the shader then interpolates them all as before.
+        (useGrid && m_gridReach && m_gridReach->isValid() ? *m_gridReach : m_gridFallback)
+            .bind(kLightGridReachUnit);
         s->setInt("uLightGridR", kLightGridUnit);
         s->setInt("uLightGridG", kLightGridUnit + 1);
         s->setInt("uLightGridB", kLightGridUnit + 2);
+        s->setInt("uLightGridReach", kLightGridReachUnit);
 #endif
         s->setInt("uUseLightGrid", useGrid ? 1 : 0);
         s->setVec3("uLightGridLo", m_gridLo);

@@ -264,11 +264,21 @@ void draw(State& st, lightgrid::Runtime& light,
     {
         const bool baking = st.bakeRunning.load();
         ImGui::BeginDisabled(baking);
-        ImGui::SliderInt("Probe density", &st.gridSettings.resolution, 4, 64,
-                         "%d across");
+        ImGui::SliderInt("Probe density", &st.gridSettings.resolution, 4, 256,
+                         "%d across", ImGuiSliderFlags_Logarithmic);
         ui::hint("Probes along the widest side of the world. The cost is cubic\n"
                  "in this, so it is the one number worth thinking about before\n"
-                 "pressing Bake. 16 is a draft, 24 is usable, 40 is a lot.");
+                 "pressing Bake. 16 is a draft, 24 is usable, 40 is a lot --\n"
+                 "for a whole world. Inside a box round a few rooms it can go\n"
+                 "far higher.");
+        ImGui::Checkbox("Only inside a box", &st.gridSettings.useBox);
+        ImGui::BeginDisabled(!st.gridSettings.useBox);
+        ImGui::DragFloat3("Box from", &st.gridSettings.boxLo.x, 0.1f, 0.0f, 0.0f, "%.1f m");
+        ImGui::DragFloat3("Box to", &st.gridSettings.boxHi.x, 0.1f, 0.0f, 0.0f, "%.1f m");
+        ImGui::EndDisabled();
+        ui::hint("The grid round the whole scene, or only this box: where the\n"
+                 "light matters, without what is parked far outside it. Saved\n"
+                 "with the scene.");
         ImGui::SliderInt("Rays per probe", &st.gridSettings.rays, 16, 2048, "%d",
                          ImGuiSliderFlags_Logarithmic);
         ImGui::SliderInt("Bounces##grid", &st.gridSettings.bounces, 1, 6);

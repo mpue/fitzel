@@ -33,9 +33,10 @@ Diese Units sind für Materialien **gesperrt** (`Renderer.hpp`, Zeilen 80–96):
 | ---- | --- | --------- |
 | 2 | `uEnvProbe` (samplerCube, immer gebunden) | `kEnvProbeUnit` |
 | 7 | `uShadowMap` (Cascade-Depth-Array) | `kShadowMapUnit` |
-| 12–15 | `uShadowCube0..3` (Punktlicht-Schatten) | `kPointShadowUnit` |
+| 12 | `uShadowArr` (Punkt- und Spot-Schatten, alle Würfelseiten in einem Array) | `kPointShadowUnit` |
 | 16, 17 | `uIrradiance`, `uPrefilter` (IBL) | `kIrradianceUnit`, `kPrefilterUnit` |
 | 24–26 | `uLightGridR/G/B` | `kLightGridUnit` |
+| 30 | `uLightGridReach` (wie weit jede Probe entlang der Achsen sieht) | `kLightGridReachUnit` |
 
 Env-Probe und IBL sind *immer* gebunden, auch wenn niemand sie liest — ein
 ungebundener Sampler liest Unit 0, und ein `samplerCube` und ein `sampler2D` auf
@@ -52,10 +53,21 @@ derselben Unit sind ein Typkonflikt.
 | 3,4,5,6,8,9 | `uLayerTex[n]` — Terrain-Albedo-Layer (`terrainLayerUnit`) | nur Terrain |
 | 18 + n | `uLayerNorm[n]` — Terrain-Layer-Normalen | nur Terrain |
 | 8–11 | `uPaintTex[0..3]` — Mesh-Paint-Slots | nur bemalte Meshes |
+| 13 | `uMoistTex` — Feuchte aus dem feinsten Fern-Terrain-Ring (Wiese) | nur Terrain, roh gebunden in `main.cpp` |
 | 14, 15, 5, 6, 8–11 | die Texturen eines eigenen Material-Shaders, in der Reihenfolge ihrer Deklaration (`customshader::kSurfaceTextureUnits`, [custom-shaders.md](custom-shaders.md)) | Materialien mit eigenem Shader (ein eigenes Programm: kollidiert nicht mit Terrain-Layern; auf einem bemalten Mesh überschreiben die Paint-Slots 8–11) |
 
-Für etwas Neues ist ab **30** frei; 27 hat der Renderer (`kSceneCopyUnit`), 28 das
-Occlusion Culling während seines einen Draws, 29 und 31 Bergschatten und Wolken.
+Frei sind nur noch **14 und 15** (übrig, seit die Punktlicht-Schatten ein Array auf
+12 sind). 27 hat der Renderer (`kSceneCopyUnit`), 28 das Occlusion Culling während
+seines einen Draws, 29 und 31 Bergschatten und Wolken, 30 seit 2026-11-26 die
+Reichweiten des Light-Grids.
+
+Wer eine Unit belegt, gehört in diese Tabelle — auch mit einem rohen
+`bindTexture` außerhalb eines Materials. Die Feuchte lag bis 2026-11-26 unnotiert
+auf 30; die Light-Grid-Reichweite (`sampler3D`) kam auf dieselbe Unit, und weil
+der Wert von `uMoistTex` in jeden folgenden Draw des gemeinsamen Programms leckt
+(Abschnitt 2), verwarf GL ab dem ersten Terrain-Draw **jeden** Lit-Draw
+(`GL_INVALID_OPERATION`, zwei Sampler-Typen auf einer Unit). Zu sehen war nur der
+abgesenkte Fern-Terrain: eine Grube mit senkrechten Wänden um das Auge.
 
 ### Warum die Terrain-Layer eine Lücke haben
 
