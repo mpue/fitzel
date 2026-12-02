@@ -57,6 +57,13 @@ bool button(const char* id, Icon icon, const char* tip, bool enabled = true,
 bool buttonSized(const char* id, Icon icon, const char* tip, bool enabled, bool active,
                  ImVec2 size);
 
+// The same button with a picture painted by `paint` (centre, radius, colour) --
+// for a window with pictures of its own (CadIcons.hpp) that should still look
+// and behave exactly like these.
+using Painter = void (*)(ImDrawList* dl, int which, ImVec2 c, float r, ImU32 col);
+bool buttonPainted(const char* id, Painter paint, int which, const char* tip, bool enabled,
+                   bool active, ImVec2 size);
+
 // The standard size, for laying a row out around them.
 float size();
 

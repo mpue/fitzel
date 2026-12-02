@@ -4,6 +4,7 @@
 #include <cctype>
 #include <initializer_list>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -331,7 +332,11 @@ void drawPanel(const PanelState& s) {
                                        "copies of it.");
                     if (s.unpackPrefab && ImGui::Button("Unpack Prefab")) unpackReq = be.id;
                 }
-                if (dynamic_cast<ProcMadeComponent*>(c)) {
+                if (s.cadCard && (std::strcmp(c->typeId(), "cad_design") == 0 ||
+                                  std::strcmp(c->typeId(), "cad_body") == 0)) {
+                    // A parametric part's: its parameters, set right here.
+                    s.cadCard(be.id);
+                } else if (dynamic_cast<ProcMadeComponent*>(c)) {
                     ui::hint("Placed here by the procedural graph of its parent (a\n"
                              "Prefab node). The next change to that graph puts it\n"
                              "down afresh: changes belong in the graph.");

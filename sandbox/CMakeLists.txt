@@ -234,6 +234,14 @@ set(SANDBOX_RUNTIME_SOURCES
     src/SpiderWeb.cpp
     src/WinterStencil.cpp
     src/TerrainModel.cpp
+    # Parametric designs (CadDesign.hpp): expressions with units, sketches and
+    # their constraint solver, distance-field solids and their mesher. A placed
+    # part keeps its design on its root (CadComponent), which the player must load.
+    src/CadExpr.cpp
+    src/CadSketch.cpp
+    src/CadSdf.cpp
+    src/CadMesh.cpp
+    src/CadDesign.cpp
     # The towns' traffic: the simulation (runtime, the player drives it too) and
     # its drawing.
     src/TrafficSim.cpp
@@ -540,6 +548,9 @@ set(SANDBOX_EDITOR_SOURCES
     src/SpiderWebPanel.cpp
     src/WinterStencilPanel.cpp
     src/TerrainModelPanel.cpp
+    src/CadPanel.cpp
+    src/CadSketchView.cpp
+    src/CadIcons.cpp
     src/TreeGen.cpp
     src/TreeGlb.cpp
     src/TreePreview.cpp
@@ -1767,7 +1778,7 @@ add_executable(editorcheck tools/editorcheck.cpp
                            src/TransformGizmo.cpp src/ModelingTools.cpp src/Cursor3D.cpp
                            src/ModelMode.cpp src/ModelingKeys.cpp src/VehicleGizmo.cpp
                            src/ViewportHud.cpp src/GameSettings.cpp src/SceneOps.cpp src/PrefabSystem.cpp src/ProjectIO.cpp
-                           src/AnimGraph.cpp src/Areas.cpp src/AreaTree.cpp src/ToolbarIcons.cpp src/WindowIcons.cpp
+                           src/AnimGraph.cpp src/Areas.cpp src/AreaTree.cpp src/ToolbarIcons.cpp src/WindowIcons.cpp src/CadIcons.cpp
                            src/IconEmbed.cpp src/InstallerBuild.cpp src/WebBudget.cpp
                            src/AssetsPanel.cpp src/AssetDrop.cpp src/VideoImport.cpp
                            src/UnityImportPanel.cpp src/FolderDialog.cpp
@@ -1962,6 +1973,38 @@ add_executable(gridfinitycheck tools/gridfinitycheck.cpp src/Gridfinity.cpp src/
                                src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp
                                src/PropertyMeta.cpp src/MultiShot.cpp)
 target_link_libraries(gridfinitycheck PRIVATE fitzel stb_headers tinyexr_dep nlohmann_json::nlohmann_json)
+
+# cadcheck -- parametric designs (CadDesign.hpp): expressions and units, the
+# sketch solver (degrees of freedom, drags, redundant and contradicting
+# constraints), regions of crossing and nested curves, and whole designs --
+# extrusions, revolutions, holes, shells, patterns, mirrors, fillets, faces
+# sketched on -- rebuilt after parameter and variant changes, every body a
+# closed manifold of the volume worked out by hand, saved and loaded the same.
+# With an out dir: a .3mf per design.
+#   build/linux/bin/cadcheck [outdir]
+add_executable(cadcheck tools/cadcheck.cpp src/CadExpr.cpp src/CadSketch.cpp src/CadSdf.cpp src/CadMesh.cpp src/PolyFill.cpp
+                        src/CadDesign.cpp src/Export3mf.cpp src/Export3mfWrite.cpp
+                        src/Modifiers.cpp src/EditMeshModifiers.cpp src/MeshSimplify.cpp src/SceneGraph.cpp
+                        src/ModelLibrary.cpp src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
+                        src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp
+                        src/PropertyMeta.cpp src/MultiShot.cpp)
+target_link_libraries(cadcheck PRIVATE fitzel stb_headers tinyexr_dep nlohmann_json::nlohmann_json)
+
+# cadpanelcheck (sandbox/tools/cadpanelcheck.cpp): the Parametric design window
+# driven by mouse and key events -- a face picked in the 3D view, a sketch on it,
+# a rectangle, a dimension typed as a new parameter, an inferred horizontal, a
+# circle, a fillet, a drag, a delete, a cut through the block measured, undo in
+# the scene followed -- and a picture of it.
+#   cd build/linux/bin && ./cadpanelcheck out.png
+add_executable(cadpanelcheck tools/cadpanelcheck.cpp src/CadPanel.cpp src/CadSketchView.cpp src/CadIcons.cpp src/Pictogram.cpp
+                             src/CadExpr.cpp src/Selection.cpp
+                             src/CadSketch.cpp src/CadSdf.cpp src/CadMesh.cpp src/CadDesign.cpp src/PolyFill.cpp
+                             src/Export3mf.cpp src/Export3mfWrite.cpp src/UiStyle.cpp
+                             src/Modifiers.cpp src/EditMeshModifiers.cpp src/MeshSimplify.cpp src/SceneGraph.cpp
+                             src/ModelLibrary.cpp src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
+                             src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp
+                             src/PropertyMeta.cpp src/MultiShot.cpp)
+target_link_libraries(cadpanelcheck PRIVATE fitzel imgui stb_headers tinyexr_dep nlohmann_json::nlohmann_json)
 
 # cableholdercheck -- cable holders (CableHolder.hpp): combs, desk clips, trays,
 # hooks and winders in many settings, closed (labels too) with sections that
@@ -2445,7 +2488,7 @@ set(FITZEL_COMPONENT_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CardGen.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/Gridfinity.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CableHolder.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/PenHolder.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SpiderWeb.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/WinterStencil.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainModel.hpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainModel.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/CadDesign.hpp)
 add_custom_command(OUTPUT ${FITZEL_ASSET_STAMP}
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/assets

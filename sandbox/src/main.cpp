@@ -264,6 +264,7 @@
 #include "QrCodePanel.hpp"
 #include "CardPanel.hpp"
 #include "GridfinityPanel.hpp"
+#include "CadPanel.hpp"
 #include "CableHolderPanel.hpp"
 #include "PenHolderPanel.hpp"
 #include "SpiderWebPanel.hpp"
@@ -2148,6 +2149,7 @@ static int appMain(int argc, char** argv) {
         bool showWebs        = false;
         bool showStencils    = false;
         bool showTerrainModel = false;
+        bool showCad         = false; // the parametric designer
         bool showTreeGen     = false;
         bool showRetarget    = false; // motions of other skeletons onto a character
         bool showHoldPose    = false; // first-person arms put on a weapon by hand
@@ -3358,6 +3360,9 @@ static int appMain(int argc, char** argv) {
                 return true;
             }});
 
+        // --- Parametric designs: Fusion-style parts (CadPanel.hpp) --------------
+        cadui::CadTool cadTool({document, history, sel, entityCounter, spawnPoint, exportStatus});
+
         // --- The tree generator (see TreeGenPanel.hpp: owns its actions) --------
         treeui::TreeGenTool treeGen({currentProject, exportStatus,
                                      [&](const std::string& file, const std::string& name, float h) {
@@ -3714,6 +3719,13 @@ static int appMain(int argc, char** argv) {
             if (camera.orthographic()) camera.setOrthoHalfHeight(r * 1.3f);
         };
 #ifndef FITZEL_PLAYER
+        // A parametric part placed (or its Frame button) is framed: millimetres
+        // in a scene of metres are a speck otherwise. Never closer than the
+        // near plane allows, which would cut a part a few centimetres across open.
+        cadTool.setFrame([&](const glm::vec3& c, float r) {
+            const float fov = glm::radians(glm::max(camera.fov(), 1.0f));
+            frameSphere(c, std::max(r, camera.nearPlane() * 2.5f * std::tan(fov * 0.5f) / 1.3f));
+        });
         // The viewport's other two ways of moving: the axis-aligned standard
         // views (numpad, Blender's layout) and middle-mouse panning. See
         // ViewportNav.hpp -- both are editor-only, the player has no viewport to
@@ -7383,6 +7395,11 @@ static int appMain(int argc, char** argv) {
                         showTerrainModel = true;
                         return;
                     }
+                    if (sp == S::CadPart) {
+                        cadTool.placeAt(t.at, t.parentId);
+                        showCad = true;
+                        return;
+                    }
                 }
                 Entity nb = addmenu::make(it, entityCounter++, t, entityNewHalf);
                 if (isSolidPrimitive(nb.type) && !materials.empty() &&
@@ -9661,6 +9678,7 @@ static int appMain(int argc, char** argv) {
             {"3D Print", "Spider web",         nullptr, &showWebs},
             {"3D Print", "Winter stencil",     nullptr, &showStencils},
             {"3D Print", "Terrain model",      nullptr, &showTerrainModel},
+            {"3D Print", "Parametric design",  nullptr, &showCad},
             // Shaping and placing the things in the scene. The 3D cursor sits
             // here rather than under "Inspect", where it had been sitting alone:
             // it is the anchor the grid is drawn on and objects are placed at,
@@ -9760,6 +9778,7 @@ static int appMain(int argc, char** argv) {
             {"3D Print", "Spider web",         "Spider web",         &showWebs},
             {"3D Print", "Winter stencil",     "Winter stencil",     &showStencils},
             {"3D Print", "Terrain model",      "Terrain model",      &showTerrainModel},
+            {"3D Print", "Parametric design",  "Parametric design",  &showCad},
             {"Objects",  "Mesh paint",         "Mesh Paint",         &showMeshPaint},
             {"Objects",  "UV editor",          "UV editor###UV",     &showUv},
             {"Objects",  "Procedural",         "Procedural",         &showProcedural},
@@ -15482,6 +15501,10 @@ static int appMain(int argc, char** argv) {
             if (showWebs) webTool.panel(showWebs);
             if (showStencils) stencilTool.panel(showStencils);
             if (showTerrainModel) terrainModelTool.panel(showTerrainModel);
+            // Rebuilt parts go into the scene whether the window is open or
+            // not: the Inspector's card edits them too.
+            cadTool.update();
+            if (showCad) cadTool.panel(showCad);
             if (showTreeGen) treeGen.panel(showTreeGen);
             if (showRetarget) retargetTool.panel(showRetarget);
             if (showHoldPose) holdPoseTool.panel(showHoldPose);
@@ -15918,6 +15941,62 @@ static int appMain(int argc, char** argv) {
                         }
                         std::fflush(stdout);
                     }
+                }
+            }
+            // FITZEL_CAD="<starter|demo|file.json> [sketch=<n>] [quality=<0..2>]"
+            // places a parametric design once the scene has loaded, in front of
+            // the camera with the window open on it: the starter block, the demo
+            // bracket or a design saved as JSON. sketch=<n> opens its n-th sketch
+            // in the sketch editor. Prints "[Fitzel] FITZEL_CAD: ..." when placed
+            // and "[Fitzel] FITZEL_CAD built" once its meshing has finished.
+            {
+                static int cadEnvWait = 0;
+                static bool cadWaitBuilt = false;
+                if (cadEnvWait >= 0 && !sceneLoad.active && ++cadEnvWait > 20) {
+                    cadEnvWait = -1;
+                    if (const char* spec = std::getenv("FITZEL_CAD")) {
+                        std::string what, word;
+                        int sketchN = 0, quality = -1;
+                        for (const char* ch = spec;; ++ch) {
+                            if (*ch == ' ' || *ch == '\0') {
+                                if (!word.empty()) {
+                                    if (std::sscanf(word.c_str(), "sketch=%d", &sketchN) == 1) {}
+                                    else if (std::sscanf(word.c_str(), "quality=%d", &quality) == 1) {}
+                                    else what = word;
+                                }
+                                word.clear();
+                                if (*ch == '\0') break;
+                            } else {
+                                word += *ch;
+                            }
+                        }
+                        cad::Design d = what == "demo" ? cad::demo() : cad::starter();
+                        if (what != "demo" && what != "starter" && !what.empty()) {
+                            std::ifstream in(what);
+                            nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+                            if (!j.is_discarded()) cad::load(j, d);
+                        }
+                        if (quality >= 0) d.quality = std::clamp(quality, 0, 2);
+                        cadTool.setDesign(d);
+                        cadTool.placeAt(spawnPoint(0.3f));
+                        showCad = true;
+                        if (sketchN > 0) {
+                            int n = 0;
+                            for (const cad::Feature& f : cadTool.design().features)
+                                if (f.kind == cad::FeatureKind::Sketch && ++n == sketchN) {
+                                    cadTool.openSketch(f.id);
+                                    break;
+                                }
+                        }
+                        cadWaitBuilt = true;
+                        std::printf("[Fitzel] FITZEL_CAD: %s\n", exportStatus.c_str());
+                        std::fflush(stdout);
+                    }
+                }
+                if (cadWaitBuilt && cadTool.idle()) {
+                    cadWaitBuilt = false;
+                    std::printf("[Fitzel] FITZEL_CAD built\n");
+                    std::fflush(stdout);
                 }
             }
             // FITZEL_CABLE="<comb|clip|tray|hook|winder> [key=value ...]" places a
@@ -16616,7 +16695,8 @@ static int appMain(int argc, char** argv) {
                                         songPanel.open(name, songHost());
                                     },
                                     &showBehaviour,
-                                    &shaderLib});
+                                    &shaderLib,
+                                    [&](int id) { cadTool.card(id, showCad); }});
 
             // Material library: create/edit reusable surface materials. Solids are
             // assigned one via the Inspector; edits here update every mesh using it.

@@ -189,6 +189,12 @@ struct PanelState {
     // material picker, a pick giving the object a material that wears the
     // shader (shaderui::materialFor). Null = not offered.
     const customshader::Library* shaders = nullptr;
+
+    // The Parametric design card, on a part's root and on each of its bodies:
+    // the part's variant and parameters, drawn and applied by the Parametric
+    // design window (CadTool::card), which rebuilds the part as its own undo
+    // step. Empty = not offered.
+    std::function<void(int)> cadCard = {};
 };
 
 void drawPanel(const PanelState& s);

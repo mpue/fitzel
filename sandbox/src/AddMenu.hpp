@@ -46,6 +46,7 @@ enum class Special {
     SpiderWebCorner,
     WinterStencil,    // a winter scene as a stencil, edited in its panel (WinterStencilPanel.hpp)
     TerrainModel,     // the scene's ground as a model to print (TerrainModelPanel.hpp)
+    CadPart,          // a parametric design, edited in its window (CadPanel.hpp)
 };
 
 struct Item {

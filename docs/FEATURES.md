@@ -592,6 +592,41 @@ für Standbilder und ein Synthesizer für eigene Musik.
   die Knoten ordnen sich selbst an, bis man einen verschiebt (Ziehen mit Raster oder
   „Move“ + Klick), „Arrange“ ordnet neu. Zahlen per Stepper oder getippt.
 
+## Parametrisch konstruieren (Fusion-Stil)
+
+- **Parametric design** (View > 3D Print, Add-Menü „Parametric part“): Teile in Millimetern
+  wie in Fusion 360 – eine Timeline aus Features (Sketch, Extrude, Revolve, Box, Cylinder,
+  Sphere, Torus, Hole, Shell, Pattern, Mirror) mit Rollback-Marker, Unterdrücken und
+  Umsortieren; jedes Feature macht einen neuen Körper oder vereinigt, schneidet,
+  verschneidet. Jedes Feld ist ein Ausdruck mit Einheiten über eine Parametertabelle
+  (`Width / 2 + 3 mm`), dazu **Varianten** (M3/M4, klein/groß), umschaltbar mit einem Klick
+  und auf einmal als 3MF geschrieben. Volumen und Gewicht im gewählten Filament.
+  Alle Knöpfe sind Bilder mit Tooltip (Fusions Bilder, auch die Constraint-Glyphen in der
+  Skizze), Timeline als Feature-Bilder mit ziehbarem Rollback-Marker und Rechtsklick-Menü;
+  schmal angedockt liegt die Ansicht über den Eigenschaften.
+- **In der Szene:** Das Fenster bearbeitet das ausgewählte Teil (Klick im Viewport oder in
+  der Hierarchie). Der erste Klick wählt das ganze Teil (die Wurzel ist so groß wie es),
+  der zweite den Körper. Der Inspector zeigt Variante und Parameter auf Wurzel und Körpern,
+  mit Knöpfen zum Öffnen des Fensters und zum Einrahmen; ein neues Teil wird eingerahmt.
+- **Skizzen** mit Constraint-Solver (minimale Bewegung, Freiheitsgrade gezählt, freie
+  Punkte blau): Linie, Rechteck, Mittelpunkt-Rechteck, Kreis, Bogen, Punkt, Verrundung,
+  Bemaßung; Horizontal/Vertikal werden beim Zeichnen erkannt, Punkte rasten ein.
+  Widersprüchliche oder überflüssige Constraints werden abgelehnt. `Wall = 2.4` in eine
+  Bemaßung getippt legt den Parameter an. Unter der Skizze der Schnitt des Teils in ihrer Ebene.
+- **Besser als das Original:** Körper sind Distanzfelder (`CadSdf.hpp`) – Schnitt, Schale,
+  Verrundung zwischen Features können nicht „nicht berechnet werden“; ein fehlerhaftes
+  Feature steht rot in der Timeline, der Rest baut weiter. Flächen heißen nach dem, was sie
+  erzeugt hat (kein Topological-Naming-Problem): eine Skizze auf einer Fläche bleibt darauf,
+  wenn das Teil wächst. Skizzen-Verrundungen behalten die scharfe Ecke als Konstruktion, die
+  Bemaßungen daran gelten weiter.
+- Vernetzt auf einem Worker (erst Entwurf, dann die gewählte Qualität), nur dort, wo die
+  Fläche ist; Kanten werden geschärft, ebene Flächen neu trianguliert, gekrümmte auf
+  0,01–0,05 mm vereinfacht – jeder Körper geschlossen und manifold (Bambu Studio). Jede
+  Änderung baut das platzierte Teil an Ort und Stelle neu (ein Undo-Schritt): dieselben
+  Objekte, Material/Collider/Skripte und angehängte Objekte bleiben, der Ursprung bleibt stehen. Geprüft mit `cadcheck`
+  (Volumina gegen Handrechnung, Solver, Regionen, Speichern/Laden) und `cadpanelcheck`
+  (das Fenster mit Maus und Tasten bedient).
+
 ## Animation und Kamera
 
 - **Timeline**: jedes Feld im Inspector kann Keyframes bekommen.

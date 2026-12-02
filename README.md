@@ -1124,6 +1124,86 @@ relief's ground at every sample as high as the land, the terraces' top over a po
 top of its slab, north and east kept, the slabs stacked without a gap, and one closed
 part a slab through the 3MF export.
 
+### Parametric design
+
+**View > 3D Print > Parametric design**, or **Parametric part** in the Add menu: parts made
+the way Fusion 360 makes them, in millimetres. Every button in the window is a picture with
+its name and what it does in the tooltip (Fusion's pictures where Fusion has one, the
+constraint glyphs in the sketch too); words are left for numbers and names. Across the top
+the tools that add the next feature, under them the timeline -- every feature in the order
+it is built, its picture in its colour, a rollback marker to drag, the right-click menu to
+suppress, move or delete it: **Sketch**, **Extrude**, **Revolve**, **Box**, **Cylinder**, **Sphere**, **Torus**,
+**Hole** (plain, counterbored or countersunk, at every lone point of a sketch, through or
+blind with a drill point), **Shell**, **Pattern** (a row, a grid or round an axis) and
+**Mirror**, of features or of a whole body. Each makes a new body or joins, cuts or
+intersects one. Left the part, drawn in the window and turned with buttons; a click on a
+face picks it to sketch on, to leave open in a shell, to mirror across. Right what the
+selected feature is made of, the parameter table, the variants and the bodies with their
+volume and weight in the chosen filament. Docked narrow, the view stacks over the
+properties instead.
+
+A part is a scene object like any other. The window edits whichever part is selected --
+click one in the viewport or the Hierarchy, no "edit" step. The first click picks the whole
+part (its root is as big as it: the gizmo moves and turns all of it), a second click on the
+same spot its body. The Inspector shows the part's variant and parameters on the root and
+on every body, with buttons that open the window on it and frame it in the viewport, so a
+part placed from a prefab is made wider or switched to its M4 variant without opening the
+window. A new part is framed when it is placed (millimetres in a scene of metres).
+
+A sketch opens flat over the part as it stood before it, cut by the sketch's plane. Lines,
+rectangles, centre rectangles, circles, arcs, points and fillets are drawn with the mouse
+(keys L R C A P F D); a line within a few degrees of level comes out horizontal, a click on
+a point joins it, a click on a curve puts the new point on it. Constraints come from the
+selection with one click -- coincident, horizontal, vertical, parallel, perpendicular,
+tangent, equal, midpoint, symmetric, concentric, on curve, fix -- and are refused when
+they contradict the sketch or hold already. Points still free are drawn blue, the rest
+white, and the window counts the degrees of freedom left. Dimensions are expressions:
+typing `Wall = 2.4` into one makes the parameter and the dimension reading it.
+
+Every field takes an expression with units: `Width / 2 + 3 mm`, `1 in`, `atan(H / W)`, `N >
+3 ? 2 mm : 1 mm`. Change a parameter, a dimension or the active variant (an M3 and an M4
+version of the same bracket, a small and a large one) and the whole timeline is built
+again.
+
+What it does differently from the original:
+
+- **Nothing fails to compute.** The solids are signed distance fields
+  (`sandbox/src/CadSdf.hpp`): a cut, a shell or a fillet where a boss meets a plate is
+  arithmetic that holds for every shape, so no parameter value makes a feature give up.
+  A feature that *is* wrong -- a sketch without a closed region, a name nobody defined --
+  says so on its own row in red, and everything after it still builds.
+- **No topological naming problem.** A face is named by what made it ("the end cap of
+  Extrude 1", "the side swept from line 17", "copy 3 of that"), and those names survive
+  every change of every number: a sketch on a face stays on it when the part grows.
+- **Rounding where the edge comes from.** An extrusion rounds its own start and end
+  edges; a feature that joins or cuts says how its seam with the body is filleted or
+  chamfered. A sketch fillet keeps the corner it rounds as construction lines, so the
+  dimensions measured to the sharp corner still hold.
+- **Variants** belong to the design, and "Write every variant" puts a 3MF of each next to
+  each other.
+
+The part is meshed for the scene and the slicer on a worker thread: a draft at once, then
+the chosen quality; when it lands, the placed part is rebuilt in place as one undo step
+(an undo in the scene is followed by the window). In place means the same objects: their
+place in the hierarchy, a material picked for a body in the Inspector, a collider made
+dynamic, a script, the objects hung on the part all stay, and the design's origin stays
+where it stands in the scene when the part grows. The mesher (`sandbox/src/CadMesh.hpp`) samples
+only the blocks of space the surface runs through, puts the creases back where two faces
+meet, draws every flat face again from its outline, and simplifies the curved ones within
+0.01 to 0.05 mm, so a box is a dozen triangles and every body is a closed manifold.
+`cadcheck` builds blocks, pockets in faces that must follow the face when the block grows,
+plain and counterbored and countersunk holes, revolutions, shells, patterns, fillets by
+Pappus' rule, drafts, mirrors, intersections and the demo bracket in its three variants,
+and compares every volume with one worked out by hand; it also checks expressions and
+units, the sketch solver's degrees of freedom and its refusals, and regions of crossing
+and nested curves. `cadpanelcheck` drives the window with the mouse: a face picked, a
+sketch drawn on it, a dimension typed as a new parameter, a fillet, a drag, the sketch cut
+through the block, undo in the scene; then the part as a scene object (picked before its
+body, rebuilt in place keeping material, collider, children and origin, the window and the
+Inspector card following the selection) and pictures of the window wide, narrow and with
+the card. `FITZEL_CAD="demo [sketch=<n>]"` places the demo
+bracket (or a design saved as JSON) when a scene opens.
+
 ### Offline render (path tracer)
 
 **View > Presentation > Render.** Frame a shot in the viewport, press Render, and the

@@ -162,6 +162,12 @@ const std::vector<Item>& catalog() {
          "which opens with it.",
          "terrain landscape map relief topographic contour model world mountains 3d print",
          T::Empty, {0.5f, 0.5f, 0.5f}, false, 0.0f, nullptr, nullptr, S::TerrainModel},
+        {"3D Print", "Parametric part", "A part made the way Fusion 360 makes one: sketches with constraints, "
+         "extrusions, holes, shells, patterns and fillets on a timeline, every number an expression over "
+         "named parameters. Edited in the Parametric design window, which opens with it.",
+         "cad parametric fusion design sketch extrude revolve fillet hole shell pattern mirror constraint "
+         "dimension part bracket mechanical 3d print",
+         T::Empty, {0.5f, 0.5f, 0.5f}, false, 0.0f, nullptr, nullptr, S::CadPart},
 
         // --- Lights -----------------------------------------------------------
         {"Lights", "Point light", "Shines in every direction, 2.5 m above the ground.",

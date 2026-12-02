@@ -8,6 +8,7 @@
 
 #include <imgui_internal.h>   // the hook, MenuItemEx and the menu's columns
 
+#include "CadIcons.hpp"
 #include "ToolbarIcons.hpp"
 
 namespace winicon {
@@ -29,7 +30,7 @@ enum class Pic {
     Road, Splines, City, Town, Level, Building, House, Stairs, Sign, Car,
     Glider, Voxels,
     // 3D Print
-    Qr, Card, Gridfinity, Cables, Pens, Web, Stencil, TerrainModel,
+    Qr, Card, Gridfinity, Cables, Pens, Web, Stencil, TerrainModel, Parametric,
     // Objects
     Modeling, MeshPaint, Uv, Nodes, Cursor,
     // Assets
@@ -73,7 +74,7 @@ constexpr Named kNames[] = {
     {"QR codes", Pic::Qr}, {"Cards", Pic::Card}, {"Gridfinity", Pic::Gridfinity},
     {"Cable holders", Pic::Cables}, {"Pen holder", Pic::Pens}, {"Spider web", Pic::Web},
     {"Winter stencil", Pic::Stencil},
-    {"Terrain model", Pic::TerrainModel},
+    {"Terrain model", Pic::TerrainModel}, {"Parametric design", Pic::Parametric},
 
     {"Modeling", Pic::Modeling}, {"Mesh Paint", Pic::MeshPaint}, {"UV editor", Pic::Uv},
     {"Procedural", Pic::Nodes}, {"3D Cursor", Pic::Cursor},
@@ -426,6 +427,9 @@ void paint(ImDrawList* dl, Pic pic, ImVec2 c, float r, ImU32 col) {
         poly({{-0.95f, 0.5f}, {-0.95f, 0.18f}, {-0.55f, 0.18f}, {-0.55f, -0.18f}, {-0.15f, -0.18f},
               {-0.15f, -0.6f}, {0.3f, -0.6f}, {0.3f, -0.15f}, {0.65f, -0.15f}, {0.65f, 0.18f},
               {0.95f, 0.18f}, {0.95f, 0.5f}}, false);
+        break;
+    case Pic::Parametric: // a profile and the dimension that sizes it (the window's own buttons show it too)
+        cadicon::draw(dl, cadicon::Icon::Design, c, r, col);
         break;
 
     // --- Objects
