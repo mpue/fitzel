@@ -413,6 +413,18 @@ struct ScriptHost {
     // their parents as the animation has them. Holds until the next call; an empty
     // list hands the figure back to its animation. False for an unknown object.
     std::function<bool(int figure, const std::vector<std::pair<int, ScriptBone>>& bones)> setPose;
+    // Push a limb of `figure` (game.push, BonePush.hpp): bone `bone` struck at
+    // world point `at`, that point to move at `vel` (world units / s); `joints`
+    // ("name[:weight], ...", empty = the bone and the two above it) give way and
+    // swing back on springs of `frequency` Hz and `damping`, at most `maxAngle`
+    // degrees, the named joints below the bone lagging by `lag`. False for an
+    // unknown object or bone, or when no named joint holds the bone.
+    std::function<bool(int figure, const std::string& bone, glm::vec3 at, glm::vec3 vel,
+                       const std::string& joints, float frequency, float damping, float maxAngle,
+                       float lag)> push;
+    // How far a pushed figure is turned off its pose now, degrees (game.pushAngle):
+    // one bone, or (empty) the most any of its joints is. 0 at rest.
+    std::function<float(int figure, const std::string& bone)> pushAngle;
     // Cut what hangs on a bone of `figure` off into a piece that falls on its own,
     // and take the bone away from the figure (game.sever). `at` and `normal`: the
     // cut, and which way the piece's cut face looks. False for an unknown object

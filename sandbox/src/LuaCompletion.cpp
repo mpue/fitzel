@@ -86,6 +86,8 @@ const Completion kGameMembers[] = {
     {"boneScale", "boneScale(figure, bone, s) -> ok  (bone + children scaled after the pose; 0 = gone, 1 = back)"},
     {"skeleton", "skeleton(figure) -> names, {parent, x, y, z, qx, qy, qz, qw, ...}  (rest pose, the object's own space)"},
     {"setPose", "setPose(figure, {bone, x, y, z, qx, qy, qz, qw, ...}) -> ok  (bones posed by the script; {} gives them back)"},
+    {"push", "push(figure, bone, x, y, z, vx, vy, vz [, joints, hz, damping, maxAngle, lag]) -> ok  (shove a limb; it swings back)"},
+    {"pushAngle", "pushAngle(figure [, bone]) -> degrees  (how far a pushed figure is off its pose)"},
     {"sever", "sever(figure, bone [, {cap=, vx=, vy=, vz=, sx=, sy=, sz=}]) -> x, y, z, nx, ny, nz, piece | nil  (limb off, falls)"},
     {"severPiece", "severPiece(piece) -> x, y, z, nx, ny, nz, resting | nil  (a cut-off piece's cut face now)"},
     {"detach", "detach(obj)"},

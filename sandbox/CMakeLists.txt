@@ -276,6 +276,7 @@ set(SANDBOX_RUNTIME_SOURCES
     src/CameraTexture.cpp
     src/LimbIK.cpp
     src/SpringBones.cpp
+    src/BonePush.cpp
     src/Decals.cpp
     src/Swing.cpp
     src/Platforms.cpp
@@ -2045,6 +2046,15 @@ target_link_libraries(ikcheck PRIVATE fitzel glm::glm)
 #   build/release/bin/springcheck.exe
 add_executable(springcheck tools/springcheck.cpp src/SpringBones.cpp src/LimbIK.cpp)
 target_link_libraries(springcheck PRIVATE fitzel glm::glm)
+
+# pushcheck -- pushed limbs (BonePush.hpp): a made-up arm and leg struck at the
+# hand, the forearm, the upper arm and the shin -- the joints that hold the
+# struck bone give way, the far one the most, the ones below lag; it swings back
+# past its pose and settles (or not, fully damped), never past its largest
+# angle; weights, a bone no named joint holds, a push while the figure turns. No GL.
+#   build/linux/bin/pushcheck
+add_executable(pushcheck tools/pushcheck.cpp src/BonePush.cpp src/LimbIK.cpp)
+target_link_libraries(pushcheck PRIVATE fitzel glm::glm)
 
 # camcheck -- a camera bolted to a craft: does the eye actually sit in the seat?
 # Runs the camera system in the frame ORDER the game runs it (sim writes the

@@ -90,6 +90,7 @@
 #include "BoneAttach.hpp"
 #include "LimbIK.hpp"
 #include "SpringBones.hpp"
+#include "BonePush.hpp"
 #include "ProjectIO.hpp"
 #include "PrefabSystem.hpp"
 #include "PaintPanel.hpp"
@@ -7846,6 +7847,9 @@ static int appMain(int argc, char** argv) {
         // ...and what hangs on them swinging after them (the Spring Bones
         // component). SpringBones.hpp.
         springbones::System springBones;
+        // Limbs a script shoved (game.push), swinging back to the pose.
+        // BonePush.hpp. Emptied at Play start and stop.
+        bonepush::System bonePush;
         // Figures of the same animated model, each in its own pose (the skinning
         // pass below; SceneSubmit draws the copies).
         SkinCopies skinCopies;
@@ -7899,6 +7903,33 @@ static int appMain(int argc, char** argv) {
             if (bones.empty()) scriptPoses.erase(id);
             else scriptPoses[id] = bones;
             return true;
+        };
+        // game.push / game.pushAngle: a limb shoved, met on the next pose.
+        host.push = [&](int id, const std::string& bone, glm::vec3 at, glm::vec3 vel,
+                        const std::string& joints, float frequency, float damping, float maxAngle,
+                        float lag) -> bool {
+            if (!playMode) return false;
+            const Entity* e = document.find(id);
+            const auto* mc = e ? e->components.get<ModelComponent>() : nullptr;
+            LoadedModel* lm = mc ? models.byId(mc->modelId) : nullptr;
+            if (!lm || !lm->animated || !lm->animData) return false;
+            bonepush::Settings ps;
+            ps.frequency = frequency;
+            ps.damping   = damping;
+            ps.maxAngle  = maxAngle;
+            ps.lag       = lag;
+            return bonePush.push(id, *lm->animData, bone, at, vel, joints, ps);
+        };
+        host.pushAngle = [&](int id, const std::string& bone) -> float {
+            if (bone.empty()) return bonePush.angleOf(id);
+            const Entity* e = document.find(id);
+            const auto* mc = e ? e->components.get<ModelComponent>() : nullptr;
+            LoadedModel* lm = mc ? models.byId(mc->modelId) : nullptr;
+            if (!lm || !lm->animData) return 0.0f;
+            const auto& skel = lm->animData->skeleton;
+            for (std::size_t k = 0; k < skel.size(); ++k)
+                if (skel[k].name == bone) return bonePush.angleOf(id, static_cast<int>(k));
+            return 0.0f;
         };
         // game.sever: what hangs on a bone comes off as a falling piece, and the
         // bone (with all under it) is gone from the figure, as boneScale 0.
@@ -9105,6 +9136,7 @@ static int appMain(int argc, char** argv) {
             scriptPoses.clear();
             woundBook.clear();
             springBones.clear();
+            bonePush.clear();
             decalSys.clearThrown();  // no holes yet
             shatterSys.clear();      // and no glass broken
             severSys.clear();        // and nothing cut off (its bodies were in the old world)
@@ -9389,6 +9421,7 @@ static int appMain(int argc, char** argv) {
             scriptPoses.clear();
             woundBook.clear();
             springBones.clear();
+            bonePush.clear();
             decalSys.clearThrown();   // the holes were the game's
             shatterSys.clear();       // and so was the broken glass
             severSys.clear();         // and the limbs (their bodies died with the world)
@@ -17302,6 +17335,15 @@ static int appMain(int argc, char** argv) {
                             glm::translate(glm::mat4(1.0f), -lm->center());
                         limbIk.apply(e.id, ikc ? &fo : nullptr, *lm->animData, toWorld,
                                      e.center.y - e.half.y, palette, ikGround, dt);
+                    }
+                    // Limbs a script shoved (game.push), giving way and swinging
+                    // back -- before the spring bones, so what hangs on them swings.
+                    if (bonePush.active(e.id)) {
+                        const glm::vec3 sz = glm::max(lm->size(), glm::vec3(1e-4f));
+                        const glm::mat4 toWorld =
+                            scenegraph::compose(e.center, e.rotation, (e.half * 2.0f) / sz) *
+                            glm::translate(glm::mat4(1.0f), -lm->center());
+                        bonePush.apply(e.id, *lm->animData, toWorld, palette, dt);
                     }
                     // What hangs on the figure, swinging after it -- on the pose
                     // the limbs were just bent into.

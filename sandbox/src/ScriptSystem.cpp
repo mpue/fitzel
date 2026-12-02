@@ -2124,6 +2124,35 @@ int l_setPose(lua_State* L) {
     lua_pushboolean(L, h && h->setPose && h->setPose(figure, list));
     return 1;
 }
+// game.push(figure, bone, x, y, z, vx, vy, vz [, joints [, frequency, damping, maxAngle, lag]])
+//   -> ok: the bone struck at world point x, y, z, that point to move at vx, vy, vz
+//   (units / s). `joints` ("lShldrBend, lForearmBend:0.5, lHand"; nil or "" = the bone
+//   and the two above it) give way and swing back to the pose (BonePush.hpp).
+int l_push(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const int   figure = static_cast<int>(luaL_checkinteger(L, 1));
+    const char* bone   = luaL_checkstring(L, 2);
+    const glm::vec3 at{static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)),
+                       static_cast<float>(luaL_checknumber(L, 5))};
+    const glm::vec3 vel{static_cast<float>(luaL_checknumber(L, 6)), static_cast<float>(luaL_checknumber(L, 7)),
+                        static_cast<float>(luaL_checknumber(L, 8))};
+    const char* joints    = luaL_optstring(L, 9, "");
+    const float frequency = static_cast<float>(luaL_optnumber(L, 10, 1.5));
+    const float damping   = static_cast<float>(luaL_optnumber(L, 11, 0.35));
+    const float maxAngle  = static_cast<float>(luaL_optnumber(L, 12, 45.0));
+    const float lag       = static_cast<float>(luaL_optnumber(L, 13, 0.35));
+    lua_pushboolean(L, h && h->push && h->push(figure, bone, at, vel, joints, frequency, damping, maxAngle, lag));
+    return 1;
+}
+// game.pushAngle(figure [, bone]) -> degrees: how far a pushed figure is off its
+// pose now -- the bone, or the most any joint is. 0 at rest.
+int l_pushAngle(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const int   figure = static_cast<int>(luaL_checkinteger(L, 1));
+    const char* bone   = luaL_optstring(L, 2, "");
+    lua_pushnumber(L, h && h->pushAngle ? h->pushAngle(figure, bone) : 0.0f);
+    return 1;
+}
 // game.boneScale(figure, bone, s) -> ok: the bone and all it carries, scaled
 // about the bone's origin after the pose -- 0 makes it vanish, 1 restores it.
 int l_boneScale(lua_State* L) {
@@ -2758,6 +2787,7 @@ void ScriptSystem::installApi() {
     fn("attach", l_attach);           fn("detach", l_detach);
     fn("boneScale", l_boneScale);    fn("rayFigure", l_rayFigure);
     fn("skeleton", l_skeleton);      fn("setPose", l_setPose);
+    fn("push", l_push);              fn("pushAngle", l_pushAngle);
     fn("wound", l_wound);
     fn("sever", l_sever);            fn("severPiece", l_severPiece);
     fn("loadScene", l_loadScene);     fn("restart", l_restart);

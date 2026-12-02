@@ -713,6 +713,13 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Stärke und größter Winkel einstellbar. Der Schwingpunkt ist der nächste Knochen
   (Ketten wie Haar) oder die Mitte der Vertices, die der Knochen bewegt – nichts muss
   von Hand gesetzt werden. Geprüft mit `springcheck` (auch `--model` an einer echten Figur).
+- **Angeschubste Gliedmaßen** (`game.push` / `Entity.Push`): ein Skript stößt einen Arm
+  oder ein Bein an einer Stelle der Haut an (die `game.rayFigure` findet), und die Gelenke
+  darüber geben nach – aus der Schulter am meisten, Ellbogen und Hand weniger, was unter
+  der Stelle hängt, schlenkert nach – und federn gedämpft zur Animation zurück. Ein Stoß
+  nahe am Gelenk bewegt weniger als am Ende der Gliedmaße; Stöße addieren sich, nie mehr
+  als der größte Winkel. Vor den Federknochen, also schwingt mit, was an der Gliedmaße
+  hängt. Geprüft mit `pushcheck`.
 - **Mesh-Kollider für Modelle**: ein statisches Modell kollidiert als seine eigenen
   Dreiecke statt als Hülle – Türen, Durchbrüche und Treppen sind begehbar, Laub, Gras
   und Decals bleiben außen vor. Physik auf dem Root eines importierten Modells macht
