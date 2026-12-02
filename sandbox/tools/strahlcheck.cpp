@@ -21,6 +21,9 @@
 //   * prints: solids meshed for a 3D printer (StrahlPrint.hpp) come out closed
 //     and wound outward, hold the volume the formula says, have every corner
 //     on the real surface and a box's edges sharp, and wear their colours;
+//   * POV-Ray: the importer's reading of that language against what POV-Ray
+//     3.7 says itself (the expected values were printed by it), its scenes'
+//     shapes where they belong, and the standard textures' library;
 //   * the reference (docs/strahl.md) has a row for every name the language
 //     knows, and describes no call that is gone;
 //   * every bundled example builds.
@@ -52,6 +55,7 @@
 
 #include "../src/DocPanel.hpp"
 #include "../src/PathTrace.hpp"
+#include "../src/PovImport.hpp"
 #include "../src/StrahlComplete.hpp"
 #include "../src/StrahlInternal.hpp"
 #include "../src/StrahlPrint.hpp"
@@ -173,6 +177,8 @@ void emission() {
         fn ring(n) { for i in 0..n { sphere { center: [i, 0, 0], radius: 0.1 } } }
         ring(4)                                      // one group of four
         let r = ring(3)                              // nothing
+        let kit = []
+        push(kit, sphere { radius: 3 })              // into the list, not the scene
         if true { box { size: 1 } } else { box { size: 2 } }
         let chosen = if false { box { size: 1 } } else { box { size: 3 } }   // nothing
         union { kept; kept { translate: [1, 0, 0] }; [sphere { radius: 0.5 }, sphere { radius: 0.6 }] }
@@ -280,6 +286,11 @@ void compiler() {
                   "smoothstep(-1, 1, p.y) * step(0, p.x) + mod(p.z, 0.7)]"},
         {"vectors", "fn(p, n, uv) => normalize(cross(p, [0.3, 1, 0.2])) * dot(p, n) + reflect(p, n) * length(uv)"},
         {"cells", "fn(p) => [voronoi(p * 3), cell_id(p * 3), hash(floor(p * 4))]"},
+        {"crackle", "fn(p) => crackle(p * 2)"},
+        {"dturbulence", "fn(p) => dturbulence(p, 4, 0.6, 2.2)"},
+        {"polygon", "fn(p) => [polygon(p.xy, [[0, 0], [1, 0], [0.4, 1.2]]), "
+                    "polygon(p.xz, [[[-1, -1], [1, -1], [1, 1], [-1, 1]], [[-0.4, -0.4], [0.4, -0.4], [0, 0.5]]]), 0]"},
+        {"metaballs", "fn(p) => metaballs(p, [[[0, 0, 0], 1.2, 1], [[0.5, 0, 0], [0.5, 1, 0], 0.8, -0.5]])"},
         {"random", "fn(p) => random(floor(p * 5), -1, 1)"},
         {"ramp", "fn(p) => ramp(0.5 + 0.5 * noise(p * 2), [black, [0.3, red], [0.6, yellow], white])"},
         {"min max lists", "fn(p) => min(p.x, p.y, p.z) + max(p, 0.2)"},
@@ -431,6 +442,12 @@ void shapes() {
         {"merge", "merge { sphere([0.3, 0, 0], 0.5); box { size: 0.7 } }", true, 1.0f},
         {"nested", "difference { intersection { box { size: 1.5 }; sphere { radius: 0.95 } }; "
                    "merge { cylinder([0,-1,0],[0,1,0],0.25); torus { major: 0.6, minor: 0.12 } } }", true, 1.0f},
+        {"difference: a union cut away", "difference { box { size: 1.5 }; union { box { size: 0.9, translate: [0.4, 0, 0] }; "
+                                         "box { size: 0.9, translate: [-0.1, 0.3, 0] } } }", true, 1.0f},
+        {"clip by a solid", "clip { sphere { radius: 0.9 }; sphere { radius: 1.1 } }", true, 1.0f},
+        {"a matrix of twelve numbers", "box { size: 1, matrix: [1, 0.3, 0, 0, 1, 0.2, 0, 0, 1, 0.1, 0, 0] }", true, 1.0f},
+        {"prism (polygon)", "isosurface { function: fn(p) => max(polygon(p.xz, [[-0.8, -0.6], [0.8, -0.6], [0, 0.8]]), "
+                            "abs(p.y) - 0.4), bound: 1 }", true, 1.0f},
         {"rounded box", "rounded_box(size: [1.2, 0.8, 1], radius: 0.15)", true, 1.0f},
         {"capsule", "capsule([0, -0.5, 0], [0.3, 0.5, 0], 0.3)", true, 1.0f},
     };
@@ -470,6 +487,46 @@ void shapes() {
     const bool hole = tor && tor->shapes->closest(tor->shapes->roots[0], glm::vec3(0, 10, 0), glm::vec3(0, -1, 0),
                                                   1e-4f, 1e9f, h);
     check(!hole, "and its hole is empty");
+    auto open = sceneOf("clip { sphere { radius: 1 }; plane { normal: [0, 1, 0] } }");
+    const bool bowl = open && open->shapes->closest(open->shapes->roots[0], glm::vec3(0.2f, 5, 0), glm::vec3(0, -1, 0),
+                                                    1e-4f, 1e9f, h);
+    check(bowl && std::fabs(h.t - (5.0f + std::sqrt(0.96f))) < 1e-3f, "a clipped sphere is an open bowl",
+          bowl ? num(h.t) : "missed");
+    auto nosh = sceneOf("group { shadow: false; sphere { radius: 1, material: gold } }\nsphere { radius: 1, material: gold }");
+    const auto casts = [&](int root) {
+        const auto& n = nosh->shapes->nodes[static_cast<std::size_t>(nosh->shapes->roots[static_cast<std::size_t>(root)])];
+        return nosh->materials[static_cast<std::size_t>(n.material)].castsShadow;
+    };
+    check(nosh && nosh->shapes->roots.size() == 2 && !casts(0) && casts(1),
+          "shadow: false holds for what is in the group, and for nothing else of that material");
+    // Without perspective: a sphere as big wherever it stands.
+    {
+        Options o;
+        Result r = build("camera { position: [0, 0, 10], look_at: [0, 0, 0], ortho: 4 }\n"
+                         "sky { zenith: [0,0,0], horizon: [0,0,0], ground: [0,0,0] }\n"
+                         "let m = material { color: [0,0,0], emission: [1,1,1], strength: 1 }\n"
+                         "sphere { center: [-1, 0, 6], radius: 0.5, material: m }\n"
+                         "sphere { center: [1, 0, -30], radius: 0.5, material: m }", o);
+        int left = 0, right = 0;
+        if (r.ok) {
+            pathtrace::Settings s = r.settings;
+            s.width = s.height = 64;
+            s.samples = 16;
+            s.threads = 2;
+            pathtrace::Job job;
+            job.start(r.scene, s);
+            while (job.running()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            std::vector<unsigned char> px;
+            job.snapshotLdr(px);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x)
+                    if (px[static_cast<std::size_t>(y * 64 + x) * 4] > 40) ++(x < 32 ? left : right);
+        }
+        // A disc of 8 pixels' radius: 201 of them.
+        check(r.ok && std::abs(left - 201) < 30 && std::abs(right - 201) < 30,
+              "an ortho camera sees a near and a far sphere equally big",
+              std::to_string(left) + " and " + std::to_string(right) + " pixels");
+    }
 }
 
 // --- Prints ----------------------------------------------------------------------
@@ -963,6 +1020,345 @@ void reference() {
           stale);
 }
 
+// --- POV-Ray -------------------------------------------------------------------
+namespace povray {
+
+struct Files {
+    fs::path dir;
+    Files() : dir(fs::temp_directory_path() / ("strahlcheck-" + std::to_string(
+                      std::chrono::steady_clock::now().time_since_epoch().count()))) { fs::create_directories(dir); }
+    ~Files() { std::error_code ec; fs::remove_all(dir, ec); }
+    void put(const std::string& name, const std::string& text) { std::ofstream(dir / name, std::ios::binary) << text; }
+};
+
+pov::ImportOptions options() {
+    pov::ImportOptions o;
+    if (const fs::path ex = examplesDir(); !ex.empty()) o.libraryDirs.push_back(ex.parent_path());
+    return o;
+}
+
+pov::ImportResult import(const std::string& src, const Files& files) {
+    return pov::importSource(src, files.dir / "test.pov", options());
+}
+
+// What a scene said with Say("name", value): #warning name=value.
+const char* kSay = "#macro Say(N, V) #warning concat(N, \"=\", str(V, 0, 5)) #end\n";
+std::string said(const pov::ImportResult& r, const std::string& name) {
+    for (const std::string& w : r.warnings) {
+        const std::size_t at = w.find(": " + name + "=");
+        if (at != std::string::npos) return w.substr(at + name.size() + 3);
+    }
+    return r.ok ? "(nothing)" : "(" + (r.errors.empty() ? std::string("?") : r.errors[0].format()) + ")";
+}
+
+Result buildIt(const pov::ImportResult& r) {
+    Options o;
+    o.libraryDirs = options().libraryDirs;
+    return build(r.strahl, o);
+}
+
+// Is a point of POV-Ray's world in one of the scene's shapes?
+bool inside(const Result& b, glm::vec3 p, bool mirrored = true) {
+    if (!b.ok || !b.scene->shapes) return false;
+    if (mirrored) p.z = -p.z;
+    for (int r : b.scene->shapes->roots)
+        if (b.scene->shapes->inside(r, p)) return true;
+    return false;
+}
+
+} // namespace povray
+
+void povImport() {
+    using namespace povray;
+    std::printf("\nPOV-Ray scenes\n");
+    Files files;
+
+    // Values POV-Ray 3.7 printed for the same lines.
+    struct Case { const char* name; const char* src; const char* want; };
+    files.put("nums.txt", "\"PCM\", 3,\n<1, 2,3>, -4.5e0,\n7\n");
+    const Case values[] = {
+        {"precedence", "Say(\"v\", 1 + 2*3 - 4/2)", "5.00000"},
+        {"comparisons in parentheses", "Say(\"v\", (2 > 1) + 10*(3 < 2) + 100*(2 <= 2 & 1) + 1000*(0 | !0))", "1101.00000"},
+        {"?: in parentheses", "Say(\"v\", (0 ? 7 : 8))", "8.00000"},
+        {"vectors without commas", "#declare A = <1 2 3>; Say(\"v\", A.x + 10*A.y + 100*vdot(A, z) + vlength(<3,4,0>))", "326.00000"},
+        {"a minus after a vector is another component", "#declare A = <1, -2, 3> - <0, 1, 1>; Say(\"v\", A.y)", "-3.00000"},
+        {"a scalar spreads", "#declare A = <1,2,3>*2 + 1; Say(\"v\", A.x*100 + A.y*10 + A.z)", "357.00000"},
+        {"#declare in a macro is global, #local is not",
+         "#declare G = 1; #macro M() #local G = 5; #declare H = 9; #end M() Say(\"v\", G*10 + H)", "19.00000"},
+        {"#declare changes the caller's #local",
+         "#macro In() #declare K = 7; #end #macro Out() #local K = 1; In() Say(\"v\", K) #end Out()", "7.00000"},
+        {"macro arguments by reference", "#macro Inc(X) #declare X = X + 1; #end #declare N = 4; Inc(N) Inc(N) Say(\"v\", N)", "6.00000"},
+        {"a macro is an expression", "#macro Sq(X) (X*X) #end Say(\"v\", Sq(3) + Sq(4))", "25.00000"},
+        {"recursion", "#macro Fac(N) #if (N < 2) #local R = 1; #else #local R = N*Fac(N-1); #end R #end Say(\"v\", Fac(6))", "720.00000"},
+        {"#while and #break", "#declare I = 0; #while (1) #declare I = I + 1; #if (I = 7) #break #end #end Say(\"v\", I)", "7.00000"},
+        {"#for counts both ends", "#declare S = 0; #for (I, 1, 10, 3) #declare S = S*10 + I; #end Say(\"v\", S)", "1480.00000"},
+        {"#switch falls through",
+         "#declare R = 0; #switch (2) #case (1) #declare R = R + 1; #break #case (2) #declare R = R + 10; "
+         "#range (3, 5) #declare R = R + 100; #break #else #declare R = R + 1000; #end Say(\"v\", R)", "110.00000"},
+        {"#if inside what is skipped", "#if (0) #if (1) Say(\"v\", 1) #else Say(\"v\", 2) #end #else Say(\"v\", 3) #end", "3.00000"},
+        {"#ifdef and #undef", "#declare A = 1; #undef A #ifdef (A) Say(\"v\", 1) #else Say(\"v\", 2) #end", "2.00000"},
+        {"arrays", "#declare A = array[2][3] { {1,2,3}, {4,5,6} } Say(\"v\", A[1][2]*100 + dimension_size(A,2)*10 + dimensions(A))", "632.00000"},
+        {"strings", "Say(\"v\", strlen(concat(\"ab\", chr(67), str(1.5,0,1))) + strcmp(\"a\", \"a\") + val(\"2.5\") + asc(\"A\"))", "73.50000"},
+        {"vstr", "Say(\"v\", strlen(vstr(3, <1, 2.5, 3>, \",\", 0, 1)) + val(substr(vstr(2, <7, 8>, \"\", 0, 0), 2, 1)))", "19.00000"},
+        {"a colour is a vector", "#declare C = color rgb <1,0.5,0.2> filter 0.3; Say(\"v\", C.green*10 + C.filter)", "5.30000"},
+        {"rand(seed(42))", "#declare R = seed(42); Say(\"v\", rand(R) + 10*rand(R))", "4.02338"},
+        {"rand(seed(0)), the second", "#declare R = seed(0); #declare D = rand(R); Say(\"v\", rand(R))", "0.46656"},
+        {"vrotate", "#declare V = vrotate(<1,0,0>, <0,90,0>); Say(\"v\", V.x + 10*V.y - V.z)", "1.00000"},
+        {"vaxis_rotate", "#declare V = vaxis_rotate(<1,0,0>, y, 90); Say(\"v\", V.z)", "-1.00000"},
+        {"functions", "#declare F = function(x, y) { pow(x, 2) + select(y, 10, 20, 30) } Say(\"v\", F(3, 0) + F(1, -1))", "40.00000"},
+        {"a spline", "#declare S = spline { linear_spline 0, <0,0,0> 1, <2,4,6> } #declare V = S(0.25); Say(\"v\", V.x + V.y + V.z)", "3.00000"},
+        {"trace()", "#declare N = <0,0,0>; #declare O = sphere { <1,0,0>, 2 } #declare P = trace(O, <1,9,0>, -y, N); "
+                    "Say(\"v\", P.y*100 + N.y*10 + inside(O, <1,1,1>))", "211.00000"},
+        {"max_extent()", "#declare O = box { -1, 1 scale <2,3,1> translate x } #declare E = max_extent(O); Say(\"v\", E.x*10 + E.y)", "33.00000"},
+        {"an array filled right after it", "#declare A = array[3] #declare I = 0; #while (I < 3) #declare A[I] = I*2; #declare I = I + 1; #end "
+                                           "Say(\"v\", A[2]*10 + A[1])", "42.00000"},
+        {"#read", "#fopen F \"nums.txt\" read #read (F, T, N, V, X) #while (defined(F)) #read (F, Y) #end "
+                  "Say(\"v\", N + V.y*10 + X + Y*100 + strlen(T))", "721.50000"},
+        {"trace() down the edge two triangles share",
+         "#declare O = mesh { triangle { <0,1,0>, <2,1,0>, <0,1,2> } triangle { <2,1,0>, <2,1,2>, <0,1,2> } } "
+         "#declare P = trace(O, <1,5,1>, -y); Say(\"v\", P.y)", "1.00000"},
+        {"a pigment asked for its colour",
+         "#declare P = function { pigment { gradient x color_map { [0 rgb 0] [1 rgb <1,0.5,0>] } } } "
+         "#declare C = P(0.5, 0, 0); Say(\"v\", C.red*10 + C.green)", "5.25000"},
+    };
+    for (const Case& c : values) {
+        const pov::ImportResult r = import(std::string("#version 3.7;\n") + kSay + c.src + "\n", files);
+        const std::string got = said(r, "v");
+        check(got == c.want, c.name, got == c.want ? "" : got + ", POV-Ray says " + c.want);
+    }
+
+    // Include files: found whatever their case, and wherever they stand.
+    files.put("Middle.inc", "<0, 1, 2>, Size pigment { rgb 1 }");
+    files.put("deep.inc", "#declare Size = 0.5; #include \"middle2.inc\"");
+    files.put("middle2.inc", "#declare Twice = Size*2;");
+    pov::ImportResult r = import(std::string(kSay) + "#include \"deep.inc\" sphere { #include \"middle.INC\" translate x*Twice }", files);
+    Result b = buildIt(r);
+    check(r.ok && r.files.size() == 4 && inside(b, {1, 1, 2}) && inside(b, {1, 1.45f, 2}) && !inside(b, {1, 1.55f, 2}) &&
+              !inside(b, {1, 1, 2}, false),
+          "an include in the middle of an object, another in an include",
+          r.ok ? (b.ok ? std::to_string(r.files.size()) + " files" : b.errors[0].format()) : r.errors[0].format());
+
+    // Where things end up: POV-Ray's axes, the mirror, its order of rotations.
+    r = import("#version 3.7; box { <-1,-1,-1>, <1,1,1> scale <3,1,0.5> rotate <0,30,90> translate <5,0,2> }", files);
+    b = buildIt(r);
+    {
+        // The box's own (2.8, 0.9, 0.4), through the same transforms by hand.
+        const glm::dvec3 q(2.8, 0.9, 0.4);
+        const double c = std::cos(glm::radians(30.0)), sn = std::sin(glm::radians(30.0));
+        const glm::dvec3 ry(q.x * c + q.z * sn, q.y, -q.x * sn + q.z * c);   // about y, then about z
+        const glm::dvec3 rz(-ry.y, ry.x, ry.z);
+        const glm::vec3 at(rz + glm::dvec3(5, 0, 2));
+        const glm::dvec3 q2(3.1, 0.9, 0.4);
+        const glm::dvec3 ry2(q2.x * c + q2.z * sn, q2.y, -q2.x * sn + q2.z * c);
+        const glm::vec3 out(glm::dvec3(-ry2.y, ry2.x, ry2.z) + glm::dvec3(5, 0, 2));
+        check(r.ok && inside(b, at) && !inside(b, out), "scale, rotate and translate in POV-Ray's axes");
+    }
+    r = import("#version 3.7; camera { location <0,1,-5> right -x*1.33 up y direction z } sphere { <0,0,3>, 1 }", files);
+    b = buildIt(r);
+    check(r.ok && inside(b, {0, 0, 3}, false) && !inside(b, {0, 0, 3}),
+          "right -x: the scene is right-handed already and stays as it is");
+    r = import("#version 3.7; difference { sphere { 0, 1 } box { <0,-2,-2>, <2,2,2> } translate <0,0,4> }"
+               "intersection { box { -1, 1 } sphere { 0, 1.2 inverse } translate <9,0,0> }", files);
+    b = buildIt(r);
+    check(r.ok && inside(b, {-0.5f, 0, 4}) && !inside(b, {0.5f, 0, 4}) && inside(b, {9.9f, 0.9f, 0.9f}) && !inside(b, {9, 0, 0}),
+          "difference, and an inverse sphere in an intersection");
+    r = import("#version 3.7; sphere { 0, 1 clipped_by { plane { y, 0 } } }", files);
+    b = buildIt(r);
+    {
+        pathtrace::ShapeHit h;
+        const bool hit = b.ok && b.scene->shapes && b.scene->shapes->closest(b.scene->shapes->roots[0], {0.2f, 5, 0}, {0, -1, 0},
+                                                                             1e-4f, 1e9f, h);
+        check(hit && std::fabs(h.t - 5.9798f) < 1e-3f, "clipped_by leaves it open", hit ? num(h.t) : "missed");
+    }
+
+    // Colours: linear from 3.7 on, as shown on the screen before.
+    const auto colourAt = [&](const std::string& src, glm::vec3 p) {
+        const pov::ImportResult ir = import(src, files);
+        const Result br = buildIt(ir);
+        if (!br.ok || !br.scene->shapes) return glm::vec3(-1.0f);
+        const pathtrace::ShapeNode& node = br.scene->shapes->nodes[static_cast<std::size_t>(br.scene->shapes->roots[0])];
+        const pathtrace::Material& m = br.scene->materials[static_cast<std::size_t>(node.material)];
+        p.z = -p.z;
+        return m.colorFn ? m.colorFn->eval(glm::vec3(node.toPattern * glm::vec4(p, 1.0f))) : m.albedo;
+    };
+    glm::vec3 c = colourAt("#version 3.7; global_settings { assumed_gamma 1 } box { 0, 4 pigment { checker rgb 1 rgb 0.4 } finish { diffuse 1 ambient 0 } }",
+                           {1.5f, 0.5f, 0.5f});
+    check(std::fabs(c.x - 0.6652f) < 0.01f && c.x == c.y, "0.4 of linear light is sRGB 0.665", num(c.x));
+    c = colourAt("#version 3.1; box { 0, 4 pigment { checker rgb 1 rgb 0.4 } finish { diffuse 1 ambient 0 } }", {1.5f, 0.5f, 0.5f});
+    check(std::fabs(c.x - 0.4f) < 0.01f && c.x == c.y, "and 0.4 in an older scene is sRGB 0.4", num(c.x));
+    c = colourAt("#version 3.1; box { 0, 4 pigment { gradient y color_map { [0 rgb 0] [0.5 rgb <1,0,0>] [1 rgb <0,0,1>] } scale 4 }"
+                 " finish { diffuse 1 ambient 0 } }", {0.5f, 3.0f, 0.5f});
+    check(std::fabs(c.x - 0.5f) < 0.01f && std::fabs(c.z - 0.5f) < 0.01f, "a colour map, half way", num(c.x) + ", " + num(c.z));
+    c = colourAt("#version 3.1; box { 0, 4 texture { pigment { rgb <0,0,1> } finish { diffuse 1 ambient 0 } } "
+                 "texture { pigment { rgbt <1,0,0,0.25> } finish { diffuse 1 ambient 0 } } }", {0.5f, 0.5f, 0.5f});
+    check(std::fabs(c.x - 0.75f) < 0.02f && std::fabs(c.z - 0.25f) < 0.02f, "a layer a quarter clear over another",
+          num(c.x) + ", " + num(c.z));
+    c = colourAt("#version 3.1; box { 0, 4 pigment { checker rgb 1 rgb 0 scale 2 translate x } finish { diffuse 1 ambient 0 } translate <0,0,2> }",
+                 {0.5f, 0.5f, 2.5f});
+    const glm::vec3 c2 = colourAt("#version 3.1; box { 0, 4 pigment { checker rgb 1 rgb 0 scale 2 translate x } finish { diffuse 1 ambient 0 } translate <0,0,2> }",
+                                  {1.5f, 0.5f, 2.5f});
+    check(std::fabs(c.x) < 0.01f && std::fabs(c2.x - 1.0f) < 0.01f, "a pattern's own transforms, and the object's after it",
+          num(c.x) + ", " + num(c2.x));
+    const glm::vec3 s0 = colourAt("#version 3.1; box { -4, 4 pigment { square rgb <1,0,0> rgb <0,1,0> rgb <0,0,1> rgb 1 } finish { diffuse 1 ambient 0 } }", {0.5f, 4, -0.5f});
+    const glm::vec3 s1 = colourAt("#version 3.1; box { -4, 4 pigment { triangular rgb 0, rgb <1,0,0> rgb <0,1,0>, rgb <0,0,1> rgb 1 rgb 0.5 } finish { diffuse 1 ambient 0 } }", {0.2f, 4, 0.2f});
+    check(glm::length(s0 - glm::vec3(0, 0, 1)) < 0.01f && glm::length(s1 - glm::vec3(0, 1, 0)) < 0.01f,
+          "square and triangular: which of them is where", num(s0.z) + ", " + num(s1.y));
+
+    // Everything else a scene may hold, in one: it builds.
+    files.put("grey.pgm", "P5\n2 2\n255\n" + std::string("\x10\x55\xaa\xff"));
+    r = import(R"(#version 3.7;
+        global_settings { assumed_gamma 1 max_trace_level 8 radiosity { count 20 } }
+        #default { finish { ambient 0 diffuse 0.8 } }
+        camera { orthographic location <0,3,-9> look_at 0 right 8*x up 6*y }
+        sky_sphere { pigment { gradient y color_map { [0 rgb 0.8] [1 rgb <0.2,0.4,0.9>] } } pigment { bozo color_map { [0 rgbt 1] [1 rgbt <1,1,1,0.5>] } scale 0.2 } }
+        fog { distance 80 rgb 0.7 }
+        light_source { <3,9,-4> rgb 1 spotlight radius 10 falloff 25 point_at 0 fade_distance 8 fade_power 2 }
+        light_source { 0 rgb 0.5 shadowless looks_like { sphere { 0, 0.1 pigment { rgb 1 } finish { emission 1 } } } translate <-2,4,0> }
+        #declare T = texture { pigment { marble turbulence 0.6 color_map { [0 rgb 1] [1 rgb <0.3,0.2,0.1>] } } normal { bumps 0.4 scale 0.1 } finish { specular 0.5 roughness 0.02 } }
+        #declare F = function(x,y,z) { x*x + y*y + z*z - 1 + 0.2*sin(x*9) }
+        superellipsoid { <0.3,0.3> texture { T } translate <-3,0,0> }
+        blob { threshold 0.5 sphere { 0, 1, 1 } cylinder { 0, y, 0.5, 1 } pigment { wood } translate <-1,0,0> }
+        lathe { cubic_spline 5, <0.2,-1>, <0.5,0>, <0.7,0.5>, <0.3,1>, <0.2,1.4> texture { T } translate <1,0,0> }
+        sor { 4, <0.4,-1>, <0.5,0>, <0.3,1>, <0.2,1.2> pigment { rgb 1 } translate <2.5,0,0> }
+        prism { linear_sweep linear_spline 0, 1, 4, <0,0>, <1,0>, <0.5,1>, <0,0> pigment { brick } translate <3,0,0> }
+        sphere_sweep { b_spline 5, <-1,0,0>,0.2, <0,0,0>,0.3, <1,1,0>,0.2, <2,0,0>,0.1, <3,0,0>,0.2 pigment { rgb <1,0,0> } }
+        quadric { <1,0.5,1>, <0,0,0>, <0,0,0>, -1 pigment { hexagon } translate <0,0,4> }
+        isosurface { function { F(x,y,z) } contained_by { box { -1.5, 1.5 } } max_gradient 6 pigment { granite } translate <3,0,4> }
+        torus { 1, 0.3 pigment { image_map { pgm "grey.pgm" } } normal { wrinkles } rotate x*90 translate <-3,0,4> }
+        mesh { triangle { <0,0,0>, <1,0,0>, <0,1,0> } smooth_triangle { 0, y, x, y, z, y } pigment { agate } }
+        mesh2 { vertex_vectors { 3, <0,0,0>, <1,0,0>, <0,0,1> } face_indices { 1, <0,1,2> } pigment { rgb 1 } }
+        height_field { pgm "grey.pgm" water_level 0.1 scale 2 pigment { slope y color_map { [0 rgb 0] [1 rgb 1] } } translate <0,-2,0> }
+        height_field { function 20, 20 { x*y } smooth pigment { rgb 1 } translate <0,-3,0> }
+        parametric { function { sin(u)*cos(v) } function { sin(u)*sin(v) } function { cos(u) } <0,0>, <pi,2*pi> contained_by { box { -1.1, 1.1 } } pigment { rgb 1 } }
+        bicubic_patch { type 1 u_steps 3 v_steps 3 <0,0,0> <1,0,0> <2,0,0> <3,0,0> <0,0,1> <1,1,1> <2,1,1> <3,0,1> <0,0,2> <1,1,2> <2,1,2> <3,0,2> <0,0,3> <1,0,3> <2,0,3> <3,0,3> pigment { rgb 1 } }
+        sphere { 0, 1 pigment { rgbf <0.9,1,0.9,0.9> } finish { reflection { 0.05, 1 fresnel } conserve_energy } interior { ior 1.5 fade_distance 1 fade_power 1001 fade_color <0.9,1,0.9> } translate <0,0,-3> }
+        union { sphere { 0, 1 } box { 0, 1 } texture { pigment_pattern { crackle } texture_map { [0 T] [1 pigment { leopard }] } } no_shadow }
+        plane { y, -3 pigment { radial frequency 8 } normal { average normal_map { [1 ripples] [1 waves 0.3] } } }
+    )", files);
+    b = buildIt(r);
+    check(r.ok && b.ok && b.scene->shapes && !b.scene->instances.empty() && b.scene->lamps.size() == 2,
+          "a scene of every kind of object builds",
+          !r.ok ? r.errors[0].format() : !b.ok ? b.errors[0].format()
+              : std::to_string(r.objects) + " objects, " + std::to_string(r.lights) + " lights, " +
+                std::to_string(b.functions) + " functions, " + std::to_string(r.warnings.size()) + " notes");
+    for (const std::string& w : r.warnings) std::printf("      note: %s\n", w.c_str());
+
+    // MegaPOV, the POV-Ray 3.1 of its day with more in it.
+    r = import(std::string("#version unofficial MegaPov 0.7;\n") + kSay + R"(
+        $P = pigment { gradient x color_map { [0 rgb 0] [1 rgb 1] } }
+        #macro Grey(C) C.x*0.5 + C.y*0.5 #end
+        #macro M(A, P) %V = A * 2; %V = V + 1; Say("local", V + Grey(eval_pigment(P, <0.25,0,0>)) * 100) #end
+        %V = 7; M(5) Say("outer", V)
+        sphere { 0, 1 pigment { P } finish { reflection_type 1 } interior { ior 1.4 } })", files);
+    check(said(r, "local") == "23.62500" && said(r, "outer") == "7.00000" && buildIt(r).ok,
+          "MegaPOV: $ and %, eval_pigment(), a value left out that a name outside stands for", said(r, "local") + ", " + said(r, "outer"));
+
+    // Thousands of copies: one mesh, a table of where they stand.
+    r = [&] {
+        pov::ImportOptions o = options();
+        o.dataName = "copies_data";
+        return pov::importSource("#version 3.7; #declare T = mesh { triangle { 0, x, y } triangle { 0, y, z } pigment { rgb 1 } }\n"
+                                 "#declare B = sphere { 0, 0.4 }\n#declare I = 0;\n"
+                                 "#while (I < 3000) union { object { T rotate y*I translate <I,0,0> } object { B scale 2 } translate <0,0,I> } #declare I = I + 1; #end",
+                                 files.dir / "test.pov", o);
+    }();
+    {
+        Options o;
+        o.libraryDirs = options().libraryDirs;
+        o.files.emplace_back("copies_data.strahl", r.data);
+        b = build(r.strahl, o);
+        check(r.ok && b.ok && b.scene->meshes.size() == 1 && b.scene->instances.size() == 3000 &&
+                  b.scene->shapes->roots.size() == 3000 && inside(b, {0, 0, 2999.7f}) && r.strahl.size() < 4000 && r.data.size() > 100000,
+              "copies share their mesh and stand in a table beside the script",
+              !r.ok ? r.errors[0].format() : !b.ok ? b.errors[0].format()
+                  : std::to_string(b.scene->meshes.size()) + " meshes, " + std::to_string(b.scene->instances.size()) + " copies, script " +
+                    std::to_string(r.strahl.size()) + " bytes");
+    }
+
+    // A picture's alpha is clear; what is given after a layered texture is its
+    // top layer's; a height field has its zeros too.
+    {
+        const unsigned char px[] = {255, 0, 0, 255, 0, 255, 0, 0};
+        stbi_write_png((files.dir / "half.png").string().c_str(), 2, 1, 4, px, 8);
+        r = import("#version 3.7; global_settings { assumed_gamma 1 } box { 0, 1 pigment { image_map { png \"half.png\" } } }", files);
+        b = buildIt(r);
+        const pathtrace::ShapeNode* n = b.ok && b.scene->shapes ? &b.scene->shapes->nodes[static_cast<std::size_t>(b.scene->shapes->roots[0])] : nullptr;
+        const pathtrace::Material* m = n ? &b.scene->materials[static_cast<std::size_t>(n->material)] : nullptr;
+        const float left = m && m->opacityFn ? m->opacityFn->eval(glm::vec3(0.25f, 0.5f, 0)).x : -1.0f;
+        const float right = m && m->opacityFn ? m->opacityFn->eval(glm::vec3(0.75f, 0.5f, 0)).x : -1.0f;
+        check(left == 1.0f && right == 0.0f, "an image map's alpha", num(left) + ", " + num(right));
+        const unsigned char low[] = {0, 0, 0, 0, 0, 0, 255, 255, 255};
+        stbi_write_png((files.dir / "low.png").string().c_str(), 3, 3, 1, low, 3);
+        r = import("#version 3.7; height_field { png \"low.png\" }", files);
+        b = buildIt(r);
+        check(b.ok && b.scene->triangleCount() == 128, "a height field's cells at height 0 are there",
+              b.ok ? std::to_string(b.scene->triangleCount()) : "does not build");
+    }
+    c = colourAt("#version 3.1; #declare L = texture { pigment { rgb <0,0,1> } finish { ambient 0 diffuse 0.5 } } "
+                 "texture { pigment { rgbt <1,0,0,0.5> } finish { ambient 0 diffuse 0.5 } } box { 0, 4 texture { L } finish { ambient 0 diffuse 1 } }",
+                 {0.5f, 0.5f, 0.5f});
+    check(std::fabs(c.x - 0.5f) < 0.02f && std::fabs(c.z - 0.25f) < 0.02f, "a finish given after a layered texture is the top layer's",
+          num(c.x) + ", " + num(c.z));
+
+    // Textures of all patterns: every one builds into a function.
+    std::string all = "#version 3.7;\n";
+    int n = 0;
+    for (const char* p : {"agate", "boxed", "bozo", "bumps", "cells", "crackle", "cylindrical", "dents", "gradient x", "granite",
+                          "leopard", "marble", "onion", "planar", "quilted", "radial", "ripples", "spherical", "spiral1 3",
+                          "spiral2 5", "spotted", "waves", "wood", "wrinkles", "tiling 3", "pavement", "square", "triangular"})
+        all += "sphere { x*" + std::to_string(n++) + ", 0.4 pigment { " + p + " color_map { [0 rgb 0] [1 rgb 1] } } normal { " + p + " 0.3 } }\n";
+    r = import(all, files);
+    b = buildIt(r);
+    check(r.ok && b.ok && static_cast<int>(b.scene->shapes->roots.size()) == n, std::to_string(n) + " patterns build",
+          !r.ok ? r.errors[0].format() : !b.ok ? b.errors[0].format() : std::to_string(b.functions) + " functions");
+    for (const std::string& w : r.warnings) std::printf("      note: %s\n", w.c_str());
+
+    // What is wrong is said, where it is.
+    files.put("bad.inc", "#declare A = 1;\n#declare B = A +* 2;\n");
+    r = import("sphere { 0, 1 }\n#include \"bad.inc\"\n", files);
+    check(!r.ok && !r.errors.empty() && r.errors[0].line == 2 && r.errors[0].file.find("bad.inc") != std::string::npos,
+          "an error in an include names the include and its line", r.ok ? "no error" : r.errors[0].format());
+    r = import("#include \"nowhere.inc\" sphere { 0, 1 } object { Tree scale 2 } Forest(1, 2) union { Forest(3) box { 0, 1 } }", files);
+    b = buildIt(r);
+    check(r.ok && !r.warnings.empty() && r.warnings[0].find("nowhere.inc") != std::string::npos && b.ok &&
+              b.scene->shapes->roots.size() == 2,
+          "a scene whose include is missing comes without what it declares", r.ok ? r.warnings[0] : r.errors[0].format());
+    r = import("#include \"nowhere.inc\" sphere { 0, Size }", files);
+    check(!r.ok && r.errors[0].message.find("Size") != std::string::npos && r.errors[0].message.find("nowhere.inc") != std::string::npos,
+          "...and where that will not do, the include is named", r.ok ? "no error" : r.errors[0].message);
+    r = import("#error \"stop here\"", files);
+    check(!r.ok && r.errors[0].message.find("stop here") != std::string::npos, "#error stops the import");
+    r = import("#macro A() A() #end A()", files);
+    check(!r.ok, "a macro that calls itself for ever is stopped", r.ok ? "no error" : r.errors[0].message);
+    {
+        pov::ImportOptions o = options();
+        int asked = 0;
+        o.cancelled = [&] { return ++asked > 3; };
+        r = pov::importSource("#while (1) #end", files.dir / "test.pov", o);
+        check(!r.ok, "a loop without end can be cancelled", r.ok ? "no error" : r.errors[0].message);
+    }
+
+    // An include on its own is a library for other scripts.
+    files.put("things.inc", "#declare Red = texture { pigment { rgb <1,0,0> } }\n#declare Ball = sphere { 0, 1 texture { Red } }\n");
+    r = pov::importFile(files.dir / "things.inc", options());
+    files.put("things.strahl", r.strahl);
+    files.put("main.strahl", "import \"things\"\nBall { translate: [3, 0, 0] }\nsphere { radius: 0.5, material: Red }\n");
+    {
+        Options o;
+        o.libraryDirs = options().libraryDirs;
+        const Result m = buildFile(files.dir / "main.strahl", o);
+        check(r.ok && m.ok && m.scene->shapes->roots.size() == 2, "an include file imported on its own is a library",
+              !r.ok ? r.errors[0].format() : !m.ok ? m.errors[0].format() : "");
+    }
+
+    // Through a file: every line of it, from a .pov saved on Windows.
+    std::string crlf = "#version 3.7;\n// a comment\n/* and\n another */\nsphere {\n  0, 1\n}\n";
+    for (std::size_t at = 0; (at = crlf.find('\n', at)) != std::string::npos; at += 2) crlf.insert(at, "\r");
+    files.put("crlf.pov", crlf);
+    r = pov::importFile(files.dir / "crlf.pov", options());
+    check(r.ok && buildIt(r).ok, "Windows line ends and comments", r.ok ? "" : r.errors[0].format());
+}
+
 void examples(const fs::path& outDir) {
     std::printf("\nthe examples\n");
     const fs::path dir = examplesDir();
@@ -972,6 +1368,22 @@ void examples(const fs::path& outDir) {
         if (e.path().extension() == ".strahl") files.push_back(e.path());
     std::sort(files.begin(), files.end());
     check(!files.empty(), "there are examples", dir.string());
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (e.path().extension() != ".pov") continue;
+        // A POV-Ray scene: as the script it becomes.
+        pov::ImportOptions io;
+        io.libraryDirs.push_back(dir.parent_path());
+        const pov::ImportResult ir = pov::importFile(e.path(), io);
+        check(ir.ok, e.path().filename().string() + " imports",
+              ir.ok ? std::to_string(ir.objects) + " objects, " + std::to_string(ir.files.size()) + " files, " +
+                          std::to_string(ir.warnings.size()) + " notes"
+                    : ir.errors[0].format());
+        if (!ir.ok) continue;
+        Options o;
+        o.libraryDirs = io.libraryDirs;
+        const Result r = build(ir.strahl, o);
+        check(r.ok, "...and builds", r.ok ? std::to_string(r.shapes) + " shapes" : r.errors[0].format());
+    }
     for (const fs::path& f : files) {
         Options o;
         o.libraryDirs.push_back(dir.parent_path());
@@ -1012,6 +1424,7 @@ int main(int argc, char** argv) {
     errors();
     completion();
     reference();
+    povImport();
     examples(outDir);
     std::printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "passed", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;

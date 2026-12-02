@@ -295,6 +295,7 @@ private:
     void  assign(const Node* target, const EnvP& env, const Value& v);
     void  emit(const Value& v, const Loc& loc);
     void  importFile(const std::string& path, const Loc& loc);
+    void  runImport(const std::string& source, const std::string& name, const std::string& key);
     void  installBuiltins();
     void  installPrelude();
     Program& load(const std::string& source, const std::string& path);
@@ -308,6 +309,11 @@ bool isVmBuiltin(const std::string& name);
 // caller passes. Throws Error with the reason when the function uses something
 // a per-ray function cannot (a list it builds, a while loop, recursion ...).
 std::shared_ptr<const pathtrace::Func> compile(Interp& in, const Value& closure, const Loc& loc);
+
+// polygon(): its rings as edges. A list of [x, y] is one ring, a list of such
+// lists several. metaballs(): its parts. Both shared by interpreter and compiler.
+std::vector<glm::vec4> polygonEdges(const Value& rings, const Loc& loc);
+std::vector<pathtrace::Ball> metaballParts(const Value& parts, const Loc& loc);
 
 // load_image(): decode a picture the script names (cached per path).
 Value loadImage(Interp& in, const std::string& path, const Loc& loc);

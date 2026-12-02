@@ -296,7 +296,9 @@ std::filesystem::path Interp::resolve(const std::string& path, const Loc& loc) c
         const fs::path q = d / p;
         if (fs::exists(q, ec)) return q;
     }
-    return here;
+    // A name the script handed a library's function: beside the script.
+    const fs::path beside = (options.file.empty() ? fs::current_path(ec) : options.file.parent_path()) / p;
+    return fs::exists(beside, ec) ? beside : here;
 }
 
 void Interp::checkCancel(const Loc& loc) {
@@ -306,6 +308,11 @@ void Interp::checkCancel(const Loc& loc) {
 
 void Interp::importFile(const std::string& path, const Loc& loc) {
     namespace fs = std::filesystem;
+    for (const auto& [name, text] : options.files)
+        if (name == path || name == path + ".strahl") {
+            if (!m_imported[name]) runImport(text, name, name);
+            return;
+        }
     fs::path p = resolve(path, loc);
     if (!fs::exists(p) && p.extension().empty()) p = resolve(path + ".strahl", loc);
     std::error_code ec;
@@ -315,8 +322,12 @@ void Interp::importFile(const std::string& path, const Loc& loc) {
     if (!f) throw Error(loc, "cannot open '" + path + "' (looked beside the script and in the library)");
     std::stringstream ss;
     ss << f.rdbuf();
+    runImport(ss.str(), p.string(), key);
+}
+
+void Interp::runImport(const std::string& source, const std::string& name, const std::string& key) {
     m_imported[key] = true;
-    Program& prog = load(ss.str(), p.string());
+    Program& prog = load(source, name);
     Value last;
     // Imported definitions land in the globals; objects it makes, in the scene.
     m_collect.push_back({&scene, nullptr});
@@ -514,7 +525,10 @@ Interp::Flow Interp::exec(const Node* s, const EnvP& env, Mode mode, Value& last
             return f;
         }
         Value v = eval(e, env);
-        if (mode == Mode::Stmt) {
+        // push(list, sphere { }) fills the list and puts nothing in the scene:
+        // the list it hands back is not looked through (nor emitted) each time.
+        const bool filled = e->kind == N::Call && e->a->kind == N::Ident && e->a->str == "push" && v.t == T::List;
+        if (mode == Mode::Stmt && !filled) {
             if (emittable(v)) emit(v, e->loc);
             else if (!m_collect.empty() && m_collect.back().obj && v.t != T::Nil)
                 m_collect.back().obj->positional.push_back(v);
@@ -929,6 +943,64 @@ Value Interp::callClosure(const Value& callee, Args& args, const Loc& loc) {
 
 // --- Built-in functions ---------------------------------------------------------
 
+std::vector<glm::vec4> polygonEdges(const Value& rings, const Loc& loc) {
+    std::vector<glm::vec4> edges;
+    if (rings.t != T::List || rings.listRef().empty())
+        throw Error(loc, "polygon() wants its corners: a list of [x, y], or a list of such lists (rings)");
+    const auto ring = [&](const List& pts) {
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Value &a = pts[i], &b = pts[(i + 1) % pts.size()];
+            if (a.t != T::Vec || b.t != T::Vec || a.n != 2 || b.n != 2)
+                throw Error(loc, "polygon(): a corner is [x, y]");
+            if (a.v[0] == b.v[0] && a.v[1] == b.v[1]) continue;
+            edges.emplace_back(static_cast<float>(a.v[0]), static_cast<float>(a.v[1]),
+                               static_cast<float>(b.v[0]), static_cast<float>(b.v[1]));
+        }
+    };
+    if (rings.listRef()[0].t == T::List) {
+        for (const Value& r : rings.listRef()) {
+            if (r.t != T::List) throw Error(loc, "polygon(): the rings must all be lists of [x, y]");
+            ring(r.listRef());
+        }
+    } else {
+        ring(rings.listRef());
+    }
+    return edges;
+}
+
+std::vector<pathtrace::Ball> metaballParts(const Value& parts, const Loc& loc) {
+    const auto wrong = [&] {
+        return Error(loc, "metaballs(): a part is [center, radius, strength] or [from, to, radius, strength], "
+                          "with a matrix after it when it is moved");
+    };
+    if (parts.t != T::List) throw wrong();
+    std::vector<pathtrace::Ball> out;
+    for (const Value& v : parts.listRef()) {
+        if (v.t != T::List) throw wrong();
+        const List& l = v.listRef();
+        std::size_t i = 0;
+        pathtrace::Ball b;
+        if (i >= l.size() || l[i].t != T::Vec || l[i].n != 3) throw wrong();
+        b.a = glm::vec3(l[i++].vec3());
+        if (i < l.size() && l[i].t == T::Vec) {
+            b.ab = glm::vec3(l[i++].vec3()) - b.a;
+            const float d = glm::dot(b.ab, b.ab);
+            b.abInv = d > 0.0f ? 1.0f / d : 0.0f;
+        }
+        if (i >= l.size() || l[i].t != T::Num || !(l[i].v[0] > 0.0)) throw wrong();
+        b.rInv2 = static_cast<float>(1.0 / (l[i].v[0] * l[i].v[0]));
+        ++i;
+        if (i < l.size() && l[i].t == T::Num) b.strength = static_cast<float>(l[i++].v[0]);
+        if (i < l.size() && l[i].t == T::Mat) {
+            b.moved = true;
+            b.toLocal = glm::mat4(glm::inverse(l[i++].matrix()));
+        }
+        if (i != l.size()) throw wrong();
+        out.push_back(b);
+    }
+    return out;
+}
+
 void Interp::installBuiltins() {
     const auto def = [&](const char* name, std::function<Value(Interp&, Args&)> f) {
         auto nf = std::make_shared<NativeFn>();
@@ -1110,7 +1182,7 @@ void Interp::installBuiltins() {
     static const NoiseFn kNoise[] = {
         {"noise", pathtrace::fn::noise}, {"voronoi", pathtrace::fn::voronoi},
         {"cell_id", pathtrace::fn::voronoiId}, {"hash", pathtrace::fn::hash},
-        {"parity", pathtrace::fn::checker},
+        {"parity", pathtrace::fn::checker}, {"crackle", pathtrace::fn::crackle},
     };
     for (const NoiseFn& nf : kNoise) {
         const auto f = nf.f;
@@ -1129,6 +1201,23 @@ void Interp::installBuiltins() {
         ArgReader r{in, a, "turbulence"};
         return Value::num(pathtrace::fn::turbulence(asPoint(r.numeric(0, "p")),
                                                     static_cast<int>(r.num(1, "octaves", 5.0))));
+    });
+    def("polygon", [](Interp& in, Args& a) {
+        ArgReader r{in, a, "polygon"};
+        const Value& q = r.numeric(0, "p");
+        return Value::num(pathtrace::fn::polygon(glm::vec2(static_cast<float>(q.v[0]), static_cast<float>(q.v[1])),
+                                                 polygonEdges(r.need(1, "points"), a.loc)));
+    });
+    def("metaballs", [](Interp& in, Args& a) {
+        ArgReader r{in, a, "metaballs"};
+        return Value::num(pathtrace::fn::metaballs(asPoint(r.numeric(0, "p")),
+                                                   metaballParts(r.need(1, "parts"), a.loc)));
+    });
+    def("dturbulence", [](Interp& in, Args& a) {
+        ArgReader r{in, a, "dturbulence"};
+        return Value::vec(glm::dvec3(pathtrace::fn::dturbulence(
+            asPoint(r.numeric(0, "p")), static_cast<int>(r.num(1, "octaves", 6.0)),
+            static_cast<float>(r.num(2, "omega", 0.5)), static_cast<float>(r.num(3, "lambda", 2.0)))));
     });
     def("random", [](Interp& in, Args& a) {
         ArgReader r{in, a, "random"};
@@ -1180,6 +1269,15 @@ void Interp::installBuiltins() {
         const auto* im = static_cast<const pathtrace::Image*>(img.p.get());
         return Value::vec(glm::dvec3(glm::vec3(im->sample(static_cast<float>(uv.x),
                                                           1.0f - static_cast<float>(uv.y)))));
+    });
+
+    def("texture_alpha", [](Interp& in, Args& a) {
+        ArgReader r{in, a, "texture_alpha"};
+        const Value& img = r.need(0, "image");
+        if (img.t != T::Image) throw Error(a.loc, "texture_alpha() wants an image from load_image()");
+        const glm::dvec3 uv = r.vec3(1, "uv");
+        const auto* im = static_cast<const pathtrace::Image*>(img.p.get());
+        return Value::num(im->sample(static_cast<float>(uv.x), 1.0f - static_cast<float>(uv.y)).a);
     });
 
     // Lists.

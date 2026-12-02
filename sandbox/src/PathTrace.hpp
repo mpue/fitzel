@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <thread>
@@ -91,6 +92,30 @@ struct Material {
     glm::vec3 tint{1.0f};          // multiplies the texture (untextured: unused)
     float     roughness    = 0.4f; // 0 sharp .. 1 blurred
     float     reflectivity = 0.0f; // 0 dielectric (4% F0) .. 1 mirror
+    // How much a surface that is not a metal reflects head on: 0.04 is glass,
+    // plastic, varnish. What POV-Ray's `reflection` and highlights ask for.
+    float     specular = 0.04f;
+    // And at a grazing angle: -1 all of it, as every real surface does --
+    // except one given less than the 4% of a real surface, which then reflects
+    // less there too, down to nothing.
+    float     specular90 = -1.0f;
+    // How it rises to that: (1 - cos)^this. 5 is light on a real surface
+    // (Schlick), 1 what POV-Ray's reflection { min, max } does.
+    float     specularPower = 5.0f;
+    // A highlight of the lamps and the sun alone, as POV-Ray's `specular` and
+    // `phong` are: (strength, Blinn exponent, how far the surface's colour
+    // tints it). What it adds reflects nothing of the surroundings.
+    glm::vec3 highlight{0.0f};
+    // The exponent of the cosine a lamp's light falls on the diffuse colour
+    // with (POV-Ray's brilliance): above 1 falls off faster towards the edges.
+    float     brilliance = 1.0f;
+    // What it reflects is a clear film over the rest: a perfect mirror that
+    // adds to what is under it and is not dimmed where that is transparent.
+    // Off, the specular lobe is part of the surface as everywhere else.
+    bool      film = false;
+    glm::vec3 filmColor{1.0f};     // sRGB, what the film reflects is tinted by it
+    // The colour a partly transparent surface gives what shows through it, sRGB.
+    glm::vec3 through{1.0f};
     float     opacity      = 1.0f;
     bool      glass        = false; // dielectric with refraction, not blending
     // Index of refraction, read only when `glass` is on. Was 1.5 hard-coded
@@ -195,12 +220,26 @@ struct Material {
     std::shared_ptr<const Func> roughnessFn;     // .x
     std::shared_ptr<const Func> reflectivityFn;  // .x
     std::shared_ptr<const Func> emissionFn;      // sRGB, times emissionStrength
+    std::shared_ptr<const Func> specularFn;      // .x (.y, at a grazing angle, .z the power), replaces specular
+    std::shared_ptr<const Func> highlightFn;     // replaces highlight
+    std::shared_ptr<const Func> brillianceFn;    // .x, replaces brilliance
+    std::shared_ptr<const Func> throughFn;       // sRGB, replaces through
+    std::shared_ptr<const Func> filmColorFn;     // sRGB, replaces filmColor
+    std::shared_ptr<const Func> opacityFn;       // .x, replaces opacity (alphaMode 2)
     // A height field over the surface, in the units of the space it is
     // evaluated in: the shading normal is tilted by its gradient, as if the
     // surface were displaced by bumpStrength * height without the geometry
     // moving.
     std::shared_ptr<const Func> bumpFn;
     float bumpStrength = 1.0f;
+    // The height scales with the space it is evaluated in, as the pattern
+    // does: a body scaled up keeps its bumps as steep (POV-Ray's normals).
+    // Off, a height is metres in the world whatever the scale.
+    bool  bumpScales = false;
+    // Over how far its gradient is taken, in the space it is evaluated in. 0:
+    // a millimetre, or what the rounding there allows -- too coarse for bumps
+    // finer than that.
+    float bumpStep = 0.0f;
 };
 
 // One triangle, world space, with the vertex normals and UVs it was drawn with.
@@ -252,6 +291,10 @@ struct Instance {
     glm::mat4 transform{1.0f};  // object -> world; may scale non-uniformly
     int       mesh     = 0;     // index into Scene::meshes
     int       material = -1;    // -1: the triangles' own
+    // World -> the space the material's functions are evaluated in, when that
+    // is not the mesh's own: a texture given to the group a mesh stands in, or
+    // moved against the mesh. Null: object space.
+    std::shared_ptr<const glm::mat4> toPattern;
 };
 
 struct Scene;
@@ -312,6 +355,16 @@ struct Lamp {
     // draws it, so a probe bake records its DIRECT light too, not only the
     // bounce every other lamp leaves in the grid.
     bool      bakeDirect = false;
+    // A lamp as POV-Ray has them: how its light falls off with the distance d.
+    // Off (the default, -1) the fall-off above; 0 not at all; with a fade
+    // distance as 2 / (1 + (d / fadeDistance)^fadePower).
+    float     fadePower = -1.0f, fadeDistance = 0.0f;
+    bool      shadowless = false;
+    float     attenuation(float dist) const {
+        if (fadePower < 0.0f) return lampFalloff(dist, range, inverseSquare);
+        if (fadeDistance <= 0.0f || fadePower == 0.0f) return dist < range ? 1.0f : 0.0f;
+        return 2.0f / (1.0f + std::pow(dist / fadeDistance, fadePower));
+    }
     bool      isSpot() const { return cosOuter >= -1.0f; }
 };
 
@@ -471,6 +524,7 @@ struct CameraDesc {
     glm::vec3 up{0.0f, 1.0f, 0.0f};
     glm::vec3 right{1.0f, 0.0f, 0.0f};
     float     fovDegrees     = 60.0f; // vertical, as Camera::projectionMatrix uses it
+    float     orthoHeight    = 0.0f;  // > 0: parallel rays, a picture this many metres high
     float     apertureRadius = 0.0f;  // metres; 0 = pinhole, everything sharp
     float     focusDistance  = 10.0f;
 };
@@ -504,7 +558,8 @@ struct Grade {
     float value      = 1.0f;
     float warmth     = 0.0f;   // + golden, - cool
     float contrast   = 0.0f;   // S-curve strength around mid grey
-    // The tonemap curve under the grade: 0 ACES (fit), 1 AgX, 2 PBR Neutral.
+    // The tonemap curve under the grade: 0 ACES (fit), 1 AgX, 2 PBR Neutral,
+    // 3 AgX as Blender has it, 4 none (gamma only, cut off at white).
     // composite.frag's uCurve; the default is the original look.
     int   curve      = 0;
     // Lens vignette after the grade (composite.frag's uVignette). Not part of
@@ -553,6 +608,11 @@ struct Scene {
     GroundLook            ground;    // the terrain's meadow and woods
     CameraDesc            camera;
     float                 exposure = 1.0f;
+    // Above 0: a highlight (Material::highlight) brings a pixel's sample up to
+    // this and no further. Where the picture ends at white anyway, that keeps a
+    // glint of twenty-eight times white on a blade of grass a glint, instead of
+    // a patch when it is averaged with its neighbours.
+    float                 highlightClip = 0.0f;
     Grade                 grade;
 
     // Triangles as the picture sees them: the world's plus every instance's.
@@ -606,6 +666,22 @@ struct Settings {
     // ray are never clamped, so highlights and light sources keep their real
     // brightness.
     float clampIndirect = 24.0f;
+};
+
+// Where a ray first meets a scene: a render's accelerator, for those who ask
+// only that. The normal is the surface's, out of a solid; a triangle's is its
+// interpolated one, whichever side the ray comes from.
+class Picker {
+public:
+    explicit Picker(std::shared_ptr<const Scene> scene);
+    ~Picker();
+    Picker(const Picker&)            = delete;
+    Picker& operator=(const Picker&) = delete;
+    bool closest(const glm::vec3& origin, const glm::vec3& direction, float& t, glm::vec3& normal) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m;
 };
 
 // A running render.

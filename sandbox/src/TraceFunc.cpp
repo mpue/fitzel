@@ -162,6 +162,69 @@ float hash(const glm::vec3& p) {
     return unit(mix32(b[0] * 0x9e3779b9U ^ mix32(b[1] * 0x85ebca6bU ^ mix32(b[2] + 0x27d4eb2fU))));
 }
 
+float crackle(const glm::vec3& p) {
+    const glm::ivec3 c(static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)),
+                       static_cast<int>(std::floor(p.z)));
+    float d1 = 1e30f, d2 = 1e30f;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const glm::ivec3 k = c + glm::ivec3(dx, dy, dz);
+                // The feature points of voronoi(): the same cells, the same edges.
+                const glm::vec3 f(static_cast<float>(k.x) + unit(cellHash(k.x, k.y, k.z, 1u)),
+                                  static_cast<float>(k.y) + unit(cellHash(k.x, k.y, k.z, 2u)),
+                                  static_cast<float>(k.z) + unit(cellHash(k.x, k.y, k.z, 3u)));
+                const glm::vec3 d = f - p;
+                const float e = glm::dot(d, d);
+                if (e < d1) { d2 = d1; d1 = e; }
+                else if (e < d2) d2 = e;
+            }
+    return std::sqrt(d2) - std::sqrt(d1);
+}
+
+glm::vec3 dturbulence(const glm::vec3& p, int octaves, float omega, float lambda) {
+    octaves = std::clamp(octaves, 1, 10);
+    // Three noises far apart in the field: three directions that do not
+    // move together.
+    const auto dn = [](const glm::vec3& q) {
+        return glm::vec3(noise(q), noise(q + glm::vec3(31.341f, -43.776f, 26.479f)),
+                         noise(q + glm::vec3(-47.913f, 21.187f, -35.629f)));
+    };
+    glm::vec3 sum = dn(p);
+    float l = lambda, o = omega;
+    for (int i = 2; i <= octaves; ++i) {
+        sum += o * dn(p * l);
+        l *= lambda;
+        o *= omega;
+    }
+    return sum;
+}
+
+float polygon(const glm::vec2& q, const std::vector<glm::vec4>& edges) {
+    float d = 1e30f;
+    bool  in = false;
+    for (const glm::vec4& e : edges) {
+        const glm::vec2 a(e.x, e.y), ab(e.z - e.x, e.w - e.y), w = q - a;
+        const float l = glm::dot(ab, ab);
+        const glm::vec2 r = w - ab * (l > 0.0f ? glm::clamp(glm::dot(w, ab) / l, 0.0f, 1.0f) : 0.0f);
+        d = std::min(d, glm::dot(r, r));
+        if ((e.y > q.y) != (e.w > q.y) && q.x < e.x + ab.x * (q.y - e.y) / ab.y) in = !in;
+    }
+    return in ? -std::sqrt(d) : std::sqrt(d);
+}
+
+float metaballs(const glm::vec3& p, const std::vector<Ball>& balls) {
+    float sum = 0.0f;
+    for (const Ball& b : balls) {
+        const glm::vec3 q = b.moved ? glm::vec3(b.toLocal * glm::vec4(p, 1.0f)) : p;
+        glm::vec3 w = q - b.a;
+        if (b.abInv > 0.0f) w -= b.ab * glm::clamp(glm::dot(w, b.ab) * b.abInv, 0.0f, 1.0f);
+        const float k = 1.0f - glm::dot(w, w) * b.rInv2;
+        if (k > 0.0f) sum += b.strength * k * k;
+    }
+    return sum;
+}
+
 float checker(const glm::vec3& p) {
     const long long s = static_cast<long long>(std::floor(p.x)) +
                         static_cast<long long>(std::floor(p.y)) +
@@ -311,6 +374,16 @@ glm::vec3 Func::eval(const glm::vec3& a0, const glm::vec3& a1, const glm::vec3& 
         case Op::VoronoiId:  d = bcast(fn::voronoiId(narrow(A, I.imm))); break;
         case Op::Hash:       d = bcast(fn::hash(narrow(A, I.imm))); break;
         case Op::Checker:    d = bcast(fn::checker(narrow(A, I.imm))); break;
+        case Op::Crackle:    d = bcast(fn::crackle(narrow(A, I.imm))); break;
+        case Op::DTurbulence:
+            d = fn::dturbulence(narrow(A, I.imm), static_cast<int>(B.x), B.y, B.z);
+            break;
+        case Op::Polygon:
+            d = bcast(fn::polygon(glm::vec2(A), polygons[static_cast<std::size_t>(I.imm)]));
+            break;
+        case Op::Metaballs:
+            d = bcast(fn::metaballs(A, balls[static_cast<std::size_t>(I.imm)]));
+            break;
         case Op::Ramp:
             d = ramps[static_cast<std::size_t>(I.imm)].lookup(A.x);
             break;
@@ -319,6 +392,11 @@ glm::vec3 Func::eval(const glm::vec3& a0, const glm::vec3& a1, const glm::vec3& 
             // Image rows run top-down; a uv with v up reads the picture the
             // right way up, as it does on the GPU.
             d = img ? glm::vec3(img->sample(A.x, 1.0f - A.y)) : glm::vec3(1.0f);
+            break;
+        }
+        case Op::TextureAlpha: {
+            const Image* img = images[static_cast<std::size_t>(I.imm)].get();
+            d = bcast(img ? img->sample(A.x, 1.0f - A.y).a : 1.0f);
             break;
         }
         case Op::Jump:       pc = I.imm - 1; break;

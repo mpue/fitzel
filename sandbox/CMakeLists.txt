@@ -587,6 +587,10 @@ set(SANDBOX_EDITOR_SOURCES
     src/StrahlComplete.cpp
     src/StrahlPrelude.cpp
     src/StrahlPrint.cpp
+    # POV-Ray scenes into Strahl (PovImport.hpp).
+    src/PovParse.cpp
+    src/PovEmit.cpp
+    src/PovQuery.cpp
     src/StrahlPanel.cpp
     # Everything the viewport draws that the render queue does not carry --
     # forest, flowers, water, far terrain, wildlife, particles, rain, clouds,
@@ -2126,7 +2130,8 @@ target_link_libraries(pathcheck PRIVATE glm::glm stb_headers)
 #   build/release/bin/strahl scene.strahl --3mf out.3mf [--mm 100] [--cell 0.25]
 set(STRAHL_SOURCES src/Strahl.hpp src/StrahlParse.cpp src/StrahlEval.cpp src/StrahlCompile.cpp
                    src/StrahlScene.cpp src/StrahlPrelude.cpp src/StrahlComplete.cpp
-                   src/StrahlPrint.cpp src/TraceMesh.cpp src/Export3mfWrite.cpp)
+                   src/StrahlPrint.cpp src/TraceMesh.cpp src/Export3mfWrite.cpp
+                   src/PovParse.cpp src/PovEmit.cpp src/PovQuery.cpp)
 add_executable(strahl tools/strahl.cpp ${STRAHL_SOURCES}
                       src/PathTrace.cpp src/TraceFunc.cpp src/TraceShapes.cpp)
 target_link_libraries(strahl PRIVATE glm::glm stb_headers tinyexr_dep)

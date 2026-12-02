@@ -394,8 +394,13 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Zylinder, Kegel, Torus, Isoflächen) und CSG (union, merge, intersection, difference);
   Muster, Rauigkeit, Metall, Leuchten und Bump-Maps als Funktionen des Punktes, für den
   Tracer in Bytecode übersetzt. Fenster mit Live-Vorschau (View > Presentation > Strahl),
-  Kommandozeile `strahl`, Animation über `time`, sieben Beispiele. Referenz:
+  Kommandozeile `strahl`, Animation über `time`, acht Beispiele. Referenz:
   [strahl.md](strahl.md).
+- **POV-Ray-Szenen importieren**: `.pov` mit ihren `.inc`-Dateien (auch POV-Rays eigenen:
+  `colors.inc`, `textures.inc`, `functions.inc` …) im Strahl-Fenster oder mit `strahl
+  szene.pov`. Direktiven, Makros und Schleifen laufen wie dort; heraus kommt ein lesbares
+  Strahl-Skript mit denselben Körpern, Mustern, Texturen, Lichtern und der Kamera. Eine
+  `.inc` allein wird eine Bibliothek zum `import`.
 - **Performance**: Frustum-Culling, Occlusion Queries, Profiler mit Frame-Trace auf F4
   und GPU-Timer. Uniforms werden nur hochgeladen, wenn sie sich ändern, Programme nur
   gewechselt, wenn nötig (Roads-Szene: 41 → 62 fps); Terrain-Chunks teilen sich ihre

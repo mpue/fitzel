@@ -73,12 +73,18 @@ const Builtin kBuiltins[] = {
     {"turbulence", "p, octaves = 5", "Summed |noise|: sharp creases, 0..1. Marble veins, fire."},
     {"voronoi", "p", "The distance to the nearest of randomly scattered cell points."},
     {"cell_id", "p", "A number 0..1 that is constant over each voronoi cell."},
+    {"crackle", "p", "How far from a voronoi cell's border: 0 on it. Cracked mud, dry paint."},
+    {"dturbulence", "p, octaves = 6, omega = 0.5, lambda = 2",
+     "A displacement: vector noise summed over octaves, each lambda times finer and omega times weaker."},
+    {"polygon", "p, points", "The signed distance from a point of the plane to a polygon ([x, y] corners, or a list of rings): below 0 inside."},
+    {"metaballs", "p, parts", "The sum of balls of influence: [center, radius, strength], or [from, to, radius, strength] for a rod."},
     {"hash", "p", "A random number 0..1 from the exact value: the same input, the same number."},
     {"parity", "p", "0 or 1 on a 3D chequerboard of unit cells."},
     {"random", "seed, lo = 0, hi = 1", "A repeatable random number for a seed, or a vector of them for a vector seed."},
     {"ramp", "t, colors", "A colour along a ramp: [c0, c1, ...] evenly spread, or [[0.3, c], ...] at given positions."},
     {"at", "pattern, p, n, uv", "A colour or pattern at a point: a colour is itself, a pattern is asked. How patterns nest."},
     {"texture", "image, uv", "A picture from load_image() at uv (0..1, repeating)."},
+    {"texture_alpha", "image, uv", "The picture's alpha there: 1 solid, 0 clear (1 for a picture without any)."},
     {"load_image", "file", "Read a picture (PNG, JPG, HDR, EXR) for texture(), beside the script or in the library."},
     {"len", "value", "The number of items in a list, characters in a string, components in a vector."},
     {"range", "start, end, step = 1", "The numbers from start up to (not including) end. Also written start..end."},
@@ -121,6 +127,7 @@ const Named kKindDocs[] = {
     {"merge", "Like union, without the surfaces inside -- the one for glass."},
     {"intersection", "Only what lies inside all of its children."},
     {"difference", "The first child with all the others cut away."},
+    {"clip", "The first child, only where it lies inside all the others -- left open where it is cut."},
     {"group", "Children moved and given a material together."},
     {"object", "The same as group."},
     {"material", "A surface: colour, roughness, metal, glass, emission, bump. Every channel can be a pattern."},
@@ -139,7 +146,7 @@ const Named kPropDocs[] = {
     {"translate", "Move by [x, y, z]. Transforms apply in the order they are written."},
     {"rotate", "Turn by [x, y, z] degrees: about x first, then y, then z."},
     {"scale", "Scale by a number, or by [x, y, z] (uneven is fine)."},
-    {"matrix", "Apply a matrix: translation(), rotation(), scaling(), multiplied together."},
+    {"matrix", "Apply a matrix: translation(), rotation(), scaling(), multiplied together -- or 12 numbers, as POV-Ray's matrix <...>."},
     {"transform", "The same as matrix."},
     {"center", "The centre point [x, y, z]."},
     {"radius", "The radius in metres."},
@@ -176,6 +183,12 @@ const Named kPropDocs[] = {
     {"material.color", "The base colour (#hex is sRGB), or a pattern."},
     {"roughness", "0 a mirror .. 1 matte. Or a pattern."},
     {"metallic", "0 dielectric .. 1 metal. Or a pattern."},
+    {"specular", "What a surface that is no metal reflects head on (0.04), or [head on, at a grazing angle]. Or a pattern."},
+    {"highlight", "A highlight of the lamps alone: [strength, exponent], a third number tints it with the colour. Or a pattern."},
+    {"brilliance", "How a lamp's light falls off over the surface: 1 as everywhere, above 1 faster towards the edges. Or a pattern."},
+    {"film", "true: the reflection is a clear mirror over the rest, whatever that is -- it adds to it."},
+    {"film_color", "The colour the film's reflection has. Or a pattern."},
+    {"through", "The colour a partly transparent surface gives what shows through it. Or a pattern."},
     {"glass", "true: a dielectric that refracts."},
     {"ior", "The index of refraction: water 1.33, glass 1.5, diamond 2.42. Sets glass when given alone."},
     {"absorption", "Light lost per metre inside the glass, per channel: colour that deepens with thickness."},
@@ -183,10 +196,12 @@ const Named kPropDocs[] = {
     {"emission", "The colour the surface glows (sRGB), or a pattern."},
     {"strength", "The multiplier for emission."},
     {"translucency", "The part of the light that comes out on the back side (leaves, paper)."},
-    {"opacity", "Below 1: partly see-through."},
+    {"opacity", "Below 1: partly see-through. Or a pattern."},
     {"bump", "A height in metres per point -- fn(p) => ... or bumps(), dents(), ... -- that tilts the normal."},
     {"bump_strength", "The multiplier for bump."},
-    {"shadow", "false: casts no shadow."},
+    {"bump_scales", "true: the bumps grow with the object when it is scaled; otherwise a height stays in metres."},
+    {"bump_step", "Over how far the bump's slope is taken (0.001): smaller for bumps finer than that."},
+    {"shadow", "false: casts no shadow (an object: it and all in it)."},
     {"additive", "true: light is added, not covered (spray, flames)."},
     {"position", "Where it is [x, y, z]."},
     {"intensity", "How bright."},
@@ -207,15 +222,20 @@ const Named kPropDocs[] = {
     {"ground", "The colour below the horizon."},
     {"hdri", "A panorama file (.hdr, .exr) to light the scene and fill the background."},
     {"sky.rotate", "Turn the panorama about the vertical, in degrees."},
-    {"background", "What the camera sees behind everything; light still comes from the sky. Not for glass scenes."},
+    {"sky.color", "The whole sky as a function of the direction: fn(d) => a colour."},
+    {"background", "What the camera sees behind everything, a colour or fn(d) => ...; light still comes from the sky."},
     {"procedural", "true: the engine's own sky, sun and all."},
     {"density", "How thick the fog is."},
     {"height", "The height the fog is measured from."},
     {"render.height", "The picture's height in pixels."},
     {"falloff", "How fast the fog thins out going up."},
+    {"light.falloff", "How the light falls off: 2 as light does (the default), 0 not at all, as POV-Ray's."},
+    {"spot.falloff", "How the light falls off: 2 as light does (the default), 0 not at all, as POV-Ray's."},
+    {"fade", "With falloff: the distance at which the light is as bright as it says -- 2 / (1 + (d / fade)^falloff)."},
     {"sun_color", "The colour of the glow around the sun in the fog."},
     {"up", "Which way is up for the camera ([0, 1, 0])."},
     {"fov", "The vertical field of view in degrees (45)."},
+    {"ortho", "Parallel rays, without perspective: how high the picture is in metres (instead of fov)."},
     {"aperture", "The lens's radius in metres: depth of field. 0: everything sharp."},
     {"focus", "The distance in focus, in metres, or \"auto\" for what the centre of the picture sees."},
     {"roll", "Tilt the camera about its view, in degrees."},
@@ -227,7 +247,7 @@ const Named kPropDocs[] = {
     {"threads", "Render threads, at most 64 (0: all cores but one)."},
     {"clamp", "The brightest a single sample may be: tames fireflies."},
     {"exposure", "Exposure, a factor: 2 is twice as bright."},
-    {"tonemap", "\"aces\", \"agx\" or \"neutral\"."},
+    {"tonemap", "\"aces\", \"agx\", \"neutral\", or \"linear\": none, as POV-Ray."},
     {"saturation", "Colour saturation (1)."},
     {"contrast", "Contrast: 0 unchanged, above harder, below softer."},
     {"warmth", "Shift toward warm (+) or cool (-)."},
@@ -293,7 +313,7 @@ const KindSchema* schema(const std::string& kind) {
 
 bool isCsgOrGroup(const std::string& kind) {
     return kind == "union" || kind == "merge" || kind == "intersection" || kind == "difference" ||
-           kind == "group" || kind == "object";
+           kind == "clip" || kind == "group" || kind == "object";
 }
 
 // --- Reading text ----------------------------------------------------------------
@@ -1191,7 +1211,7 @@ Result complete(const Request& r) {
         } else if (pos == Pos::PropValue || pos == Pos::ArgValue) {
             if (want == "bool") { b.keyword("true", 60); b.keyword("false", 60); }
             if (want == "tonemap")
-                for (const char* s : {"\"aces\"", "\"agx\"", "\"neutral\""}) b.value(s, "tone mapping", "", Kind::Value, 60);
+                for (const char* s : {"\"aces\"", "\"agx\"", "\"neutral\"", "\"linear\""}) b.value(s, "tone mapping", "", Kind::Value, 60);
             if (want == "focus") b.value("\"auto\"", "focus", "Focus on what the centre of the picture sees.", Kind::Value, 60);
             if (want == "material")
                 if (const KindSchema* m = schema("material")) b.object(*m, 58);
@@ -1323,7 +1343,7 @@ struct Entry {
 } // namespace
 
 CameraEdit setCamera(const std::string& text, int line, int col, const glm::dvec3& position,
-                     const glm::dvec3& target, double fov) {
+                     const glm::dvec3& target, double fov, double ortho) {
     CameraEdit out;
     out.text = text;
     const std::vector<Tok> all = lex(text);
@@ -1335,6 +1355,7 @@ CameraEdit setCamera(const std::string& text, int line, int col, const glm::dvec
 
     std::string fields = "position: " + vector3(position) + ", look_at: " + vector3(target);
     if (fov > 0.0) fields += ", fov: " + number(fov, 1);
+    if (ortho > 0.0) fields += ", ortho: " + number(ortho, 3);
 
     if (line <= 0) {
         // No camera: one after render { }, or above the first statement.
@@ -1500,6 +1521,7 @@ CameraEdit setCamera(const std::string& text, int line, int col, const glm::dvec
         return out;
     }
     if (fov > 0.0 && !set("fov", number(fov, 1), false)) return out;
+    if (ortho > 0.0 && !set("ortho", number(ortho, 3), false)) return out;
 
     if (!added.empty()) {
         std::string list;

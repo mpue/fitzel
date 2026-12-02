@@ -88,6 +88,6 @@ struct CameraEdit {
     std::string why;    // when not ok
 };
 CameraEdit setCamera(const std::string& text, int line, int col, const glm::dvec3& position,
-                     const glm::dvec3& target, double fov = 0.0);
+                     const glm::dvec3& target, double fov = 0.0, double ortho = 0.0);
 
 } // namespace strahl::complete

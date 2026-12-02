@@ -10,11 +10,16 @@
 // the checks still pointing at the line that set it.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <sstream>
+#include <thread>
+#include <tuple>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -39,7 +44,7 @@ struct KindDef {
 
 // Every kind, what it takes by position, and every property it accepts. The
 // transforms (translate, rotate, scale, matrix) are accepted by all of them
-// and handled as they are set; `material` by every shape.
+// and handled as they are set; `material` and `shadow` by every shape.
 const std::vector<KindDef>& kinds() {
     static const std::vector<KindDef> k = {
         {"sphere",       Cat::Shape, {"center", "radius"}, {"center", "radius"}},
@@ -58,25 +63,28 @@ const std::vector<KindDef>& kinds() {
         {"merge",        Cat::Csg,   {}, {}},
         {"intersection", Cat::Csg,   {}, {}},
         {"difference",   Cat::Csg,   {}, {}},
+        {"clip",         Cat::Csg,   {}, {}},
         {"group",        Cat::Group, {}, {}},
         {"object",       Cat::Group, {}, {}},
         {"material",     Cat::Material, {"color"},
-                                     {"color", "roughness", "metallic", "glass", "ior", "absorption",
+                                     {"color", "roughness", "metallic", "specular", "highlight", "brilliance", "film", "film_color",
+                                      "through", "glass", "ior", "absorption",
                                       "medium_color", "emission", "strength", "translucency", "opacity",
-                                      "bump", "bump_strength", "shadow", "additive"}},
+                                      "bump", "bump_strength", "bump_scales", "bump_step", "shadow", "additive"}},
         {"light",        Cat::Light, {"position", "color"},
-                                     {"position", "color", "intensity", "radius", "range", "visible"}},
+                                     {"position", "color", "intensity", "radius", "range", "visible", "falloff",
+                                      "fade", "shadow"}},
         {"spot",         Cat::Light, {"position", "look_at"},
                                      {"position", "look_at", "direction", "color", "intensity", "angle",
-                                      "inner", "radius", "range", "visible"}},
+                                      "inner", "radius", "range", "visible", "falloff", "fade", "shadow"}},
         {"sun",          Cat::Sun,   {"direction", "color"}, {"direction", "color", "intensity", "angle"}},
         {"sky",          Cat::Sky,   {"zenith", "horizon", "ground"},
-                                     {"zenith", "horizon", "ground", "intensity", "hdri", "rotate",
+                                     {"zenith", "horizon", "ground", "color", "intensity", "hdri", "rotate",
                                       "background", "procedural"}},
         {"fog",          Cat::Fog,   {"density", "color"}, {"density", "color", "height", "falloff", "sun_color"}},
         {"camera",       Cat::Camera, {"position", "look_at"},
-                                     {"position", "look_at", "direction", "up", "fov", "aperture", "focus",
-                                      "roll"}},
+                                     {"position", "look_at", "direction", "up", "fov", "ortho", "aperture",
+                                      "focus", "roll"}},
         {"render",       Cat::Render, {},
                                      {"width", "height", "samples", "bounces", "batch", "seed", "threads",
                                       "clamp", "exposure", "tonemap", "saturation", "contrast", "warmth",
@@ -198,8 +206,24 @@ void Interp::setProp(Obj& o, const std::string& name, const Value& v, const Loc&
             const glm::dvec3 s = v.vec3();
             if (std::fabs(s.x * s.y * s.z) < 1e-30) throw Error(loc, "scale: of zero flattens the object to nothing");
             m = glm::scale(glm::dmat4(1.0), s);
+        } else if (v.t == T::List) {
+            // Twelve numbers, as POV-Ray's matrix <...> has them: three rows
+            // of the 3x3 part (a point is a row multiplied by it), then the
+            // translation.
+            const List& l = v.listRef();
+            if (l.size() != 12) throw Error(loc, name + ": a list of 12 numbers, or a matrix");
+            double e[12];
+            for (int i = 0; i < 12; ++i) {
+                if (l[static_cast<std::size_t>(i)].t != T::Num) throw Error(loc, name + ": a list of 12 numbers");
+                e[i] = l[static_cast<std::size_t>(i)].v[0];
+            }
+            m = glm::dmat4(glm::dvec4(e[0], e[1], e[2], 0), glm::dvec4(e[3], e[4], e[5], 0),
+                           glm::dvec4(e[6], e[7], e[8], 0), glm::dvec4(e[9], e[10], e[11], 1));
+            if (std::fabs(glm::determinant(glm::dmat3(m))) < 1e-30)
+                throw Error(loc, name + ": this matrix flattens the object to nothing");
         } else {
-            if (v.t != T::Mat) throw Error(loc, name + ": wants a matrix (translation(), rotation() ...)");
+            if (v.t != T::Mat) throw Error(loc, name + ": wants a matrix (translation(), rotation() ...) "
+                                                       "or 12 numbers");
             m = v.matrix();
         }
         o.xf = m * o.xf;
@@ -260,7 +284,7 @@ void Interp::finishObj(Obj& o) {
         o.positional.clear();
     }
     std::vector<std::string> allowed(d->props.begin(), d->props.end());
-    if (takesMaterial(d->cat)) allowed.push_back("material");
+    if (takesMaterial(d->cat)) { allowed.push_back("material"); allowed.push_back("shadow"); }
     for (const Prop& p : o.props) {
         if (std::find(allowed.begin(), allowed.end(), p.name) != allowed.end()) continue;
         if (takesMaterial(d->cat)) {
@@ -352,6 +376,10 @@ private:
     Result&  m_out;
     std::shared_ptr<pathtrace::Shapes> m_shapes;
     std::unordered_map<const Obj*, int> m_materials;
+    // Meshes already built, by their lists and material: copies of one share it.
+    std::map<std::tuple<const void*, const void*, const void*, const void*, bool, int>, int> m_meshes;
+    std::unordered_map<int, int> m_shadowless;   // a material's twin that casts no shadow
+    int m_noShadow = 0;                          // inside this many objects with shadow: false
     bool m_camera = false, m_sun = false, m_sky = false, m_render = false;
     const Obj* m_cameraObj = nullptr;
     glm::dmat4 m_cameraXf{1.0};
@@ -406,6 +434,26 @@ private:
         m_out.roots.push_back(std::move(src));
     }
 
+    // shadow: false on an object: it and everything in it.
+    struct Shade {
+        Builder& b;
+        bool     on;
+        Shade(Builder& builder, const Obj& o) : b(builder), on(!builder.flag(o, "shadow", true)) { b.m_noShadow += on; }
+        ~Shade() { b.m_noShadow -= on; }
+        Shade(const Shade&) = delete;
+    };
+    int shaded(int mat) {
+        std::vector<pathtrace::Material>& all = m_out.scene->materials;
+        if (m_noShadow == 0 || !all[static_cast<std::size_t>(mat)].castsShadow) return mat;
+        auto [it, fresh] = m_shadowless.emplace(mat, static_cast<int>(all.size()));
+        if (fresh) {
+            pathtrace::Material m = all[static_cast<std::size_t>(mat)];
+            m.castsShadow = false;
+            all.push_back(std::move(m));
+        }
+        return it->second;
+    }
+
     // --- Items -------------------------------------------------------------
     void item(const Value& v, const glm::dmat4& parent, int mat, const glm::dmat4& patternToWorld) {
         if (v.t == T::List) {
@@ -427,6 +475,7 @@ private:
                 int m = mat;
                 glm::dmat4 pw = patternToWorld;
                 materialOf(o, world, m, pw);
+                const Shade shade(*this, o);
                 for (const Value& c : o.children) item(c, world, m, pw);
                 return;
             }
@@ -436,7 +485,7 @@ private:
             if (node >= 0) addRoot(node, o.kind, o.loc);
             return;
         }
-        case Cat::Mesh:     mesh(o, world, mat); return;
+        case Cat::Mesh:     mesh(o, world, mat, patternToWorld); return;
         case Cat::Light:    light(o, world); return;
         case Cat::Sun:      sun(o, world); return;
         case Cat::Sky:      sky(o); return;
@@ -478,6 +527,7 @@ private:
         if (d->cat != Cat::Shape && d->cat != Cat::Csg && d->cat != Cat::Group)
             throw Error(o.loc, "a " + o.kind + " cannot be part of a shape");
         materialOf(o, world, mat, patternToWorld);
+        const Shade shade(*this, o);
 
         using K = pathtrace::ShapeNode::Kind;
         if (d->cat == Cat::Csg || d->cat == Cat::Group) {
@@ -490,13 +540,28 @@ private:
             const std::string& kind = o.kind;
             if (kind == "difference" && kids.empty())
                 throw Error(o.loc, "a difference needs something to cut from");
+            if (kind == "clip" && kids.empty())
+                throw Error(o.loc, "a clip needs something to show");
             if (kind == "intersection" && kids.empty())
                 throw Error(o.loc, "an intersection needs at least one shape");
             if (kids.empty()) return -1;
             if (kids.size() == 1 && kind != "difference") return kids[0];
+            if (kind == "difference") {
+                // What is cut away by several things together is cut away by
+                // each: a union's inner faces lie in the hole, and must not
+                // be taken for its walls.
+                std::vector<int> flat{kids[0]};
+                const std::function<void(int)> cut = [&](int k) {
+                    const pathtrace::ShapeNode s = m_shapes->nodes[static_cast<std::size_t>(k)];
+                    if (s.kind != K::Union && s.kind != K::Merge) { flat.push_back(k); return; }
+                    for (int i = 0; i < s.count; ++i) cut(m_shapes->childIndex[static_cast<std::size_t>(s.first + i)]);
+                };
+                for (std::size_t i = 1; i < kids.size(); ++i) cut(kids[i]);
+                kids = std::move(flat);
+            }
             pathtrace::ShapeNode n;
             n.kind = kind == "merge" ? K::Merge : kind == "intersection" ? K::Intersection
-                   : kind == "difference" ? K::Difference : K::Union;
+                   : kind == "difference" ? K::Difference : kind == "clip" ? K::Clip : K::Union;
             n.first = static_cast<int>(m_shapes->childIndex.size());
             n.count = static_cast<int>(kids.size());
             m_shapes->childIndex.insert(m_shapes->childIndex.end(), kids.begin(), kids.end());
@@ -505,7 +570,7 @@ private:
         }
 
         pathtrace::ShapeNode n;
-        n.material = mat;
+        n.material = shaded(mat);
         glm::dmat4 canon(1.0);   // canonical primitive -> the object's space
         if (o.kind == "sphere") {
             n.kind = K::Sphere;
@@ -701,6 +766,32 @@ private:
         colourFn("color", m.colorFn);
         if (channel("roughness", m.roughnessFn)) m.roughness = static_cast<float>(num(o, "roughness", 0.45));
         if (channel("metallic", m.reflectivityFn)) m.reflectivity = static_cast<float>(num(o, "metallic", 0.0));
+        if (const Prop* p = channel("specular", m.specularFn)) {
+            // One number, or [head on, at a grazing angle], or with how it
+            // rises from the one to the other.
+            if (p->value.t == T::Vec && p->value.n <= 3) {
+                m.specular = static_cast<float>(std::clamp(p->value.v[0], 0.0, 1.0));
+                m.specular90 = static_cast<float>(std::clamp(p->value.v[1], 0.0, 1.0));
+                if (p->value.n == 3) m.specularPower = static_cast<float>(std::max(p->value.v[2], 0.01));
+            } else {
+                m.specular = static_cast<float>(std::clamp(num(o, "specular", 0.04), 0.0, 1.0));
+            }
+        }
+        if (const Prop* p = channel("highlight", m.highlightFn)) {
+            if (p->value.t != T::Vec || p->value.n > 3)
+                throw Error(p->loc, "highlight: [strength, exponent], a third number tints it with the surface's colour");
+            m.highlight = glm::vec3(p->value.vec3());
+        }
+        m.film = flag(o, "film", false);
+        if (const Prop* p = channel("film_color", m.filmColorFn)) {
+            if (!p->value.isNumeric()) throw notColour(*p);
+            m.filmColor = glm::vec3(p->value.vec3());
+        }
+        if (const Prop* p = channel("through", m.throughFn)) {
+            if (!p->value.isNumeric()) throw notColour(*p);
+            m.through = glm::vec3(p->value.vec3());
+        }
+        if (channel("brilliance", m.brillianceFn)) m.brilliance = static_cast<float>(std::max(0.0, num(o, "brilliance", 1.0)));
         if (const Prop* p = channel("emission", m.emissionFn)) {
             if (!p->value.isNumeric()) throw notColour(*p);
             m.emission = glm::vec3(p->value.vec3());
@@ -714,13 +805,15 @@ private:
         if (o.find("absorption")) m.absorption = glm::vec3(vec(o, "absorption", glm::dvec3(0.0)));
         if (o.find("medium_color")) m.mediumColor = glm::vec3(vec(o, "medium_color", glm::dvec3(0.0)));
         m.translucency = static_cast<float>(std::clamp(num(o, "translucency", 0.0), 0.0, 1.0));
-        m.opacity = static_cast<float>(std::clamp(num(o, "opacity", 1.0), 0.0, 1.0));
-        if (m.opacity < 1.0f) m.alphaMode = 2;
+        if (channel("opacity", m.opacityFn)) m.opacity = static_cast<float>(std::clamp(num(o, "opacity", 1.0), 0.0, 1.0));
+        if (m.opacity < 1.0f || m.opacityFn) m.alphaMode = 2;
         if (const Prop* b = o.find("bump")) {
             if (b->value.t != T::Func) throw Error(b->loc, "bump: should be a height function, fn(p) => ...");
             m.bumpFn = compile(m_in, b->value, b->loc);
             if (m.bumpFn->resultWidth != 1) throw Error(b->loc, "bump: the function must return a number (a height)");
             m.bumpStrength = static_cast<float>(num(o, "bump_strength", 1.0));
+            m.bumpScales = flag(o, "bump_scales", false);
+            if (o.find("bump_step")) m.bumpStep = static_cast<float>(positive(o, "bump_step", 1e-3));
         }
         m.castsShadow = flag(o, "shadow", true);
         m.additive = flag(o, "additive", false);
@@ -734,14 +827,23 @@ private:
     }
 
     // --- Meshes --------------------------------------------------------------
-    void mesh(const Obj& o, const glm::dmat4& world, int mat) {
+    void mesh(const Obj& o, const glm::dmat4& world, int mat, glm::dmat4 pw) {
         int m = mat;
-        glm::dmat4 pw(1.0);
         materialOf(o, world, m, pw);
+        const Shade shade(*this, o);
+        m = shaded(m);
         const Prop* vp = o.find("vertices");
         const Prop* fp = o.find("faces");
         if (!vp || vp->value.t != T::List) throw Error(o.loc, "a mesh needs vertices: [[x, y, z], ...]");
         if (!fp || fp->value.t != T::List) throw Error(o.loc, "a mesh needs faces: [[0, 1, 2], ...]");
+        pathtrace::Scene& sc = *m_out.scene;
+        const auto listOf = [&](const char* name) { const Prop* p = o.find(name); return p ? p->value.p.get() : nullptr; };
+        const bool smooth = flag(o, "smooth", false);
+        const auto [shared, fresh] = m_meshes.emplace(
+            std::make_tuple(static_cast<const void*>(listOf("vertices")), static_cast<const void*>(listOf("faces")),
+                            static_cast<const void*>(listOf("normals")), static_cast<const void*>(listOf("uvs")), smooth, m),
+            static_cast<int>(sc.meshes.size()));
+        if (!fresh) { place(shared->second, world, pw); return; }
         const List& vs = vp->value.listRef();
         std::vector<glm::vec3> pos(vs.size());
         for (std::size_t i = 0; i < vs.size(); ++i) {
@@ -777,7 +879,7 @@ private:
                                              std::to_string(pos.size()));
             for (std::size_t k = 1; k + 1 < idx.size(); ++k) tris.emplace_back(idx[0], idx[k], idx[k + 1]);
         }
-        if (nrm.empty() && flag(o, "smooth", false)) {
+        if (nrm.empty() && smooth) {
             // Smooth: each vertex's normal the area-weighted average of its faces'.
             nrm.assign(pos.size(), glm::vec3(0.0f));
             for (const glm::ivec3& t : tris) {
@@ -801,11 +903,17 @@ private:
             tr.material = m;
             mesh.triangles.push_back(tr);
         }
-        pathtrace::Scene& sc = *m_out.scene;
         sc.meshes.push_back(std::move(mesh));
+        place(shared->second, world, pw);
+    }
+
+    void place(int mesh, const glm::dmat4& world, const glm::dmat4& pw) {
+        pathtrace::Scene& sc = *m_out.scene;
         pathtrace::Instance in;
         in.transform = glm::mat4(world);
-        in.mesh = static_cast<int>(sc.meshes.size() - 1);
+        in.mesh = mesh;
+        if (std::fabs(glm::determinant(glm::dmat3(pw))) > 1e-30)
+            in.toPattern = std::make_shared<const glm::mat4>(glm::mat4(glm::inverse(pw)));
         sc.instances.push_back(in);
     }
 
@@ -828,6 +936,14 @@ private:
         l.radius = static_cast<float>(std::max(0.0, num(o, "radius", 0.05)));
         l.range = static_cast<float>(num(o, "range", 1e5));
         l.inverseSquare = true;
+        // falloff: 2 is light, and the default; any other way is how POV-Ray
+        // may have it -- not at all, or 2 / (1 + (d / fade)^falloff).
+        if (o.find("falloff") || o.find("fade")) {
+            l.fadePower = static_cast<float>(std::max(0.0, num(o, "falloff", 2.0)));
+            l.fadeDistance = static_cast<float>(std::max(0.0, num(o, "fade", 0.0)));
+            if (l.fadeDistance <= 0.0f && l.fadePower != 0.0f) l.fadePower = -1.0f;
+        }
+        l.shadowless = !flag(o, "shadow", true);
         if (o.kind == "spot") {
             glm::dvec3 dir;
             if (o.find("direction")) dir = vec(o, "direction", glm::dvec3(0, -1, 0));
@@ -893,6 +1009,11 @@ private:
             loadPanorama(h->value.string(), h->loc, env);
             const double rot = num(o, "rotate", 0.0);
             if (rot != 0.0) rotatePanorama(env.pixels, env.width, env.height, rot);
+        } else if (const Prop* c = o.find("color")) {
+            // Any sky: a function of the direction, baked into a panorama -- a
+            // small one that lights, a sharp one that is seen.
+            skyFunction(*c, env.pixels, env.width, env.height, 512);
+            skyFunction(*c, env.backdrop, env.backdropWidth, env.backdropHeight, 2048);
         } else if (flag(o, "procedural", false)) {
             // The engine's own sky gradient (skyair.glsl), for the scene's sun,
             // baked into a panorama so the tracer can aim at it.
@@ -912,7 +1033,9 @@ private:
                     env.pixels[i] = c.r; env.pixels[i + 1] = c.g; env.pixels[i + 2] = c.b;
                 }
         }
-        if (o.find("background")) {
+        if (const Prop* b = o.find("background"); b && b->value.t == T::Func) {
+            skyFunction(*b, env.backdrop, env.backdropWidth, env.backdropHeight, 2048);
+        } else if (o.find("background")) {
             // What the camera sees behind everything, as a flat colour; the
             // light still comes from the sky above.
             const glm::vec3 c = linear(vec(o, "background", glm::dvec3(1.0)));
@@ -921,6 +1044,32 @@ private:
             env.backdrop.assign(4 * 2 * 3, 0.0f);
             for (int i = 0; i < 8; ++i) { env.backdrop[i * 3] = c.r; env.backdrop[i * 3 + 1] = c.g; env.backdrop[i * 3 + 2] = c.b; }
         }
+    }
+
+    // A sky written as a function of the direction looked in, as a panorama.
+    void skyFunction(const Prop& p, std::vector<float>& px, int& w, int& h, int width) {
+        if (p.value.t != T::Func) throw Error(p.loc, p.name + ": should be a function of the direction, fn(d) => ...");
+        const auto f = compile(m_in, p.value, p.loc);
+        w = width;
+        h = width / 2;
+        px.resize(static_cast<std::size_t>(w) * h * 3);
+        std::atomic<int> row{0};
+        const auto work = [&] {
+            for (int y; (y = row.fetch_add(1)) < h;)
+                for (int x = 0; x < w; ++x) {
+                    const float elev = 3.14159265f * ((static_cast<float>(y) + 0.5f) / static_cast<float>(h) - 0.5f);
+                    const float phi = 6.2831853f * ((static_cast<float>(x) + 0.5f) / static_cast<float>(w) - 0.5f);
+                    const glm::vec3 d(std::cos(elev) * std::cos(phi), std::sin(elev), std::cos(elev) * std::sin(phi));
+                    const glm::vec3 c = linear(glm::dvec3(f->eval(d)));
+                    const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 3;
+                    px[i] = c.r; px[i + 1] = c.g; px[i + 2] = c.b;
+                }
+        };
+        std::vector<std::thread> crew;
+        const unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 64u);
+        for (unsigned i = 1; i < n; ++i) crew.emplace_back(work);
+        work();
+        for (std::thread& t : crew) t.join();
     }
 
     void loadPanorama(const std::string& path, const Loc& loc, pathtrace::Environment& env) {
@@ -985,7 +1134,7 @@ private:
     void finishCamera() {
         pathtrace::CameraDesc& cam = m_out.scene->camera;
         glm::dvec3 pos(0.0, 1.5, 6.0), at(0.0), up(0, 1, 0);
-        double fov = 45.0, aperture = 0.0, roll = 0.0;
+        double fov = 45.0, ortho = 0.0, aperture = 0.0, roll = 0.0;
         double focus = -1.0;
         bool autoFocus = false;
         glm::dvec3 dir(0.0);
@@ -999,6 +1148,7 @@ private:
             if (o.find("direction")) { dir = vec(o, "direction", dir); haveDir = true; }
             fov = num(o, "fov", fov);
             if (!(fov > 0.5 && fov < 179.0)) throw Error(o.find("fov")->loc, "fov: between 1 and 178 degrees");
+            if (o.find("ortho")) ortho = positive(o, "ortho", 1.0);
             aperture = std::max(0.0, num(o, "aperture", 0.0));
             roll = num(o, "roll", 0.0);
             if (const Prop* f = o.find("focus")) {
@@ -1024,6 +1174,7 @@ private:
         }
         src.xf = xf;
         src.fov = fov;
+        src.ortho = ortho;
         src.focusFollows = focus < 0.0 && !autoFocus;
         // A camera aimed by direction turns around a point ahead of it: as far
         // as it focuses, or a few metres.
@@ -1044,6 +1195,7 @@ private:
         cam.right = glm::vec3(right);
         cam.up = glm::vec3(trueUp);
         cam.fovDegrees = static_cast<float>(fov);
+        cam.orthoHeight = static_cast<float>(ortho);
         cam.apertureRadius = static_cast<float>(aperture);
         cam.focusDistance = static_cast<float>(focus);
         m_out.settings.autoFocus = autoFocus;
@@ -1074,7 +1226,11 @@ private:
         if (tm == "aces") sc.grade.curve = 0;
         else if (tm == "agx") sc.grade.curve = 1;
         else if (tm == "neutral") sc.grade.curve = 2;
-        else throw Error(o.find("tonemap")->loc, "tonemap: \"aces\", \"agx\" or \"neutral\"");
+        else if (tm == "linear") {
+            sc.grade.curve = 4;
+            sc.highlightClip = 1.0f / std::max(sc.exposure, 1e-4f);
+        }
+        else throw Error(o.find("tonemap")->loc, "tonemap: \"aces\", \"agx\", \"neutral\" or \"linear\"");
         sc.grade.saturation = static_cast<float>(num(o, "saturation", 1.0));
         sc.grade.contrast = static_cast<float>(num(o, "contrast", 0.0));
         sc.grade.warmth = static_cast<float>(num(o, "warmth", 0.0));
