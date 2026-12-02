@@ -71,6 +71,12 @@ struct Params {
     float wall    = 0.95f;         // outer wall (mm)
     float divider = 1.2f;          // between compartments (mm)
     float floor   = 7.0f;          // the compartments' floor above the feet's bottom (mm)
+    // The feet hollowed: under every compartment each foot it stands over is a
+    // well down to kWellBottom (above the magnets' pockets with magnets), its
+    // walls along the foot's slopes -- far less plastic, far more room. The floor
+    // above then only bridges the gaps between the feet. Not with screw holes,
+    // which go up to 6 mm under the corners.
+    bool  hollowBase = true;
     glm::vec3 binColor{0.93f, 0.45f, 0.13f};
 
     // --- A baseplate ------------------------------------------------------------
@@ -93,6 +99,9 @@ constexpr double kFootH     = 4.75;
 constexpr double kHeightU   = 7.0;
 constexpr double kLipH      = 4.4;
 constexpr int    kArcSegments = 6;   // a rounded corner drawn in this many
+constexpr double kWellBottom  = 0.8;   // a hollow base's bottom (mm)
+constexpr double kWellWall    = 1.2;   // its walls inside the feet's slopes, across (mm)
+constexpr double kBridge      = 1.0;   // the floor over the gaps between the feet (mm)
 
 // The parameters as they are built: counts and sizes kept to what makes a
 // solid -- the floor above the holes, compartments no narrower than their
@@ -105,6 +114,9 @@ int maxCompartments(int units, float wall, float divider);
 // How high the floor may go and still leave room inside, and how low it may go
 // above the feet and holes (mm).
 float minFloor(const Params& p);
+
+// Whether `p` (as sane() leaves it) gets a hollow base: asked for, no screw holes.
+bool hollowBaseOf(const Params& p);
 
 struct Model {
     EditMesh mesh;              // metres, Y up: centred on X and Z, its bottom on Y 0

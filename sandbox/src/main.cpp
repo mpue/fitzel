@@ -15289,7 +15289,8 @@ static int appMain(int argc, char** argv) {
             // FITZEL_GRIDFINITY="<bin|plate> <X>x<Y>[x<Z>] [words]" places a
             // Gridfinity bin or baseplate once the scene has loaded, in front of
             // the camera with the panel open on it. Words: lip / nolip, magnets,
-            // screws, label, scoop, comp=<X>x<Y> (a bin), floor=<mm> (a plate's
+            // screws, label, scoop, solid (a bin's base not hollow), comp=<X>x<Y>
+            // (a bin), floor=<mm> (a plate's
             // floor), drawer=<W>x<D> (a plate filling a drawer).
             // FITZEL_GRIDFINITY_THEN=<the same> then changes the placed one as
             // the panel's "Update placed" does. Before FITZEL_EXPORT_3MF below,
@@ -15309,6 +15310,7 @@ static int appMain(int argc, char** argv) {
                             else if (w == "lip") gp.lip = true;
                             else if (w == "nolip") gp.lip = false;
                             else if (w == "magnets") gp.magnets = gp.plateMagnets = true;
+                            else if (w == "solid") gp.hollowBase = false;
                             else if (w == "screws") gp.screws = gp.plateScrews = true;
                             else if (w == "label") gp.label = true;
                             else if (w == "scoop") gp.scoop = true;

@@ -97,6 +97,127 @@ struct Pocket {
     }
 };
 
+// --- A hollow base ----------------------------------------------------------------------
+
+// How far a foot's outside is drawn in at height z (mm, from the 41.5 mm top).
+double footInset(double z) {
+    if (z >= kFootH) return 0.0;
+    if (z >= 2.6) return kFootH - z;
+    if (z >= 0.8) return 2.15;
+    return 2.95 - z;
+}
+
+// How far `q` lies outside the rounded rectangle round `c` (half sizes h,
+// corner r): negative inside.
+double outside(DV2 q, DV2 c, DV2 h, double r) {
+    const DV2 a = glm::abs(q - c) - (h - DV2(r));
+    return glm::length(glm::max(a, DV2(0.0))) + std::min(std::max(a.x, a.y), 0.0) - r;
+}
+
+// Along the ray from `from` in direction `d`, how far to the edge of that
+// rectangle -- `from` inside it.
+double toEdge(DV2 from, DV2 d, DV2 c, DV2 h, double r) {
+    auto sdf = [&](DV2 q) { return outside(q, c, h, r); };
+    double lo = 0.0, hi = 2.0 * (h.x + h.y) + 1.0;
+    for (int i = 0; i < 48; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        (sdf(from + d * mid) < 0.0 ? lo : hi) = mid;
+    }
+    return lo;
+}
+
+// Under one compartment, a well in every foot it stands over: what of the
+// foot's inside (its outline drawn in by kWellWall at every height) lies under
+// the compartment's floor, clear of the floor's edge by a ledge. Each well is
+// convex, so it is drawn by rays from a point inside it -- as many at every
+// height -- and its outlines loft; where a divider crosses a foot the well is
+// cut off along it, the divider carried on down. Down to kWellBottom (above
+// the magnets' pockets with magnets), less where a well cut thin by a divider
+// narrows away. Returns the wells' tops (counter-clockwise), the holes in the
+// compartment's floor; `held` is what they hold.
+std::vector<Ring> digWells(Builder& b, const Params& p, const Rect& floor, double zFloor, double& held) {
+    constexpr int kRays = 96;
+    constexpr double kLedge = 0.5, kLeast = 3.0;
+    const double bottom = p.magnets ? 2.4 + 0.6 : kWellBottom;
+    std::vector<double> levels{zFloor, kFootH};
+    if (bottom < 2.6) levels.push_back(2.6);
+    levels.push_back(bottom);
+    // The floor drawn in by the ledge.
+    const DV2 fc(0.5 * (floor.x0 + floor.x1), 0.5 * (floor.y0 + floor.y1));
+    const DV2 fh(0.5 * (floor.x1 - floor.x0) - kLedge, 0.5 * (floor.y1 - floor.y0) - kLedge);
+    const double fr = std::clamp(floor.r - kLedge, 0.0, std::max(0.0, std::min(fh.x, fh.y)));
+    std::vector<Ring> tops;
+    held = 0.0;
+    if (fh.x <= 0.0 || fh.y <= 0.0) return tops;
+    const int nx = p.unitsX, ny = p.unitsY;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const DV2 cc((i - 0.5 * (nx - 1)) * kPitch, (j - 0.5 * (ny - 1)) * kPitch);
+            auto well = [&](double z, DV2& h, double& r) {
+                const double in = footInset(z) + kWellWall;
+                h = DV2(20.75 - in);
+                r = std::max(0.0, kBinRadius - footInset(z) - kWellWall);
+            };
+            // How deep it goes: down while the well under the floor stays wide.
+            std::vector<double> lv;
+            DV2 lo, hi;
+            for (const double z : levels) {
+                DV2 h;
+                double r;
+                well(z, h, r);
+                const DV2 l = glm::max(cc - h, fc - fh), u = glm::min(cc + h, fc + fh);
+                if (u.x - l.x < kLeast || u.y - l.y < kLeast) break;
+                lv.push_back(z);
+                lo = l;
+                hi = u;
+            }
+            if (lv.size() < 2) continue;
+            const DV2 from = 0.5 * (lo + hi);   // inside it at every height kept
+            // ...truly inside, round corners and all; levels where it is not go.
+            while (lv.size() >= 2) {
+                DV2 h;
+                double r;
+                well(lv.back(), h, r);
+                if (outside(from, cc, h, r) < -0.5 && outside(from, fc, fh, fr) < -0.5) break;
+                lv.pop_back();
+            }
+            if (lv.size() < 2) continue;
+            std::vector<Ring> rings;
+            std::vector<double> areas;
+            for (const double z : lv) {
+                DV2 h;
+                double r;
+                well(z, h, r);
+                Ring ring;
+                std::vector<DV2> pts;
+                for (int k = 0; k < kRays; ++k) {
+                    const double a = 2.0 * kPi * k / kRays;
+                    const DV2 d(std::cos(a), std::sin(a));
+                    const double tt = std::min(toEdge(from, d, cc, h, r), toEdge(from, d, fc, fh, fr));
+                    pts.push_back(from + d * tt);
+                    ring.push_back(b.vid({pts.back().x, pts.back().y, z}));
+                }
+                double area = 0.0;
+                for (int k = 0; k < kRays; ++k) {
+                    const DV2& u = pts[static_cast<std::size_t>(k)];
+                    const DV2& v = pts[static_cast<std::size_t>((k + 1) % kRays)];
+                    area += 0.5 * (u.x * v.y - v.x * u.y);
+                }
+                areas.push_back(area);
+                rings.push_back(std::move(ring));
+            }
+            for (std::size_t k = 0; k + 1 < rings.size(); ++k) {
+                b.loft(rings[k], rings[k + 1]);
+                held += 0.5 * (areas[k] + areas[k + 1]) * (lv[k] - lv[k + 1]);
+            }
+            // The bottom filled, not fanned: the rays leave corners in a row
+            // along its straight sides.
+            b.region({rings.back()}, {}, true);
+            tops.push_back(rings.front());
+        }
+    return tops;
+}
+
 void buildBin(const Params& p, Builder& b, Model& out) {
     const int nx = p.unitsX, ny = p.unitsY;
     const double A = 21.0 * nx - 0.25, B = 21.0 * ny - 0.25, R = kBinRadius;
@@ -147,9 +268,14 @@ void buildBin(const Params& p, Builder& b, Model& out) {
     // Under a lip the compartments (and dividers) end at the bottom of its
     // inner face, 1.2 below the walls' top.
     const double zTop = lip ? H - 1.2 : H;
-    const bool hollow = zTop - p.floor >= 1.0;
+    // With a hollow base the compartments' own floor only bridges the gaps
+    // between the feet; the wells under it go down into them.
+    const bool wells = hollowBaseOf(p);
+    const double zFloor = wells ? kFootH + kBridge : p.floor;
+    const bool hollow = zTop - zFloor >= 1.0;
     std::vector<Ring> pocketTops;
     std::vector<std::vector<Outline>> pockets;
+    std::vector<Rect> pocketFloors;   // each compartment's floor outline
     if (hollow) {
         const int cx = p.compX, cy = p.compY;
         const double dv = p.divider;
@@ -157,11 +283,13 @@ void buildBin(const Params& p, Builder& b, Model& out) {
         const double pd = (2.0 * (B - t) - (cy - 1) * dv) / cy;
         Pocket ps;
         ps.zTop   = zTop;
-        ps.zFloor = p.floor;
+        ps.zFloor = zFloor;
         ps.rc     = R - t;
         ps.lipIn  = lip ? 2.6 - t : 0.0;
-        const double depth = zTop - p.floor;
-        ps.rf = std::min(ps.rc, depth);
+        const double depth = zTop - zFloor;
+        // Over wells the floor is a ledge round them: a small rounding leaves
+        // the wells room.
+        ps.rf = std::min(wells ? 1.0 : ps.rc, depth);
         if (p.scoop) ps.rs = std::max(ps.rf, std::min({static_cast<double>(p.scoopRadius), depth, 0.75 * pd}));
         ps.td = p.label ? std::min(static_cast<double>(p.labelDepth), pd - 2.0 * ps.rc - 2.0) : 0.0;
         if (ps.td < 2.0) ps.td = 0.0;
@@ -180,6 +308,7 @@ void buildBin(const Params& p, Builder& b, Model& out) {
                 for (double z : lv) rings.push_back(rrect(b, ps.at(q, z, outer), z));
                 pocketTops.push_back(rings.front().ids);
                 pockets.push_back(std::move(rings));
+                pocketFloors.push_back(ps.at(q, zFloor, outer));
             }
         out.compartments = cx * cy;
         // What one holds: the bands are flat, so between two outlines the area
@@ -242,9 +371,17 @@ void buildBin(const Params& p, Builder& b, Model& out) {
     if (hollow) b.region({outside.back().ids}, pocketTops, true);
     else b.cap(outside.back().ids, true);
 
-    for (const std::vector<Outline>& rings : pockets) {
-        for (std::size_t k = 0; k + 1 < rings.size(); ++k) loft(b, rings[k], rings[k + 1]);
-        b.cap(rings.back().ids, true);
+    for (std::size_t k = 0; k < pockets.size(); ++k) {
+        const std::vector<Outline>& rings = pockets[k];
+        for (std::size_t l = 0; l + 1 < rings.size(); ++l) loft(b, rings[l], rings[l + 1]);
+        if (!wells) {
+            b.cap(rings.back().ids, true);
+            continue;
+        }
+        double held = 0.0;
+        const std::vector<Ring> tops = digWells(b, p, pocketFloors[k], zFloor, held);
+        b.region({rings.back().ids}, tops, true);
+        if (k == 0) out.capacity += held;
     }
 
     out.size = glm::vec3(static_cast<float>(2.0 * A), static_cast<float>(2.0 * B),
@@ -344,6 +481,8 @@ int maxCompartments(int units, float wall, float divider) {
     const double least = 2.0 * (kBinRadius - wall) + 0.6;   // the corners and a sliver of straight
     return std::max(1, static_cast<int>(std::floor((inner + divider) / (least + divider))));
 }
+
+bool hollowBaseOf(const Params& p) { return p.hollowBase && !p.screws; }
 
 float minFloor(const Params& p) {
     float lo = static_cast<float>(kFootH) + 0.6f;
@@ -513,6 +652,7 @@ void saveParams(nlohmann::json& j, const Params& p) {
     j["wall"]           = p.wall;
     j["divider"]        = p.divider;
     j["floor"]          = p.floor;
+    j["hollowBase"]     = p.hollowBase;
     j["binColor"]       = colJson(p.binColor);
     j["plateX"]         = p.plateX;
     j["plateY"]         = p.plateY;
@@ -544,6 +684,7 @@ void loadParams(const nlohmann::json& j, Params& p) {
     p.wall           = j.value("wall", d.wall);
     p.divider        = j.value("divider", d.divider);
     p.floor          = j.value("floor", d.floor);
+    p.hollowBase     = j.value("hollowBase", d.hollowBase);
     p.binColor       = jsonCol(j.value("binColor", nlohmann::json()), d.binColor);
     p.plateX         = j.value("plateX", d.plateX);
     p.plateY         = j.value("plateY", d.plateY);

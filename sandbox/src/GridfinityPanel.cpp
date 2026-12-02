@@ -225,21 +225,38 @@ void GridfinityTool::binControls(bool& changed) {
         ImGui::SameLine();
         changed |= ImGui::Checkbox("Screw holes", &c.screws);
         ImGui::SetItemTooltip("3 mm holes 6 mm deep (M3), above the magnets when both are on.");
+        ImGui::BeginDisabled(c.screws);
+        changed |= ImGui::Checkbox("Hollow base", &c.hollowBase);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip(c.screws ? "Not with screw holes: they go up to 6 mm under the corners."
+                                       : "The compartments reach down into the feet: a 0.8 mm bottom (3 mm over\n"
+                                         "magnets), walls along the feet's slopes, as the usual bins have it --\n"
+                                         "about half the plastic, and more room. Off: the standard's solid base\n"
+                                         "with a flat floor.");
     }
     if (ui::header("Walls and floor")) {
         changed |= mm("Wall", c.wall, 0.05f, 0.4f, 2.4f);
         ImGui::SetItemTooltip("The standard's 0.95 mm prints as two lines of a 0.4 mm nozzle.");
         changed |= mm("Divider", c.divider, 0.1f, 0.4f, 5.0f);
+        const bool wells = gridfinity::hollowBaseOf(gridfinity::sane(c));
+        ImGui::BeginDisabled(wells);
         changed |= mm("Floor", c.floor, 0.25f, gridfinity::minFloor(c), 300.0f);
-        ImGui::SetItemTooltip("The compartments' floor above the bottom of the feet. The standard's\n"
-                              "is 7 mm, one height unit; lower gives room, down to %.2f mm here.",
-                              gridfinity::minFloor(c));
+        ImGui::EndDisabled();
+        if (wells)
+            ImGui::SetItemTooltip("With a hollow base the compartments go down into the feet; the floor\n"
+                                  "above them only bridges the gaps between the feet.");
+        else
+            ImGui::SetItemTooltip("The compartments' floor above the bottom of the feet. The standard's\n"
+                                  "is 7 mm, one height unit; lower gives room, down to %.2f mm here.",
+                                  gridfinity::minFloor(c));
         if (ImGui::SmallButton("The standard's")) {
             c.wall = 0.95f;
             c.divider = 1.2f;
             c.floor = 7.0f;
+            c.hollowBase = false;
             changed = true;
         }
+        ImGui::SetItemTooltip("Walls 0.95, dividers 1.2, the solid base with its floor at 7 mm.");
     }
 }
 

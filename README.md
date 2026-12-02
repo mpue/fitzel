@@ -941,7 +941,12 @@ Add menu. Bins for the open Gridfinity storage system: so many 42 mm grid units 
 front to back, so many 7 mm units high, split into compartments, with a label shelf along
 each compartment's back wall (its underside at 36 degrees, so it prints without support), a
 scoop that rounds the front wall into the floor, the stacking lip, and holes under the feet
-for 6 x 2 mm magnets and M3 screws. Baseplates to drop them into: an open 5 mm frame or one
+for 6 x 2 mm magnets and M3 screws. The base is hollow by default, as the usual bins
+have it: under every compartment each foot is a well down to 0.8 mm above the bed (3 mm
+over magnets), its walls 1.2 mm inside the foot's slopes, the floor above only bridging
+the gaps between the feet -- a 2x1x6 bin takes about half the plastic of the standard's
+solid base and holds more; where a divider crosses a foot it carries on down into the
+well. Off (and with screw holes), the solid base with its floor at 7 mm. Baseplates to drop them into: an open 5 mm frame or one
 with a floor (magnet holes under each bin corner, a countersunk screw hole per cell), and
 "Fill a drawer" takes the drawer's inside and adds a solid margin round as many cells as
 fit. The panel draws the part from above and cut front to back while it is set up, says

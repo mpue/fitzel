@@ -438,6 +438,57 @@ int main(int argc, char** argv) {
         solidChecks("5x3 filling a 231 x 140.5 drawer", d, png, "plate-drawer");
     }
 
+    // --- A hollow base ---------------------------------------------------------------------
+    std::printf("A hollow base\n");
+    {
+        Params solid;
+        solid.hollowBase = false;
+        Params hollow;   // the default
+        const gridfinity::Model ms = gridfinity::build(solid), mh = gridfinity::build(hollow);
+        const double saved = 1.0 - mh.volume / ms.volume;
+        check(hollow.hollowBase && saved > 0.25, "2x1x6: " + num(100.0 * saved) + " % less plastic than the solid base",
+              num(ms.volume / 1000.0) + " -> " + num(mh.volume / 1000.0) + " cm3");
+        check(mh.capacity > ms.capacity * 1.1, "and room for more: " + num(ms.capacity / 1000.0) + " -> " +
+              num(mh.capacity / 1000.0) + " ml");
+        // Down to 0.8 mm above the bed in each foot: solid under it, hollow above.
+        Params one;
+        one.unitsX = 1; one.unitsY = 1; one.unitsZ = 3;
+        const Built b = make(one);
+        const std::size_t below = crossX(slice(b.tris, gridfinity::kWellBottom - 0.02), 0.0).size();
+        const std::size_t above = crossX(slice(b.tris, gridfinity::kWellBottom + 0.02), 0.0).size();
+        const std::vector<double> mid = crossX(slice(b.tris, 2.0), 0.0);
+        check(below == 2 && above == 4 && mid.size() == 4 && std::abs((mid[1] - mid[0]) - gridfinity::kWellWall) < 0.02,
+              "the well's bottom 0.8 mm up, its walls 1.2 mm inside the foot",
+              std::to_string(below) + " / " + std::to_string(above) + " crossings, wall " +
+                  (mid.size() == 4 ? num(mid[1] - mid[0]) : std::string("?")));
+        // With magnets the wells stop above their pockets.
+        Params mag = one;
+        mag.magnets = true;
+        const Built bm = make(mag);
+        check(crossX(slice(bm.tris, 2.9), 0.0).size() == 2 && crossX(slice(bm.tris, 3.1), 0.0).size() == 4,
+              "with magnets the wells end 0.6 mm over the magnets' pockets, at 3 mm");
+        // With screws the base stays solid (they go up to 6 mm under the corners).
+        Params scr = one;
+        scr.screws = true;
+        Params scrSolid = scr;
+        scrSolid.hollowBase = false;
+        check(std::abs(gridfinity::build(scr).volume - gridfinity::build(scrSolid).volume) < 1e-6,
+              "with screw holes the base stays solid");
+        // A 1x1x1 without a lip: a tray, the wells all its depth.
+        Params tray;
+        tray.unitsX = 1; tray.unitsY = 1; tray.unitsZ = 1; tray.lip = false;
+        const gridfinity::Model mt = gridfinity::build(tray);
+        check(mt.compartments == 1 && mt.capacity > 5000.0, "a 1x1x1 without a lip: a tray " + num(mt.capacity / 1000.0) + " ml deep enough to use");
+        solidChecks("a 1x1x1 tray, hollow", tray, png, "");
+        Params thin;
+        thin.unitsX = 3; thin.unitsY = 1; thin.unitsZ = 3; thin.compX = 7;
+        solidChecks("3x1x3, 7 compartments across 3 feet (dividers over the wells)", thin, png, "3x1x3-wells");
+        Params grid;
+        grid.unitsX = 3; grid.unitsY = 3; grid.unitsZ = 4; grid.compX = 2; grid.compY = 4; grid.magnets = true;
+        grid.label = true; grid.scoop = true;
+        solidChecks("3x3x4, 2 x 4 compartments, magnets, shelves, scoops", grid, png, "3x3x4-wells");
+    }
+
     // --- Big ones, as fast as the panel needs them -------------------------------------
     std::printf("Big ones\n");
     {
@@ -468,6 +519,7 @@ int main(int argc, char** argv) {
     {
         Params p;
         p.unitsX = 1; p.unitsY = 1; p.unitsZ = 1; p.lip = false;
+        p.hollowBase = false;   // the standard's solid base, worked out by hand
         const gridfinity::Model m = gridfinity::build(p);
         // The foot's bands, then the slab to 7 mm.
         const double s0 = 41.5, R = 3.75;
@@ -500,6 +552,7 @@ int main(int argc, char** argv) {
     {
         Params p;
         p.unitsX = 1; p.unitsY = 1; p.unitsZ = 3;
+        p.hollowBase = false;   // the profile measured through a solid foot
         const Built b = make(p);
         bool ok = true;
         std::string worst;
@@ -532,6 +585,7 @@ int main(int argc, char** argv) {
     {
         Params bp;
         bp.unitsX = 1; bp.unitsY = 1; bp.unitsZ = 3;
+        bp.hollowBase = false;   // (the outside is the same hollow or not)
         const Built bin = make(bp);
         Params pp;
         pp.kind = Kind::Baseplate;
@@ -641,7 +695,7 @@ int main(int argc, char** argv) {
         Params p;
         p.kind = Kind::Baseplate;
         p.unitsX = 3; p.unitsY = 2; p.unitsZ = 9; p.compX = 3; p.compY = 2;
-        p.lip = false; p.magnets = true; p.screws = true; p.label = true; p.labelDepth = 11.0f;
+        p.lip = false; p.magnets = true; p.screws = true; p.label = true; p.labelDepth = 11.0f; p.hollowBase = false;
         p.scoop = true; p.scoopRadius = 9.0f; p.wall = 1.2f; p.divider = 1.6f; p.floor = 8.0f;
         p.binColor = {0.1f, 0.2f, 0.3f};
         p.plateX = 6; p.plateY = 5; p.plateFloor = true; p.floorThickness = 4.0f; p.plateMagnets = true;
