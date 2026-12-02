@@ -149,8 +149,13 @@ public:
     // Every road's centreline in one polyline, the runs separated by a break
     // marker (see SandboxMath's isLineBreak) so the gap between two roads is not
     // mistaken for a road. What the vegetation clears itself off.
+    //
+    // A dual carriageway's run is widened (lineWiden) by what its section and
+    // verge reach past maxWidth()'s half: the one clearance the vegetation is
+    // given is the ordinary roads', and an Autobahn's is three times that.
     std::vector<glm::vec2> centerlines() const;
-    // The widest carriageway in the set -- the clearance vegetation keeps.
+    // The widest ordinary carriageway in the set -- the clearance vegetation
+    // keeps. Dual carriageways are left out (centerlines() widens them).
     float maxWidth() const;
 
     // --- Scene persistence ---------------------------------------------------
@@ -193,6 +198,19 @@ private:
     std::vector<roadjunction::Plan> planJunctions();
 
     std::vector<roadjunction::Crossing> m_junctions;
+    // Every road as the last planJunctions() traced it, for the piers: a deck
+    // asks whether a column of it would stand on another road (see
+    // RoadSystem::pierBlocked). Traced, not built, so the answer does not
+    // depend on which of the two roads happens to be built first.
+    struct PierKeep {
+        const RoadSystem*      road = nullptr;
+        glm::vec4              box{0.0f};   // min xz, max xz, padded by `half`
+        std::vector<glm::vec2> center;
+        std::vector<float>     prof;
+        float                  half = 0.0f;
+    };
+    std::vector<PierKeep> m_pierKeep;
+    bool pierBlocked(const RoadSystem* self, glm::vec2 foot, float deckY, float r, float& floor) const;
 
     fitzel::Shader&          m_lit;
     fitzel::AssetDatabase&   m_assetDb;

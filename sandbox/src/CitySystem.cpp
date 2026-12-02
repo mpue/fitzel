@@ -296,6 +296,31 @@ CitySystem::Laid CitySystem::layStreets(int i, RoadSet& roads) {
                 road.shoulder = s.rural ? (c <= 4 ? 5.0f : 3.0f) : 2.0f;
                 road.grade    = s.rural ? 0.65f : 0.5f;
                 road.bed      = 0.0f;
+                if (c == 0) {
+                    // An Autobahn. The map draws each direction as a way of
+                    // its own, in the direction it is driven -- one carriageway
+                    // with its lanes from the left, the hard shoulder on the
+                    // right and the cross-fall out to it -- or, where it does
+                    // not, both of them about a median with its barrier. It
+                    // meets the streets crossing it on the level all the same:
+                    // the map's bridges over roads are not laid (GeoPlan).
+                    road.kind      = RoadSystem::Kind::Motorway;
+                    road.laneWidth = 3.75f;
+                    road.lines     = RoadSystem::kLineCentre | RoadSystem::kLineEdges;
+                    road.dash      = 6.0f;
+                    road.crown     = 2.5f;
+                    road.setts     = 0.0f;
+                    road.bed       = 1.0f;
+                    road.shoulder  = 4.0f;
+                    if (run.width <= 14.0f) {
+                        road.oneway = true;
+                        road.lanes  = std::clamp(static_cast<int>(std::lround((run.width - 3.25f) / 3.75f)), 1, 4);
+                    } else {
+                        road.lanes      = run.width >= 28.0f ? 3 : 2;
+                        road.median     = std::clamp(run.width - 2.0f * (road.lanes * 3.75f + 2.5f), 1.0f, 4.0f);
+                        road.medianWall = true;
+                    }
+                }
             }
             RoadSystem::Shape sh;
             sh.points = run.pts;

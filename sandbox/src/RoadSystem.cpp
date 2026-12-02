@@ -49,6 +49,10 @@ constexpr float kRoadClear = 0.02f;
 // all (its surface would need two heights over one ground position).
 constexpr float kMaxBankDeg = 60.0f;
 
+// A corridor's blend is a smoothstep, whose steepest point is 1.5 times its
+// mean slope: a side slope of 1:`batter` needs the blend that much wider.
+constexpr float kBatterSpread = 1.5f;
+
 // How far the base terrain bulges above its own linear interpolation on a `cell`
 // grid, at the four edge midpoints around `p`. This is exactly the part of the
 // ground the edit field cannot flatten away: the terrain mesh samples the deltas
@@ -550,6 +554,138 @@ void RoadSystem::setSurface(const std::string& file) {
     }
 }
 
+void RoadSystem::crownAt(float off, float& w, float& s) const {
+    const float half = width * 0.5f;
+    w = 0.0f;
+    s = 0.0f;
+    if (half <= 1e-4f) return;
+    if (oneway) {
+        // One plane, high on the driver's left (the median's side), falling
+        // across to the hard shoulder on the right. The section's positive
+        // offsets are the driver's LEFT: `side` is up x forward.
+        w = (glm::clamp(off, -half, half) + half) / width;
+        s = -1.0f / width;
+        return;
+    }
+    const float ridge = glm::clamp(0.5f * median, 0.0f, half - 0.5f);
+    if (ridge > 1e-4f) {
+        // The median level at the top, each carriageway a plane falling outward.
+        const float r = std::fabs(off);
+        if (r <= ridge) { w = 1.0f; return; }
+        const float run = half - ridge;
+        w = glm::clamp((half - r) / run, 0.0f, 1.0f);
+        s = (off > 0.0f ? 1.0f : -1.0f) / run;
+        return;
+    }
+    // The rounded roof: a parabola, its fall to each edge twice its mean.
+    const float q = glm::clamp(off / half, -1.0f, 1.0f);
+    w = 1.0f - q * q;
+    s = 2.0f * q / half;
+}
+
+float RoadSystem::crownTop() const {
+    const float half = width * 0.5f;
+    if (oneway) return std::max(crown, 0.0f) * 0.01f * width;
+    const float ridge = glm::clamp(0.5f * median, 0.0f, half - 0.5f);
+    if (ridge > 1e-4f) return std::max(crown, 0.0f) * 0.01f * (half - ridge);
+    return std::max(crown, 0.0f) * 0.01f * half;
+}
+
+float RoadSystem::laneEnd() const {
+    if (lanes <= 0) return 0.0f;
+    const float run = std::max(laneWidth, 1.0f) * static_cast<float>(lanes);
+    if (oneway) return width * 0.5f - 0.75f - run;   // measured out to the right: negative
+    return glm::clamp(0.5f * median, 0.0f, std::max(width * 0.5f - 0.5f, 0.0f)) + run;
+}
+
+const char* RoadSystem::kindName(Kind k) {
+    switch (k) {
+    case Kind::Custom:   return "Custom";
+    case Kind::Country:  return "Country road";
+    case Kind::Street:   return "Town street";
+    case Kind::Lane:     return "Village lane";
+    case Kind::Motorway: return "Autobahn";
+    default:             return "?";
+    }
+}
+
+void RoadSystem::applyKind(Kind k) {
+    kind = k;
+    if (k == Kind::Custom) return;   // the knobs as they stand ARE the road
+    // What every kind but the Autobahn shares: one carriageway, following the
+    // ground, meeting other roads on the level, on ordinary bridges.
+    edgeWidth  = 0.0f;
+    edgeDrop   = 0.3f;
+    median     = 0.0f;
+    oneway     = false;
+    lanes      = 0;
+    maxGrade   = 0.0f;
+    batter     = 0.0f;
+    bed        = 0.0f;
+    setts      = 0.0f;
+    crown      = 2.5f;
+    junctionStyle.enabled = true;
+    bridgeStyle = roadbridge::Params{};
+    switch (k) {
+    case Kind::Country:
+        // A Landstrasse: roof profile, edge lines and the centre line dashed
+        // 6 m on, 12 off -- what the world generator lays between its places.
+        width    = 7.0f;
+        grade    = 0.7f;    // flatter than the ground...
+        shoulder = 6.0f;    // ...and blended well into it
+        lines    = kLineCentre | kLineEdges;
+        dash     = 6.0f;
+        break;
+    case Kind::Street:
+        // A town's through street: the centre line dashed 3 on, 6 off.
+        width    = 7.0f;
+        grade    = 0.5f;
+        shoulder = 2.5f;
+        lines    = kLineCentre;
+        dash     = 3.0f;
+        break;
+    case Kind::Lane:
+        // A village lane: narrow, unpainted, edged with two rows of setts.
+        width    = 4.5f;
+        grade    = 0.5f;
+        shoulder = 2.5f;
+        lines    = 0;
+        setts    = 0.24f;
+        break;
+    case Kind::Motorway:
+        // An Autobahn of two lanes a direction, after the German standard
+        // section (RQ 31): 3.75 m lanes, a hard shoulder of about three metres,
+        // 3.5 m of median between the inner edge lines with a concrete step
+        // barrier in it, 25.5 m of asphalt across. A grade line of at most 4 %
+        // through the land (crests and sags rounded off), its cuttings and
+        // banks at 1:1.5 behind a 1.5 m verge; it meets no road on the level,
+        // and its viaducts stand on two columns per pier line under a deep deck.
+        width      = 25.5f;
+        median     = 3.5f;
+        medianWall = true;
+        lanes      = 2;
+        laneWidth  = 3.75f;
+        lines      = kLineCentre | kLineEdges;
+        dash       = 6.0f;
+        grade      = 0.9f;
+        maxGrade   = 4.0f;
+        batter     = 1.5f;
+        shoulder   = 4.0f;
+        bed        = 1.5f;
+        junctionStyle.enabled = false;
+        bridgeStyle.deckThick   = 2.2f;
+        bridgeStyle.overhang    = 0.6f;
+        bridgeStyle.pierSpacing = 36.0f;
+        bridgeStyle.pierWidth   = 2.4f;
+        bridgeStyle.pierCols    = 2;
+        bridgeStyle.abutment    = 8.0f;
+        break;
+    default:
+        break;
+    }
+    needsBuild = true;
+}
+
 void RoadSystem::copyLookFrom(const RoadSystem& o) {
     if (&o == this) return;
     // Everything goes by NAME, not by index: each road scans its own picker
@@ -830,6 +966,15 @@ void RoadSystem::save(nlohmann::json& j) const {
     // Only written for a street the town generator laid, so every road saved
     // before towns existed (and every hand-drawn one since) stays byte-identical.
     if (cityId != 0) j["town"] = cityId;
+    // The same for the kind, the lanes and the grade line: only where a road
+    // has them.
+    if (kind != Kind::Custom) j["kind"] = static_cast<int>(kind);
+    if (median > 0.0f) { j["median"] = median; j["medianWall"] = medianWall; }
+    if (oneway) j["oneway"] = true;
+    if (lanes > 0) { j["lanes"] = lanes; j["laneWidth"] = laneWidth; }
+    if (maxGrade > 0.0f) j["maxGrade"] = maxGrade;
+    if (batter > 0.0f) j["batter"] = batter;
+    if (bridgeStyle.pierCols != 1) j["bridgeStyle"]["pierCols"] = bridgeStyle.pierCols;
 }
 
 void RoadSystem::load(const nlohmann::json& j) {
@@ -894,6 +1039,17 @@ void RoadSystem::load(const nlohmann::json& j) {
     lines     = j.value("lines",     0);
     dash      = j.value("dash",      3.0f);
     setts     = j.value("setts",     0.0f);
+    // One carriageway, no lanes, following the ground: every road saved before
+    // the Autobahn.
+    const int k = j.value("kind", 0);
+    kind       = (k >= 0 && k < static_cast<int>(Kind::Count)) ? static_cast<Kind>(k) : Kind::Custom;
+    median     = j.value("median",     0.0f);
+    medianWall = j.value("medianWall", true);
+    oneway     = j.value("oneway",     false);
+    lanes      = j.value("lanes",      0);
+    laneWidth  = j.value("laneWidth",  3.75f);
+    maxGrade   = j.value("maxGrade",   0.0f);
+    batter     = j.value("batter",     0.0f);
 
     const std::string surf = j.value("surface", std::string());
     if (!surf.empty()) {
@@ -976,6 +1132,7 @@ void RoadSystem::load(const nlohmann::json& j) {
         bridgeStyle.pierSpacing = st->value("pierSpacing", bd.pierSpacing);
         bridgeStyle.pierWidth   = st->value("pierWidth",   bd.pierWidth);
         bridgeStyle.abutment    = st->value("abutment",    bd.abutment);
+        bridgeStyle.pierCols    = st->value("pierCols",    bd.pierCols);
     }
 
     // Junctions. Absent in every scene saved before they existed, and the
@@ -1228,7 +1385,27 @@ void RoadSystem::loft(const std::vector<glm::vec2>& center,
         // The carriageway, edge to edge, u measured from the section's left end.
         std::vector<Col> way;
         const float u0 = lip ? reach : 0.0f;
-        if (crown > 1e-4f) {
+        const float ridge = oneway ? 0.0f : glm::clamp(0.5f * median, 0.0f, half - 0.5f);
+        auto crowned = [&](float off) {
+            Col c{off, 0.0f, flat, u0 + off + half};
+            c.crowned = true;
+            crownAt(off, c.cw, c.cs);
+            return c;
+        };
+        if (crown > 1e-4f && oneway) {
+            // One plane across, falling left to right.
+            way = {crowned(-half), crowned(half)};
+        } else if (crown > 1e-4f && ridge > 1e-4f) {
+            // A plane each way off the median, the median itself level: the
+            // ridge is creased on both sides, each column carrying the normal
+            // of its own side (the median's is flat, crownAt's answer AT the
+            // ridge; the carriageway's is its plane's).
+            Col lo = crowned(-ridge), hi = crowned(ridge);
+            Col loWay = lo, hiWay = hi;
+            loWay.cs = -1.0f / (half - ridge);
+            hiWay.cs =  1.0f / (half - ridge);
+            way = {crowned(-half), loWay, lo, hi, hiWay, crowned(half)};
+        } else if (crown > 1e-4f) {
             constexpr int kCrownCols = 7;
             for (int k = 0; k < kCrownCols; ++k) {
                 const float q = -1.0f + 2.0f * static_cast<float>(k) / (kCrownCols - 1);
@@ -1304,7 +1481,7 @@ void RoadSystem::loft(const std::vector<glm::vec2>& center,
     // height would stand its middle a step proud of the junction.
     std::vector<float> crownRise(center.size(), 0.0f);
     {
-        const float top = std::max(crown, 0.0f) * 0.01f * half;
+        const float top = crownTop();
         constexpr float kCrownEase = 6.0f;   // metres
         if (top > 1e-5f) {
             std::vector<float> gap(center.size(), 1e9f);
@@ -1430,9 +1607,10 @@ void RoadSystem::loft(const std::vector<glm::vec2>& center,
         glm::vec3 n;
         if (c.crowned) {
             const float cr = glm::mix(crownRise[i], crownRise[i + 1], t);
-            const float q  = glm::clamp(c.off / half, -1.0f, 1.0f);
-            rise += cr * (1.0f - q * q);
-            n = glm::normalize(side * (cr * 2.0f * q / half) + up);
+            float w, sl;
+            crownAt(c.off, w, sl);
+            rise += cr * w;
+            n = glm::normalize(side * (cr * sl) + up);
         } else {
             n = glm::normalize(side * c.n.x + up * c.n.y);
         }
@@ -1553,22 +1731,139 @@ void RoadSystem::loft(const std::vector<glm::vec2>& center,
         constexpr float kPaintLift = 0.015f, kLineW = 0.12f;
         const float edgeIn = settW > 0.02f ? settW + 0.15f : 0.25f;
         const float u0 = edgeReach();   // the carriageway's left edge, in metres of u
-        auto paint = [&](float o, float on) {
-            const std::vector<BandCol> cols{{o - 0.5f * kLineW, 0.0f, {0.0f, 1.0f}, true},
-                                            {o + 0.5f * kLineW, 0.0f, {0.0f, 1.0f}, true}};
-            const BandLook look{{(u0 + half + cols[0].off) / texTile, (u0 + half + cols[1].off) / texTile},
+        // A line from `a` to `b` metres right of the middle, tested against the
+        // aprons at `probe`.
+        auto paintBand = [&](float a, float b, float on, float probe) {
+            if (a < -half + 0.05f || b > half - 0.05f) return;   // off the asphalt
+            const std::vector<BandCol> cols{{a, 0.0f, {0.0f, 1.0f}, true},
+                                            {b, 0.0f, {0.0f, 1.0f}, true}};
+            const BandLook look{{(u0 + half + a) / texTile, (u0 + half + b) / texTile},
                                 1.0f / texTile, wrapDist};
-            band(lmd, cols, kPaintLift, look, on, o);
+            band(lmd, cols, kPaintLift, look, on, probe);
         };
-        if (lines & kLineCentre) paint(0.0f, std::max(dash, 0.0f));
-        // Edge lines only where the road is wide enough to keep a lane between them.
-        if (half - edgeIn > 2.1f) {
-            if (lines & kLineLeft)  paint(-(half - edgeIn), 0.0f);
-            if (lines & kLineRight) paint( (half - edgeIn), 0.0f);
+        auto paintW = [&](float o, float on, float w) {
+            paintBand(o - 0.5f * w, o + 0.5f * w, on, o);
+        };
+        auto paint = [&](float o, float on) { paintW(o, on, kLineW); };
+        auto solid = [&](float a, float b) { paintBand(a, b, 0.0f, 0.5f * (a + b)); };
+        if (lanes > 0) {
+            // Lanes, as an Autobahn is painted (RMS): the lane lines a narrow
+            // 15 cm, dashed; the carriageway's edges a broad 30 cm, solid --
+            // along the median, and where the outermost lane meets the hard
+            // shoulder. Each run of lanes starts at `from` and goes `dir`.
+            constexpr float kThin = 0.15f, kBroad = 0.30f;
+            const float lw = std::max(laneWidth, 1.0f);
+            const float on = std::max(dash, 0.0f);
+            auto run = [&](float from, float dir, int outerBit) {
+                if (lines & kLineCentre)
+                    for (int k = 1; k < lanes; ++k) paintW(from + dir * lw * k, on, kThin);
+                const float end = from + dir * lw * lanes;
+                if (lines & outerBit)
+                    solid(std::min(end, end + dir * kBroad), std::max(end, end + dir * kBroad));
+            };
+            const float ridge = glm::clamp(0.5f * median, 0.0f, half - 0.5f);
+            if (oneway) {
+                // From the driver's left across -- the section's positive side:
+                // a broad line on the margin by the median, the lanes, the hard
+                // shoulder on the right.
+                const float from = half - 0.75f;
+                if (lines & kLineRight) solid(from, from + kBroad);
+                run(from, -1.0f, kLineLeft);
+            } else if (ridge > 1e-4f) {
+                // A carriageway each side of the median, each with the solid
+                // line along the median and its lanes outward.
+                if (lines & kLineCentre) {
+                    solid(-ridge, -ridge + kBroad);
+                    solid(ridge - kBroad, ridge);
+                }
+                run(-ridge, -1.0f, kLineLeft);
+                run(ridge, 1.0f, kLineRight);
+            } else {
+                // Both directions on one carriageway: the centre line between
+                // them, as on any road, and the lanes outward from it.
+                if (lines & kLineCentre) paint(0.0f, on);
+                run(0.0f, -1.0f, kLineLeft);
+                run(0.0f, 1.0f, kLineRight);
+            }
+        } else {
+            if (lines & kLineCentre) paint(0.0f, std::max(dash, 0.0f));
+            // Edge lines only where the road is wide enough to keep a lane between them.
+            if (half - edgeIn > 2.1f) {
+                if (lines & kLineLeft)  paint(-(half - edgeIn), 0.0f);
+                if (lines & kLineRight) paint( (half - edgeIn), 0.0f);
+            }
         }
     }
     m_lineVerts = static_cast<int>(lmd.vertices.size());
     m_lineMesh  = lmd.vertices.empty() ? fitzel::Mesh() : fitzel::Mesh::create(lmd);
+
+    // --- The median's barrier ----------------------------------------------------
+    // A concrete step barrier (Betonschutzwand) down the middle of a dual
+    // carriageway: 0.60 m across its foot, 0.24 m across its top, 0.81 m tall,
+    // one slope a side over a short upright toe. Stood on the median's level
+    // top -- the crown's full rise -- and sunk a few centimetres into it, on the
+    // ribbon's own stations, so it rolls with the cross-fall and rides over a
+    // deck like the asphalt does. Broken where the ribbon is (a loop, an apron),
+    // with an end face each side. buildConcrete() adds it to the concrete.
+    m_wallMd = fitzel::MeshData();
+    const float ridge = oneway ? 0.0f : glm::clamp(0.5f * median, 0.0f, half - 0.5f);
+    if (medianWall && ridge >= 0.4f && center.size() >= 2) {
+        static const glm::vec2 kWall[] = {{0.30f, -0.05f}, {0.30f, 0.06f}, {0.12f, 0.81f},
+                                          {-0.12f, 0.81f}, {-0.30f, 0.06f}, {-0.30f, -0.05f}};
+        constexpr int kWallPts = static_cast<int>(sizeof(kWall) / sizeof(kWall[0]));
+        constexpr float kWallTile = 3.0f;   // metres of concrete per texture repeat
+        std::vector<float> wu(kWallPts, 0.0f);
+        for (int k = 1; k < kWallPts; ++k) wu[k] = wu[k - 1] + glm::length(kWall[k] - kWall[k - 1]);
+        auto at = [&](std::size_t i, glm::vec2 q) {
+            return frameC[i] + frameSide[i] * q.x + frameUp[i] * (crownRise[i] + q.y);
+        };
+        // One quad, wound so its front faces `n` whichever way the frame turns.
+        auto quad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 n,
+                        glm::vec2 ua, glm::vec2 ub, glm::vec2 uc, glm::vec2 ud) {
+            const auto o = static_cast<std::uint32_t>(m_wallMd.vertices.size());
+            m_wallMd.vertices.push_back({a, n, ua});
+            m_wallMd.vertices.push_back({b, n, ub});
+            m_wallMd.vertices.push_back({c, n, uc});
+            m_wallMd.vertices.push_back({d, n, ud});
+            if (glm::dot(glm::cross(b - a, c - a), n) >= 0.0f)
+                m_wallMd.indices.insert(m_wallMd.indices.end(), {o, o + 1, o + 2, o, o + 2, o + 3});
+            else
+                m_wallMd.indices.insert(m_wallMd.indices.end(), {o, o + 2, o + 1, o, o + 3, o + 2});
+        };
+        auto cap = [&](std::size_t i, float facing) {
+            const glm::vec3 fwd = glm::normalize(frameC[std::min(i + 1, center.size() - 1)] -
+                                                 frameC[i > 0 ? i - 1 : 0]) * facing;
+            const glm::vec3 c0 = at(i, kWall[0]);
+            for (int k = 1; k + 1 < kWallPts; ++k)
+                quad(c0, at(i, kWall[k]), at(i, kWall[k + 1]), at(i, kWall[k + 1]), fwd,
+                     kWall[0] / kWallTile, kWall[k] / kWallTile, kWall[k + 1] / kWallTile,
+                     kWall[k + 1] / kWallTile);
+        };
+        auto open = [&](std::size_t i) {
+            return !standsOnEnd(i) && !(jp && !jp->grade.empty() && onPlate(std::min(i, center.size() - 2),
+                                                                              arc[i], 0.0f));
+        };
+        bool running = false;
+        for (std::size_t i = 0; i + 1 < center.size(); ++i) {
+            const bool on = open(i) && open(i + 1);
+            if (on && !running) cap(i, -1.0f);
+            if (!on && running) cap(i, 1.0f);
+            running = on;
+            if (!on) continue;
+            const float v0 = arc[i] / kWallTile, v1 = arc[i + 1] / kWallTile;
+            for (int k = 0; k + 1 < kWallPts; ++k) {
+                const glm::vec2 e = kWall[k + 1] - kWall[k];
+                const glm::vec2 n2 = glm::normalize(glm::vec2(e.y, -e.x));
+                const glm::vec3 n = glm::normalize(
+                    glm::mix(frameSide[i], frameSide[i + 1], 0.5f) * n2.x +
+                    glm::mix(frameUp[i], frameUp[i + 1], 0.5f) * n2.y);
+                quad(at(i, kWall[k]), at(i + 1, kWall[k]), at(i + 1, kWall[k + 1]), at(i, kWall[k + 1]), n,
+                     {wu[k] / kWallTile, v0}, {wu[k] / kWallTile, v1},
+                     {wu[k + 1] / kWallTile, v1}, {wu[k + 1] / kWallTile, v0});
+            }
+        }
+        if (running) cap(center.size() - 1, 1.0f);
+    }
 }
 
 void RoadSystem::buildLoops(const Layout& lo) {
@@ -1610,13 +1905,22 @@ void RoadSystem::buildConcrete(const Layout& lo) {
     // The deck carries the whole section: with raised edges the carriageway is
     // wider than `width`, and a deck built to the bare width would leave the lip
     // hanging over thin air.
+    const fitzel::TerrainSettings& ts = m_streamer.settings();
     roadbridge::build(lo.center, lo.prof, lo.ground, lo.bank, lo.spans,
-                      surfaceHalf() * 2.0f, bridgeStyle, md);
+                      surfaceHalf() * 2.0f, bridgeStyle, md, pierBlocked,
+                      [&ts](glm::vec2 q) { return terrainBaseHeight(ts, q.x, q.y); });
     // The bores go into the same mesh: same concrete, same material, same collider
     // merge below. Also built to the full section width, for the mirrored reason a
     // deck is -- walls set to the bare width would stand on the raised edges.
     roadtunnel::build(lo.center, lo.prof, lo.bank, lo.bores,
                       surfaceHalf() * 2.0f, tunnelStyle, md);
+    // ...and the median's barrier, which loft() laid on the ribbon: the same
+    // concrete again, and something to crash into like a parapet.
+    {
+        const auto base = static_cast<std::uint32_t>(md.vertices.size());
+        md.vertices.insert(md.vertices.end(), m_wallMd.vertices.begin(), m_wallMd.vertices.end());
+        for (std::uint32_t idx : m_wallMd.indices) md.indices.push_back(base + idx);
+    }
     m_bridgeVerts = static_cast<int>(md.vertices.size());
     if (md.indices.empty()) { m_bridgeMesh = fitzel::Mesh(); return; }
     m_bridgeMesh = fitzel::Mesh::create(md);
@@ -1692,6 +1996,11 @@ RoadSystem::Layout RoadSystem::layout(const roadjunction::Plan* jp) const {
 
     lo.prof = lo.ground;
     smooth(lo.prof, passesFor(3.0f + grade * 15.0f));
+    // A limit on the climb turns that into a grade line (see maxGrade): cut
+    // through the rises, banked over the dips, crests and sags rounded off over
+    // a stretch the smoothing slider sets -- 20 m at 0, 80 m at 1.
+    if (maxGrade > 0.0f)
+        lo.prof = gradeLine(arcLengths(lo.center), lo.prof, maxGrade * 0.01f, 20.0f + 60.0f * grade);
 
     // Per-point height offsets, added *after* the smoothing -- smoothing them
     // together with the ground would flatten the very edit the user just made.
@@ -1849,8 +2158,9 @@ bool RoadSystem::surfaceHeightAt(const glm::vec2& xz, float halfWidth, float& ou
             // the edges, on a parabola (see loft).
             if (crowned && half > 1e-4f) {
                 const float cr = glm::mix(m_centerlineCrown[i], m_centerlineCrown[(i + 1) % n], t);
-                const float q  = glm::clamp(across / half, -1.0f, 1.0f);
-                y += cr * (1.0f - q * q);
+                float w, sl;
+                crownAt(across, w, sl);
+                y += cr * w;
             }
             // ...and climb the raised edge beyond the carriageway, so a craft that
             // rides up the lip is lifted by it. Without this the wall is something
@@ -1879,6 +2189,7 @@ void RoadSystem::clearGeometry() {
     m_junctionMesh = fitzel::Mesh(); m_junctionVerts = 0;
     m_lineMesh = fitzel::Mesh(); m_lineVerts = 0;
     m_settsMesh = fitzel::Mesh(); m_settsVerts = 0;
+    m_wallMd = fitzel::MeshData();
     m_junctions.clear();
     m_collVerts.clear(); m_collIndices.clear(); m_centerline.clear();
     m_centerlineY.clear();
@@ -2065,7 +2376,18 @@ bool RoadSystem::buildWith(const roadjunction::Plan& jp,
     // stands ABOVE the road, but its footprint is still road, and ground left
     // ungraded under it would poke through the outer half of the wall.
     const float half   = surfaceHalf();
-    const float reach  = half + bed + shoulder;
+    // With side slopes the corridor reaches as far as the deepest cutting or
+    // the highest bank along the road takes its slope (see batter), plus a few
+    // metres for ground that rises or falls across the line on its way out.
+    float slopeRun = 0.0f;
+    if (batter > 0.0f) {
+        float dh = 0.0f;
+        for (std::size_t i = 0; i < L.prof.size(); ++i)
+            dh = std::max(dh, L.gradeW[i] * std::fabs(L.prof[i] - L.ground[i]));
+        slopeRun = std::min(kBatterSpread * batter * (dh + 4.0f), 150.0f);   // with room to spare
+    }
+    const float reach  = half + bed + std::max(shoulder, slopeRun);
+    m_gradeReach = reach;
     glm::vec2 lo(L.center[0]), hi(L.center[0]);
     for (const glm::vec2& c : L.center) {
         lo = glm::min(lo, c); hi = glm::max(hi, c);
@@ -2080,14 +2402,49 @@ bool RoadSystem::buildWith(const roadjunction::Plan& jp,
             hi = glm::max(hi, p + glm::vec2(bed + shoulder));
         }
 
+    // Which segments can reach each 32 m tile, so a cell asks only those -- in
+    // their own order, so it gets the answer asking all of them gave. A long
+    // road's box is mostly empty ground: a three-kilometre Autobahn across the
+    // map is nine million cells, and every one of them asked all fifteen
+    // hundred segments. A tile no segment and no apron reaches is skipped.
+    constexpr float kBin = 32.0f;
+    const int tx0 = static_cast<int>(std::floor(lo.x / kBin)), tz0 = static_cast<int>(std::floor(lo.y / kBin));
+    const int tnx = static_cast<int>(std::floor(hi.x / kBin)) - tx0 + 2;
+    const int tnz = static_cast<int>(std::floor(hi.y / kBin)) - tz0 + 2;
+    std::vector<std::vector<std::uint32_t>> bins(static_cast<std::size_t>(tnx) * static_cast<std::size_t>(tnz));
+    std::vector<char> live(bins.size(), 0);
+    auto tileOf = [&](float v, int t0, int tn) {
+        return std::clamp(static_cast<int>(std::floor(v / kBin)) - t0, 0, tn - 1);
+    };
+    auto mark = [&](glm::vec2 a, glm::vec2 b, float pad, std::uint32_t seg, bool isSeg) {
+        const int xa = tileOf(std::min(a.x, b.x) - pad, tx0, tnx), xb = tileOf(std::max(a.x, b.x) + pad, tx0, tnx);
+        const int za = tileOf(std::min(a.y, b.y) - pad, tz0, tnz), zb = tileOf(std::max(a.y, b.y) + pad, tz0, tnz);
+        for (int z = za; z <= zb; ++z)
+            for (int x = xa; x <= xb; ++x) {
+                const std::size_t t = static_cast<std::size_t>(z) * tnx + x;
+                live[t] = 1;
+                if (isSeg) bins[t].push_back(seg);
+            }
+    };
+    for (std::size_t k = 0; k + 1 < L.center.size(); ++k)
+        mark(L.center[k], L.center[k + 1], reach, static_cast<std::uint32_t>(k), true);
+    for (const roadjunction::Crossing& x : jp.grade) {
+        glm::vec2 pa(1e30f), pb(-1e30f);
+        for (const glm::vec2& p : x.plate) { pa = glm::min(pa, p); pb = glm::max(pb, p); }
+        if (pa.x <= pb.x) mark(pa, pb, bed + shoulder, 0, false);
+    }
+
     const float cell = edit.cell;
     const int ix0 = static_cast<int>(std::floor(lo.x / cell));
     const int ix1 = static_cast<int>(std::ceil (hi.x / cell));
     const int iz0 = static_cast<int>(std::floor(lo.y / cell));
     const int iz1 = static_cast<int>(std::ceil (hi.y / cell));
     for (int iz = iz0; iz <= iz1; ++iz) {
+        const int tz = tileOf(static_cast<float>(iz) * cell, tz0, tnz);
         for (int ix = ix0; ix <= ix1; ++ix) {
             const glm::vec2 w(ix * cell, iz * cell);
+            const std::size_t tile = static_cast<std::size_t>(tz) * tnx + tileOf(w.x, tx0, tnx);
+            if (!live[tile]) continue;
             // Which stretch of road owns this cell.
             //
             // "The nearest one in plan view" is wrong wherever the road crosses
@@ -2108,7 +2465,8 @@ bool RoadSystem::buildWith(const roadjunction::Plan& jp,
             float ownD2 = 0.0f;
             bool  owned = false;                   // a carriageway covers the cell
             const float half2 = half * half;
-            for (std::size_t k = 0; k + 1 < L.center.size(); ++k) {
+            for (const std::uint32_t sg : bins[tile]) {
+                const std::size_t k = sg;
                 float t;
                 const float d2 = distToSeg(w, L.center[k], L.center[k + 1], t);
                 if (d2 > reach * reach) continue;
@@ -2161,10 +2519,37 @@ bool RoadSystem::buildWith(const roadjunction::Plan& jp,
             const float surfH = roadH - lateral * std::tan(glm::radians(bankDeg));
             float target = surfH;
             float flat   = 1.0f; // 1 = flattened onto the road, 0 = natural ground
+            bool  sunk   = false; // the bulge already taken off (an earthwork's slope)
             if (d > half + bed) {
-                const float e = glm::clamp((d - half - bed) / std::max(shoulder, 1e-3f), 0.0f, 1.0f);
-                const float k = e * e * (3.0f - 2.0f * e);
+                const float x = d - half - bed;
+                const float e = glm::clamp(x / std::max(shoulder, 1e-3f), 0.0f, 1.0f);
+                float k = e * e * (3.0f - 2.0f * e);
                 target = glm::mix(surfH, base, k);
+                if (batter > 0.0f) {
+                    // An earthwork: a straight slope of 1:batter off the verge
+                    // until it meets the land, as a cutting or a bank is built
+                    // -- or the shoulder's blend wherever that is gentler (a
+                    // road a few decimetres off the ground). It starts from the
+                    // verge as the bed is really graded, sunk under its bulge
+                    // (below), the sink let go over the slope's first two
+                    // metres -- the slope is ground, nothing lies on it to poke
+                    // through, and a per-cell sink all the way up would leave
+                    // it as rough as the bulges are. Ended over the last fifth
+                    // of the corridor whatever the land does.
+                    const float let  = glm::clamp(x / 2.0f, 0.0f, 1.0f);
+                    const float foot = surfH - kRoadClear -
+                                       baseBulge(s, w, cell) * (1.0f - let * let * (3.0f - 2.0f * let));
+                    const float sh   = glm::mix(foot, base, k);
+                    const float cone = base > foot ? std::min(base, foot + x / batter)
+                                                   : std::max(base, foot - x / batter);
+                    target = base > foot ? std::min(sh, cone) : std::max(sh, cone);
+                    const float span = reach - half - bed;
+                    const float out = glm::clamp((x - 0.8f * span) / std::max(0.2f * span, 1e-3f), 0.0f, 1.0f);
+                    target = glm::mix(target, base, out * out * (3.0f - 2.0f * out));
+                    k = std::fabs(base - foot) > 1e-3f
+                            ? glm::clamp((target - foot) / (base - foot), 0.0f, 1.0f) : 1.0f;
+                    sunk = true;
+                }
                 flat   = 1.0f - k;
             }
             // Ease the whole corridor back to the bare ground across a bridge's
@@ -2178,7 +2563,7 @@ bool RoadSystem::buildWith(const roadjunction::Plan& jp,
             // measured as the base's linear-interpolation error at the four edge
             // midpoints: both nodes of an edge measure the same error there, so
             // their average always covers it.
-            if (flat > 0.0f) target -= flat * (kRoadClear + baseBulge(s, w, cell));
+            if (flat > 0.0f && !sunk) target -= flat * (kRoadClear + baseBulge(s, w, cell));
             const std::int64_t key = fitzel::TerrainEditField::cellKey(ix, iz);
             if (claims) {
                 GradeClaim& c = claims->try_emplace(key, GradeClaim{base}).first->second;
@@ -2225,7 +2610,7 @@ bool RoadSystem::releaseCorridor(fitzel::TerrainEditField& edit,
     // Exactly the reach buildWith() writes: carriageway, lip and shoulder --
     // plus every junction apron the road graded, which at an oblique crossing
     // reaches past the corridor.
-    const float reach = surfaceHalf() + bed + shoulder;
+    const float reach = gradeReach();
     glm::vec2 lo(center[0]), hi(center[0]);
     for (const glm::vec2& c : center) { lo = glm::min(lo, c); hi = glm::max(hi, c); }
     lo -= glm::vec2(reach); hi += glm::vec2(reach);

@@ -125,6 +125,22 @@ struct Character {
     rivergen::Preset brook = rivergen::Preset::Brook;
 
     // --- Settlement --------------------------------------------------------------
+    // How built-up the land is, 0..1: 0 a few hamlets in the wild, 0.25 farmland
+    // and its villages, 0.5 small-town country, 0.75 a city with its suburbs and
+    // the towns round it, 1 a metropolis. A country is not settled by counting:
+    // the places of one are a HIERARCHY -- one big place on the best site, a few
+    // middling ones a day's walk from it, villages filling the land between, each
+    // with its own fields, and the farms out in what is left (see settlement()).
+    // With `ownCounts` off the counts below follow the urbanity and the map's
+    // size; set one by hand and they are the user's.
+    float urbanity  = 0.3f;
+    bool  ownCounts = false;
+    // How much of the open land is farmed: multiplies the farms the urbanity calls
+    // for. A canyon or a fjord has few, the lowland plain many.
+    float farmland  = 1.0f;
+    int   cities   = 0;           // cities (or a metropolis), the biggest places
+    cityplan::Preset city = cityplan::Preset::City;
+    int   suburbs  = 0;           // grown on at a city's edge, along its roads out
     int   towns    = 1;           // the main town(s)
     int   villages = 2;
     cityplan::Preset town    = cityplan::Preset::SmallTown;
@@ -143,6 +159,10 @@ struct Character {
     float maxGrade  = 0.08f;      // rise over run a country road should keep to
     float extraRoads = 0.3f;      // 0 = a tree (every place reached once) .. 1 = loops
     int   exits     = 2;          // roads that run on off the edge of the map
+    // Autobahns across the map, edge to edge, past the biggest place: planned
+    // before the country roads, which cross them on bridges (0 = none, what a
+    // recipe saved before them loads as).
+    int   motorways = 0;
 
     // --- Planting and stone ---------------------------------------------------------
     float forest    = 0.6f;       // 0 = open land .. 1 = dense forest
@@ -177,6 +197,27 @@ struct Character {
 };
 
 [[nodiscard]] Character character(Region r);
+
+// What a character settles on a map `size` metres across: its own counts, or
+// the ones its urbanity comes to there. The panel shows it, the planner places it.
+//
+// Ranked, as real settlement is (the rank-size rule): the first city is the
+// biggest place, a metropolis at the top of the scale; a second is smaller.
+// Villages are most numerous in farmland and give way to towns and suburbs as
+// the urbanity rises; farms thin out the same way. A bigger map holds more of
+// everything, though not in proportion -- a place needs the land round it.
+struct Settlement {
+    int   cities = 0, suburbs = 0, towns = 0, villages = 0, farms = 0;
+    cityplan::Preset city = cityplan::Preset::City;   // the biggest city's kind
+    float cityScale    = 1.0f;   // the biggest city against its preset
+    float townScale    = 1.0f;   // the first town against its preset
+    float villageScale = 1.0f;   // against Character::villageScale
+    [[nodiscard]] int places() const { return cities + suburbs + towns + villages; }
+};
+[[nodiscard]] Settlement settlement(const Character& c, float size);
+
+// Words for an urbanity, for the panel: "Farmland", "A city and its suburbs"...
+[[nodiscard]] const char* urbanityName(float u);
 
 // The stages, each one switchable. A stage that is off keeps what the scene
 // already has -- turning "Terrain" off plans towns and roads onto the ground as it
@@ -262,6 +303,11 @@ struct River {
     std::string name;                // a real river's name ("" = numbered)
 };
 
+// Where a place stands in the hierarchy. Spacing, site, road width and the map
+// all read it.
+enum class Tier : std::uint8_t { Village = 0, Suburb, Town, City };
+[[nodiscard]] const char* tierName(Tier t);
+
 struct Town {
     std::string      name;
     cityplan::Preset preset = cityplan::Preset::Village;
@@ -271,6 +317,8 @@ struct Town {
     float            ground   = 0.0f;  // the level the site is graded to (m)
     float            relief   = 0.0f;  // max - min of the base ground over the site
     bool             village  = false;
+    Tier             tier     = Tier::Town;
+    int              parent   = -1;    // a suburb's city (index into Plan::towns)
     unsigned         seed     = 11;  // lots, houses and the crooks of its streets
     // Where roads from outside meet the town: the middle of a block on each of
     // its four edge streets, in world XZ, in the town's own +X, -X, +Z, -Z order,
@@ -290,11 +338,20 @@ struct Span { int a = 0, b = 0; };
 struct Road {
     std::string            name;
     std::vector<glm::vec2> points;   // control points, world XZ
-    std::vector<Span>      bridges;  // where it crosses a river
+    std::vector<Span>      bridges;  // where it crosses a river, a valley, the Autobahn
+    // Height over the ground the road would otherwise follow, per control point
+    // (RoadSystem's ptLift): the ramps up to a bridge over the Autobahn. Empty
+    // or all 0 = on the ground.
+    std::vector<float>     lifts;
     float  width     = 7.0f;
     float  length    = 0.0f;
     float  maxGrade  = 0.0f;         // steepest stretch on the GROUND it was routed over
+                                     // (an Autobahn's: of its grade line)
     int    from = -1, to = -1;       // town indices; -1 = off the edge of the map
+    // An Autobahn (RoadSystem::Kind::Motorway), not a country road. Ramps of
+    // its junctions are country roads of their own.
+    bool   motorway = false;
+    float  minRadius = 0.0f;         // an Autobahn's tightest curve (m), 0 = straight
 };
 
 struct Farm {
@@ -314,6 +371,9 @@ struct Rock {
 
 struct Report {
     int   rivers = 0, brooks = 0, towns = 0, villages = 0, roads = 0, bridges = 0;
+    int   motorways = 0, overpasses = 0;   // Autobahns, and roads crossing them over or under
+    float motorwayKm = 0.0f;
+    int   cities = 0, suburbs = 0;     // `towns` counts the small towns only
     int   farms = 0, rocks = 0;
     float roadKm = 0.0f, riverKm = 0.0f;
     float seaLevel = 0.0f;           // absolute, as set; meaningless without sea
@@ -387,6 +447,13 @@ using GroundFn = std::function<float(const fitzel::TerrainSettings&, float, floa
 // `where`, if given, is told where that stretch begins.
 [[nodiscard]] float steepest(const Grid& g, const Road& road, float window = 30.0f,
                              glm::vec2* where = nullptr);
+
+// The grade line an Autobahn's road will be built on (RoadSystem::maxGrade over
+// its smoothed ground), on the plan's ground: `arc` and `level` per sample of
+// the spline through its points, which come back in `line`. Shared by the
+// planner -- viaducts, the height a road crosses it at -- and the harness.
+void motorwayLevel(const Grid& g, const Road& road, std::vector<glm::vec2>& line,
+                   std::vector<float>& arc, std::vector<float>& level);
 
 // German-sounding place names, one per seed and index. Shared with the harness.
 [[nodiscard]] std::string placeName(unsigned seed, int index);

@@ -38,6 +38,32 @@ für Standbilder und ein Synthesizer für eigene Musik.
   wird mit den vorhandenen Generatoren (Terrain, Flüsse, Town generator, Straßen, Häuser,
   prozedurale Felsen, Vegetation), das Rezept wird mit der Szene gespeichert. Geprüft mit
   `worldcheck` (jede Region über ein Dutzend Seeds; `--map` zeichnet einen Plan).
+  **Urbanität** (Character > Settlement): ein Regler von Wildnis (Weiler) über Bauernland
+  (Dörfer, ein Marktflecken) und Kleinstadtland bis zur Stadtregion und Metropole. Die Orte
+  bilden eine Hierarchie wie ein echtes Land: der größte auf dem besten Platz (eine Stadt
+  überspannt ihren Fluss, gern an einem Zusammenfluss oder einer Mündung), die mittleren
+  mit Abstand um ihn verteilt, Dörfer füllen das Land dazwischen, Höfe den Rest; Vororte
+  wachsen am Stadtrand, nach dem Straßenraster der Stadt ausgerichtet und bevorzugt dort,
+  wo eine Straße hinausführt („Wolfsborn-Nord“). Findet das Gelände keinen Platz für die
+  volle Größe, wird die Stadt kleiner, notfalls eine Kleinstadt. Das Straßennetz folgt der
+  Hierarchie: große Orte werden zuerst und direkt verbunden, Stadt- und Fernstraßen sind
+  ein bis zwei Meter breiter als Dorfstraßen. Die Anzahlen (Städte, Vororte, Kleinstädte,
+  Dörfer, Höfe) folgen der Urbanität und der Kartengröße, bis man eine von Hand setzt;
+  „Farmland“ regelt, wie viel Land bewirtschaftet wird. Alte Rezepte behalten ihre
+  eigenen Anzahlen. `worldcheck` prüft Abstände nach Rang, Vororte am Stadtrand, breitere
+  Hauptstraßen und einen Regler-Durchlauf über zwei Regionen (`WC_URBAN=` für `--map`).
+  **Autobahnen** (Roads > Autobahns; Mittelgebirge, Alpental, Flussniederung und Küste
+  haben eine): vor den Landstraßen geplant, vom einen Kartenrand zum gegenüberliegenden,
+  an der größten Stadt in ein paar hundert Metern Abstand vorbei, um jeden Ort herum,
+  tief und eben, wo das Land es erlaubt. Die Trasse besteht aus langen Geraden und
+  Bögen mit großem Radius (bis 900 m), ihre Höhe ist die 4-%-Gradiente, auf der die
+  Straße gebaut wird – wo die hoch über dem Talgrund steht, wird sie Talbrücke. Jede
+  Landstraße, die sie kreuzt, geht darüber (Brücke mit Rampen, notfalls über ihre eigene
+  Flussbrücke hinweg), darunter durch (Durchlass im Damm, oder im Trog) oder die
+  Autobahn wird angehoben. `worldcheck` prüft 4 %, Radien, Ortsabstand, Rand zu Rand und
+  dass keine Querung niveaugleich ist. Alte Rezepte bleiben ohne Autobahn. Echte Orte
+  legen ihre Autobahnen (zwei Richtungsfahrbahnen) mit Fahrstreifen, Standstreifen und
+  Quergefälle an.
   - **Ein echter Ort** („A real place“): statt einer erfundenen Region ein Quadrat einer
     echten Karte (500 m bis 4 km), ausgewählt auf einer OpenStreetMap-Karte im Panel –
     Ortssuche, ziehen, zoomen, Klick setzt die Mitte. Gelände aus dem Höhenmodell
@@ -156,6 +182,19 @@ für Standbilder und ein Synthesizer für eigene Musik.
     links und/oder rechts), die an jeder Kreuzung enden. Stadtstraßen und die Landstraßen
     des Weltgenerators bekommen das von selbst; im Road-Panel unter Crown, Edge roll und
     Lines (`roadcheck`).
+  - **Straßentypen** (Road-Panel: Type): Landstraße, Stadtstraße, Dorfgasse und
+    **Autobahn** belegen Breite, Querschnitt, Markierung und Gradiente vor. Die Autobahn
+    nach RQ 31: zwei Fahrstreifen à 3,75 m je Richtung mit Standstreifen, 3,5 m
+    Mittelstreifen mit Betonschutzwand (Step-Profil, 0,81 m, kollidiert), einseitiges
+    Quergefälle 2,5 % vom Mittelstreifen nach außen, Leitlinien 6/12 m (15 cm) und
+    Breitstrich-Randlinien (30 cm). Sie folgt nicht dem Gelände, sondern einer Gradiente
+    mit höchstens 4 % (Kuppen und Wannen ausgerundet; Regler „Max grade“), Einschnitte
+    und Dämme mit Böschung 1:1,5 („Side slopes“), Talbrücken auf zwei Stützen je Achse.
+    Sie kreuzt keine Straße niveaugleich, und Pfeiler einer Brücke, die über eine andere
+    Straße führt, bleiben von deren Fahrbahn weg. Bäume halten Abstand zur ganzen Breite,
+    ohne dass Dorfgassen breiter freigeräumt werden. Einzeln einstellbar: Lanes, Lane
+    width, Median, Median barrier, One direction only (eine Richtungsfahrbahn, wie echte
+    Orte Autobahnen zeichnen).
 - **Straßenrand wird automatisch abgeleitet**: Leitplanken, Bordsteine und Pfosten.
 - **Weitere Spline-Geometrie**: Zaun, Mauer, Gleis. Dazu ein Designer für freistehende
   Brücken.

@@ -2775,7 +2775,7 @@ float ecoSettled(const GroundLook& g, glm::vec2 xz) {
     if (g.ecoTowns <= 0) return 0.0f;
     float s = 0.0f;
     const float rag = ecoNoise(xz / 23.0f, 0x7e11u) - 0.5f;
-    for (int i = 0; i < std::min(g.ecoTowns, 8); ++i) {
+    for (int i = 0; i < std::min(g.ecoTowns, 32); ++i) {
         const glm::vec4 t = g.ecoTown[i];
         if (t.z <= 1.0f) continue;
         const float d = glm::length(xz - glm::vec2(t.x, t.y)) / t.z + 0.25f * rag;

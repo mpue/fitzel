@@ -20,12 +20,30 @@ float valNoise2(float x, float z);
 // between them and mow a strip of grass along a road that is not there.
 constexpr glm::vec2 kLineBreak{3.0e38f, 3.0e38f};
 inline bool isLineBreak(const glm::vec2& p) { return p.x >= 1.0e38f; }
+// A break that also says the run after it is WIDER than the clearance the
+// caller asks about, by `pad` metres each side: an Autobahn among lanes, which
+// a single clearance for every road would either leave overgrown or mow every
+// lane twenty metres wide for. Distances to that run come back `pad` shorter.
+// It is a break like any other to everything that does not read it.
+inline glm::vec2 lineWiden(float pad) { return {2.0e38f, pad}; }
+inline bool isLineWiden(const glm::vec2& p) { return p.x >= 1.0e38f && p.x < 2.5e38f; }
 
 // Squared distance from (x,z) to a polyline in the XZ plane. Returns a huge
 // value for an empty/degenerate line, so callers can test "< clearance^2"
 // unconditionally. Used to keep vegetation off the road. Segments that touch a
-// kLineBreak point are skipped -- see above.
+// kLineBreak point are skipped -- see above -- and a lineWiden run's distance
+// is taken `pad` off (never below 0).
 float roadDistanceSq(const std::vector<glm::vec2>& line, float x, float z);
+
+// A road's GRADE LINE over `ground` (heights at arc lengths `arc`): the highest
+// line under the ground and the lowest over it that climb no steeper than
+// `maxGrade` (rise over run), averaged -- as much cutting as embankment -- and
+// rounded off over about `round` metres so crests and sags are curves, not
+// kinks. Neither step can make it steeper than the limit. Shared by
+// RoadSystem::maxGrade and the world generator, which names the viaducts the
+// same line will need before any road exists.
+std::vector<float> gradeLine(const std::vector<float>& arc, const std::vector<float>& ground,
+                             float maxGrade, float round);
 
 // Is (x,z) inside one of a list of keep-out discs, given as (x, z, radius)? The
 // brooks and ponds vegetation must not stand in. Linear, because the list is a

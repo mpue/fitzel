@@ -59,7 +59,10 @@ struct Params {
     // stand, no forest floor and no shade on the grass, only the lone trees of
     // the gardens -- and the grass is mown (Sample::settled). A ragged rim, so
     // the gardens do not end on a circle drawn with a compass.
-    static constexpr int kTowns = 8;
+    // As many as the world generator's busiest settlement holds (a city region
+    // on a big map: cities, suburbs, towns and villages, see WorldGen.hpp).
+    // ecology.glsl, gputrace.comp and PathTrace mirror the number.
+    static constexpr int kTowns = 32;
     int       towns = 0;
     glm::vec4 town[kTowns]{};
     // The real map's woods, where there is one (see Mask). Compared by pointer:
@@ -104,7 +107,13 @@ template <class SetInt, class SetFloat, class SetVec4>
 void forEachUniform(const Params& p, SetInt setInt, SetFloat setFloat, SetVec4 setVec4) {
     static const char* const kTown[Params::kTowns] = {
         "uEcoTown[0]", "uEcoTown[1]", "uEcoTown[2]", "uEcoTown[3]",
-        "uEcoTown[4]", "uEcoTown[5]", "uEcoTown[6]", "uEcoTown[7]"};
+        "uEcoTown[4]", "uEcoTown[5]", "uEcoTown[6]", "uEcoTown[7]",
+        "uEcoTown[8]", "uEcoTown[9]", "uEcoTown[10]", "uEcoTown[11]",
+        "uEcoTown[12]", "uEcoTown[13]", "uEcoTown[14]", "uEcoTown[15]",
+        "uEcoTown[16]", "uEcoTown[17]", "uEcoTown[18]", "uEcoTown[19]",
+        "uEcoTown[20]", "uEcoTown[21]", "uEcoTown[22]", "uEcoTown[23]",
+        "uEcoTown[24]", "uEcoTown[25]", "uEcoTown[26]", "uEcoTown[27]",
+        "uEcoTown[28]", "uEcoTown[29]", "uEcoTown[30]", "uEcoTown[31]"};
     const int n = p.towns < 0 ? 0 : (p.towns > Params::kTowns ? Params::kTowns : p.towns);
     setInt("uEcoTowns", n);
     for (int i = 0; i < n; ++i) setVec4(kTown[i], p.town[i]);

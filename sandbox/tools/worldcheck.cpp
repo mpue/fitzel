@@ -23,6 +23,7 @@
 //   worldcheck                        every region, a dozen seeds each
 //   worldcheck --map <out.ppm> [region] [seed] [size]
 //                                     the plan drawn as a map, for a look
+//                                     (WC_URBAN=<0..1> sets the urbanity)
 // Exits non-zero if any measurement fails.
 
 #include <algorithm>
@@ -92,6 +93,7 @@ worldgen::Params paramsFor(worldgen::Region r, unsigned seed, float size) {
     if (const char* v = std::getenv("WC_HS"))     p.look.heightScale = static_cast<float>(std::atof(v));
     if (const char* v = std::getenv("WC_RIDGE"))  p.look.ridgeScale = static_cast<float>(std::atof(v));
     if (const char* v = std::getenv("WC_F"))      p.look.frequency = static_cast<float>(std::atof(v));
+    if (const char* v = std::getenv("WC_URBAN"))  p.look.urbanity = static_cast<float>(std::atof(v));
     return p;
 }
 
@@ -148,9 +150,15 @@ void writeMap(const std::string& path, const worldgen::Plan& pl, double shadeHou
     for (const worldgen::River& r : pl.rivers)
         line(r.points, glm::vec3(0.25f, 0.50f, 0.95f), r.brook ? 0 : 1);
     for (const worldgen::Road& r : pl.roads) {
-        line(r.points, glm::vec3(0.95f, 0.92f, 0.80f), 1);
+        // An Autobahn as a road map draws one: broad, red over a dark casing.
+        if (r.motorway) {
+            line(r.points, glm::vec3(0.55f, 0.15f, 0.22f), 3);
+            line(r.points, glm::vec3(0.91f, 0.57f, 0.64f), 2);
+        } else {
+            line(r.points, glm::vec3(0.95f, 0.92f, 0.80f), 1);
+        }
         for (const worldgen::Span& b : r.bridges)
-            line({r.points[static_cast<std::size_t>(b.a)], r.points[static_cast<std::size_t>(b.b)]},
+            line(std::vector<glm::vec2>(r.points.begin() + b.a, r.points.begin() + b.b + 1),
                  glm::vec3(0.9f, 0.2f, 0.9f), 2);
     }
     for (const worldgen::Town& t : pl.towns) {
@@ -175,8 +183,10 @@ void writeMap(const std::string& path, const worldgen::Plan& pl, double shadeHou
 
 struct Totals {
     int plans = 0, rivers = 0, brooks = 0, towns = 0, villages = 0, roads = 0, bridges = 0;
+    int cities = 0, suburbs = 0;
     int farms = 0, rocks = 0, uphill = 0, rocksStray = 0;
     float roadKm = 0.0f, steepest = 0.0f, ms = 0.0f, relief = 0.0f, worstSite = 0.0f;
+    int motorways = 0, crossings = 0;
 };
 
 void measure(const worldgen::Params& p, const worldgen::Plan& pl, Totals& t, bool verbose) {
@@ -218,8 +228,10 @@ void measure(const worldgen::Params& p, const worldgen::Plan& pl, Totals& t, boo
         t.worstSite = std::max(t.worstSite, grade);
         if (grade > 2.5f * p.look.siteSlope)
             check(false, "Town site is gentle", tag + fmt(" -- %s rises %.0f m over %.0f m", tw.name.c_str(), tw.relief, 2.0f * R));
+        // A city spans its river (its streets bridge it); nothing else stands in one.
         for (const worldgen::River& r : pl.rivers)
-            if (lineDist(tw.center, r.points) < 0.5f * std::min(tw.sizeX, tw.sizeZ) + riverReach(r.preset) * 0.5f)
+            if (tw.tier != worldgen::Tier::City &&
+                lineDist(tw.center, r.points) < 0.5f * std::min(tw.sizeX, tw.sizeZ) + riverReach(r.preset) * 0.5f)
                 check(false, "Town is not in the river", tag + " -- " + tw.name);
         if (inSea(tw.center)) check(false, "Town is not in the sea", tag + " -- " + tw.name);
         cityplan::Rule rr;
@@ -277,6 +289,13 @@ void measure(const worldgen::Params& p, const worldgen::Plan& pl, Totals& t, boo
             endsAtGate(r.from, r.points.front(), r.points[1]);
             endsAtGate(r.to, r.points.back(), r.points[static_cast<std::size_t>(np - 2)]);
         }
+        if (r.motorway) {
+            if (verbose)
+                std::printf("       Autobahn %s: %.2f km, %d points, %d bridge(s), grade line %.1f%%, "
+                            "tightest curve %.0f m\n", r.name.c_str(), r.length / 1000.0f, np,
+                            static_cast<int>(r.bridges.size()), r.maxGrade * 100.0f, r.minRadius);
+            continue;
+        }
         t.steepest = std::max(t.steepest, r.maxGrade);
         if (verbose) {
             glm::vec2 w(0.0f);
@@ -300,6 +319,96 @@ void measure(const worldgen::Params& p, const worldgen::Plan& pl, Totals& t, boo
         }
     }
     if (pl.report.unreached > 0) check(false, "Every town is reached", tag + fmt(" -- %d not", pl.report.unreached));
+
+    // 4b. The hierarchy: places keep the distance their rank owes each other, a
+    // suburb stands at its city's edge and runs with its streets, and the roads
+    // between the big places are the wide ones.
+    for (std::size_t i = 0; i < pl.towns.size(); ++i) {
+        const worldgen::Town& a = pl.towns[i];
+        for (std::size_t j = i + 1; j < pl.towns.size(); ++j) {
+            const worldgen::Town& b = pl.towns[j];
+            if (a.tier == worldgen::Tier::Suburb || b.tier == worldgen::Tier::Suburb) continue;
+            const worldgen::Tier top = std::max(a.tier, b.tier);
+            const float gap = top == worldgen::Tier::City ? 420.0f : top == worldgen::Tier::Town ? 320.0f : 260.0f;
+            const float d = glm::length(a.center - b.center) - a.radius() - b.radius();
+            if (d < gap - g.cell)
+                check(false, "Places keep their distance", tag + fmt(" -- %s and %s %.0f m apart, owe %.0f",
+                                                                     a.name.c_str(), b.name.c_str(), d, gap));
+        }
+        if (a.tier != worldgen::Tier::Suburb) continue;
+        if (a.parent < 0 || a.parent >= static_cast<int>(pl.towns.size()) ||
+            pl.towns[static_cast<std::size_t>(a.parent)].tier == worldgen::Tier::Suburb) {
+            check(false, "A suburb has a city", tag + " -- " + a.name);
+            continue;
+        }
+        const worldgen::Town& P = pl.towns[static_cast<std::size_t>(a.parent)];
+        const float r = glm::radians(P.rotation);
+        const glm::vec2 ax(std::cos(r), std::sin(r)), az(-std::sin(r), std::cos(r)), d = a.center - P.center;
+        const float sx = std::fabs(glm::dot(d, ax)) - 0.5f * (P.sizeX + a.sizeX);
+        const float sz = std::fabs(glm::dot(d, az)) - 0.5f * (P.sizeZ + a.sizeZ);
+        const float sep = std::max(sx, sz);
+        if (sep < 80.0f || sep > 300.0f)
+            check(false, "A suburb stands at its city's edge", tag + fmt(" -- %s %.0f m off %s", a.name.c_str(), sep, P.name.c_str()));
+        const float turn = std::fabs(std::remainder(a.rotation - P.rotation, 360.0f));
+        if (turn > 6.0f)
+            check(false, "A suburb runs with its city's streets", tag + fmt(" -- %s turned %.0f deg", a.name.c_str(), turn));
+    }
+    for (const worldgen::Road& r : pl.roads) {
+        if (r.motorway) continue;   // an Autobahn is its own width (section 8)
+        auto tierOf = [&](int n) { return n >= 0 ? pl.towns[static_cast<std::size_t>(n)].tier : worldgen::Tier::City; };
+        const worldgen::Tier lo = std::min(tierOf(r.from), tierOf(r.to));
+        const float want = p.look.roadWidth + (lo == worldgen::Tier::City ? 2.0f : lo == worldgen::Tier::Village ? 0.0f : 1.0f);
+        if (std::fabs(r.width - want) > 1e-3f)
+            check(false, "Trunk roads are wider than lanes", tag + fmt(" -- %s %.1f m, want %.1f", r.name.c_str(), r.width, want));
+    }
+
+    // 8. Autobahns: on their grade line, in wide curves, edge to edge, round
+    //    the towns, and crossed by no road on the level.
+    for (const worldgen::Road& m : pl.roads) {
+        if (!m.motorway) continue;
+        ++t.motorways;
+        if (m.maxGrade > 0.043f)
+            check(false, "An Autobahn keeps to 4 %", tag + fmt(" -- %s %.1f%%", m.name.c_str(), m.maxGrade * 100.0f));
+        if (m.minRadius > 0.0f && m.minRadius < 250.0f)
+            check(false, "An Autobahn curves wide", tag + fmt(" -- %s, %.0f m", m.name.c_str(), m.minRadius));
+        if (!onEdge(m.points.front()) || !onEdge(m.points.back()))
+            check(false, "An Autobahn runs edge to edge", tag + " -- " + m.name);
+        for (const worldgen::Town& tw : pl.towns) {
+            const float a = glm::radians(tw.rotation);
+            const glm::vec2 ax(std::cos(a), std::sin(a)), az(-std::sin(a), std::cos(a));
+            for (const glm::vec2& q : sampleSpline(m.points, false, nullptr)) {
+                const glm::vec2 d = q - tw.center;
+                if (std::fabs(glm::dot(d, ax)) < 0.5f * tw.sizeX + 15.0f && std::fabs(glm::dot(d, az)) < 0.5f * tw.sizeZ + 15.0f) {
+                    check(false, "An Autobahn passes the towns", tag + fmt(" -- %s through %s", m.name.c_str(), tw.name.c_str()));
+                    break;
+                }
+            }
+        }
+        for (const worldgen::Road& r : pl.roads) {
+            if (r.motorway) continue;
+            auto spanned = [](const worldgen::Road& rd, int seg) {
+                for (const worldgen::Span& b : rd.bridges)
+                    if (seg >= b.a && seg < b.b) return true;
+                return false;
+            };
+            for (std::size_t i = 1; i < r.points.size(); ++i)
+                for (std::size_t j = 1; j < m.points.size(); ++j) {
+                    const glm::vec2 p0 = r.points[i - 1], rr = r.points[i] - p0;
+                    const glm::vec2 q0 = m.points[j - 1], ss = m.points[j] - q0;
+                    const float den = rr.x * ss.y - rr.y * ss.x;
+                    if (std::fabs(den) < 1e-6f) continue;
+                    const glm::vec2 qp = q0 - p0;
+                    const float u = (qp.x * ss.y - qp.y * ss.x) / den, v = (qp.x * rr.y - qp.y * rr.x) / den;
+                    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) continue;
+                    ++t.crossings;
+                    if (!spanned(r, static_cast<int>(i - 1)) && !spanned(m, static_cast<int>(j - 1))) {
+                        const glm::vec2 x = p0 + rr * u;
+                        check(false, "No road meets an Autobahn on the level",
+                              tag + fmt(" -- %s x %s at %.0f,%.0f", r.name.c_str(), m.name.c_str(), x.x, x.y));
+                    }
+                }
+        }
+    }
 
     // 7. Farms and rocks keep off everything else.
     for (const worldgen::Farm& f : pl.farms) {
@@ -344,15 +453,16 @@ void measure(const worldgen::Params& p, const worldgen::Plan& pl, Totals& t, boo
     t.plans++;
     t.rivers += pl.report.rivers; t.brooks += pl.report.brooks;
     t.towns += pl.report.towns; t.villages += pl.report.villages;
+    t.cities += pl.report.cities; t.suburbs += pl.report.suburbs;
     t.roads += pl.report.roads; t.bridges += pl.report.bridges;
     t.farms += pl.report.farms; t.rocks += pl.report.rocks;
     t.roadKm += pl.report.roadKm;
     t.relief += pl.report.highest - pl.report.lowest;
     if (verbose)
         std::printf("       %d river(s), %d brook(s), %d town(s), %d village(s), %d road(s) %.1f km, "
-                    "%d bridge(s), %d farm(s), %d rock(s); land %.0f..%.0f m, sea %s; steepest road %.1f%%%s%s\n",
+                    "%d bridge(s), %d Autobahn(s) %.1f km crossed %d time(s), %d farm(s), %d rock(s); land %.0f..%.0f m, sea %s; steepest road %.1f%%%s%s\n",
                     pl.report.rivers, pl.report.brooks, pl.report.towns, pl.report.villages, pl.report.roads,
-                    pl.report.roadKm, pl.report.bridges, pl.report.farms, pl.report.rocks, pl.report.lowest,
+                    pl.report.roadKm, pl.report.bridges, pl.report.motorways, pl.report.motorwayKm, pl.report.overpasses, pl.report.farms, pl.report.rocks, pl.report.lowest,
                     pl.report.highest, pl.sea ? fmt("%.0f m", pl.seaLevel).c_str() : "none",
                     pl.report.steepestRoad * 100.0f, pl.report.why.empty() ? "" : " -- ", pl.report.why.c_str());
 }
@@ -375,9 +485,9 @@ int main(int argc, char** argv) {
         Totals t;
         measure(p, pl, t, true);
         for (const worldgen::Town& tw : pl.towns)
-            std::printf("       %s %s at %.0f,%.0f, %.0fx%.0f m, rot %.0f, relief %.1f m\n",
-                        tw.village ? "village" : "town", tw.name.c_str(), tw.center.x, tw.center.y,
-                        tw.sizeX, tw.sizeZ, tw.rotation, tw.relief);
+            std::printf("       %s (%s) %s at %.0f,%.0f, %.0fx%.0f m, rot %.0f, relief %.1f m\n",
+                        worldgen::tierName(tw.tier), cityplan::presetName(tw.preset), tw.name.c_str(),
+                        tw.center.x, tw.center.y, tw.sizeX, tw.sizeZ, tw.rotation, tw.relief);
         writeMap(argv[2], pl, std::getenv("WC_SHADE") ? std::atof(std::getenv("WC_SHADE")) : -1.0);
         std::printf("planned in %.0f ms, map in %s\n", ms, argv[2]);
         return g_fails ? 1 : 0;
@@ -508,6 +618,103 @@ int main(int argc, char** argv) {
         check(q.look.trees == p.look.trees, "The forest's trees come back, own files included",
               j["look"]["trees"].dump());
         check(q.look.roof == p.look.roof, "The look comes back", j["look"]["roof"].dump());
+        p.look.urbanity = 0.77f; p.look.farmland = 1.3f;
+        worldgen::save(j, p);
+        worldgen::Params u;
+        worldgen::load(nlohmann::json::parse(j.dump()), u);
+        check(u.look.urbanity == 0.77f && u.look.farmland == 1.3f && !u.look.ownCounts,
+              "The urbanity comes back", j["look"]["urbanity"].dump());
+        // A recipe from before the urbanity: its places were counted by hand.
+        nlohmann::json old = j;
+        old["look"].erase("urbanity"); old["look"].erase("ownCounts");
+        old["look"]["towns"] = 2; old["look"]["villages"] = 6;
+        worldgen::Params o;
+        worldgen::load(old, o);
+        const worldgen::Settlement so = worldgen::settlement(o.look, o.size);
+        check(o.look.ownCounts && so.towns == 2 && so.villages == 6 && so.cities == 0,
+              "An old recipe keeps its own counts", fmt("%d towns, %d villages", so.towns, so.villages));
+    }
+
+    std::printf("\nUrbanity\n");
+    {
+        // The slider has to MEAN something on the ground, not only in the counts:
+        // more of the land built up as it rises, a city once it says city, the
+        // farms thinning out -- and the plan still sound at every step of it.
+        auto settled = [](const worldgen::Character& c, float u, float size) {
+            worldgen::Character cc = c;
+            cc.urbanity = u;
+            return worldgen::settlement(cc, size);
+        };
+        const worldgen::Character up = worldgen::character(worldgen::Region::Uplands);
+        bool rising = true;
+        int prevBig = -1, prevFarms = 1 << 20;
+        for (float u = 0.0f; u <= 1.0001f; u += 0.05f) {
+            const worldgen::Settlement s = settled(up, u, 3000.0f);
+            const int big = s.cities * 8 + s.suburbs * 3 + s.towns * 2;
+            rising = rising && big >= prevBig && s.farms <= prevFarms + 1;
+            prevBig = big; prevFarms = s.farms;
+        }
+        check(rising, "More urban, more town and fewer farms", "Uplands, 0..1 in steps of 0.05");
+        const worldgen::Settlement s0 = settled(up, 0.0f, 3000.0f), s1 = settled(up, 1.0f, 3000.0f);
+        check(s0.cities == 0 && s0.towns == 0 && s0.villages >= 1, "No urbanity: hamlets",
+              fmt("%d villages", s0.villages));
+        check(s1.cities == 1 && s1.city == cityplan::Preset::Metropolis && s1.suburbs >= 2,
+              "Full urbanity: a metropolis and its suburbs", fmt("%d cities, %d suburbs", s1.cities, s1.suburbs));
+        const worldgen::Settlement big = settled(up, 0.7f, 8000.0f), small = settled(up, 0.7f, 3000.0f);
+        check(big.places() > small.places() && big.places() < 7 * small.places(),
+              "A bigger map holds more places, not in proportion",
+              fmt("%d on 8 km, %d on 3 km", big.places(), small.places()));
+        {
+            worldgen::Character own = up;
+            own.ownCounts = true; own.towns = 2; own.villages = 5; own.cities = 1; own.suburbs = 1; own.farms = 3;
+            const worldgen::Settlement so = worldgen::settlement(own, 3000.0f);
+            check(so.towns == 2 && so.villages == 5 && so.cities == 1 && so.suburbs == 1 && so.farms == 3,
+                  "Own counts are kept", "2 towns, 5 villages, 1 city, 1 suburb, 3 farms");
+        }
+
+        for (worldgen::Region region : {worldgen::Region::Uplands, worldgen::Region::Lowland}) {
+            for (float u : {0.0f, 0.25f, 0.5f, 0.7f, 0.85f, 1.0f}) {
+                Totals t;
+                float built = 0.0f, ms = 0.0f;
+                int cityPlans = 0, want = 0;
+                for (int sd = 1; sd <= 10; ++sd) {
+                    worldgen::Params p = paramsFor(region, static_cast<unsigned>(sd * 53 + 7), 3000.0f);
+                    p.look.urbanity = u;
+                    want = worldgen::settlement(p.look, p.size).places();
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const worldgen::Plan pl = make(p);
+                    ms += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    measure(p, pl, t, false);
+                    for (const worldgen::Town& tw : pl.towns) built += tw.sizeX * tw.sizeZ;
+                    if (pl.report.cities > 0) ++cityPlans;
+                }
+                const float k = 1.0f / static_cast<float>(t.plans);
+                const int found = t.cities + t.suburbs + t.towns + t.villages;
+                std::printf("  %s %.2f: %.1f cities, %.1f suburbs, %.1f towns, %.1f villages, %.1f farms, "
+                            "%.2f km2 built, %.0f ms\n", worldgen::regionName(region), u, t.cities * k,
+                            t.suburbs * k, t.towns * k, t.villages * k, t.farms * k, built * k * 1e-6f, ms * k);
+                check(found >= static_cast<int>(0.75f * static_cast<float>(want * t.plans)),
+                      "The places find sites", fmt("%s %.2f: %.1f of %d", worldgen::regionName(region), u, found * k, want));
+                if (u >= 0.6f)
+                    check(cityPlans >= 8, "A city where the urbanity says city",
+                          fmt("%s %.2f: %d of 10 plans", worldgen::regionName(region), u, cityPlans));
+                check(ms * k < 1500.0f, "Planning stays quick", fmt("%s %.2f: %.0f ms", worldgen::regionName(region), u, ms * k));
+            }
+        }
+        {
+            // An eight-kilometre city region: many places, still planned in time.
+            worldgen::Params p = paramsFor(worldgen::Region::Lowland, 5, 8000.0f);
+            p.look.urbanity = 0.8f;
+            Totals t;
+            const auto t0 = std::chrono::steady_clock::now();
+            const worldgen::Plan pl = make(p);
+            const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            measure(p, pl, t, false);
+            const int want = worldgen::settlement(p.look, p.size).places();
+            check(static_cast<int>(pl.towns.size()) * 4 >= want * 3, "8 km at 0.8: the places find sites",
+                  fmt("%zu of %d, %.0f ms", pl.towns.size(), want, ms));
+            check(ms < 4000.0f, "8 km at 0.8: planned in time", fmt("%.0f ms", ms));
+        }
     }
 
     for (int r = 0; r < static_cast<int>(worldgen::Region::Count); ++r) {
@@ -529,11 +736,16 @@ int main(int argc, char** argv) {
                     t.bridges * k, t.farms * k, t.rocks * k, t.relief * k, t.ms * k);
         const worldgen::Character c = worldgen::character(region);
         check(c.rivers == 0 || t.rivers * k >= 0.75f, "Rivers are found", fmt("%.2f per plan", t.rivers * k));
-        check(t.towns + t.villages >= static_cast<int>(0.75f * static_cast<float>((c.towns + c.villages) * t.plans)),
-              "Towns find sites", fmt("%.1f of %d per plan", (t.towns + t.villages) * k, c.towns + c.villages));
+        const int want = worldgen::settlement(c, 3000.0f).places();
+        const int found = t.cities + t.suburbs + t.towns + t.villages;
+        check(found >= static_cast<int>(0.75f * static_cast<float>(want * t.plans)),
+              "Towns find sites", fmt("%.1f of %d per plan", found * k, want));
         check(t.steepest <= 2.0f * c.maxGrade, "Roads keep to their grade",
               fmt("steepest %.1f%% (limit %.0f%%)", t.steepest * 100.0f, c.maxGrade * 100.0f));
         check(t.uphill == 0, "River courses fall all the way", fmt("%d forced uphill", t.uphill));
+        if (c.motorways > 0)
+            check(t.motorways * 10 >= 9 * c.motorways * t.plans, "Autobahns are laid",
+                  fmt("%d in %d plans, crossed %d times", t.motorways, t.plans, t.crossings));
         check(t.ms * k < 1500.0f, "Planning is quick", fmt("%.0f ms", t.ms * k));
         check(t.rocksStray * 10 <= t.rocks, "Rocks lie at crags or above the trees",
               fmt("%d of %d out on gentle ground", t.rocksStray, t.rocks));

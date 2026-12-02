@@ -25,8 +25,41 @@ RoadSystem& RoadSet::emplace() {
     s.id   = m_nextId++;
     RoadSystem& r = *s.road;
     m_slots.push_back(std::move(s));
+    r.pierBlocked = [this, &r](glm::vec2 foot, float deckY, float rad, float& floor) {
+        return pierBlocked(&r, foot, deckY, rad, floor);
+    };
     if (onCreate) onCreate(r);
     return r;
+}
+
+bool RoadSet::pierBlocked(const RoadSystem* self, glm::vec2 foot, float deckY, float r, float& floor) const {
+    // Under the deck by more than a storey (the deck's own approach is not in
+    // the way) and within its section of the foot: a column on that road.
+    // Further out, within the reach its cuttings could have, the column goes
+    // down to that road's level: buried where the ground is still there,
+    // standing on the slope where it was dug away. Deeper than needed costs
+    // nothing anyone sees.
+    constexpr float kStorey = 3.0f, kEarthworks = 80.0f;
+    bool blocked = false;
+    for (const PierKeep& k : m_pierKeep) {
+        if (k.road == self) continue;
+        const float pad = r + kEarthworks;
+        if (foot.x < k.box.x - pad || foot.x > k.box.z + pad || foot.y < k.box.y - pad || foot.y > k.box.w + pad) continue;
+        const float lim = (k.half + r) * (k.half + r), far = (k.half + pad) * (k.half + pad);
+        for (std::size_t i = 0; i + 1 < k.center.size(); ++i) {
+            const glm::vec2 a = k.center[i], ab = k.center[i + 1] - a;
+            const float L2 = glm::dot(ab, ab);
+            const float t = L2 > 1e-8f ? glm::clamp(glm::dot(foot - a, ab) / L2, 0.0f, 1.0f) : 0.0f;
+            const glm::vec2 d = foot - (a + ab * t);
+            const float d2 = glm::dot(d, d);
+            if (d2 > far) continue;
+            const float y = glm::mix(k.prof[i], k.prof[i + 1], t);
+            if (deckY - y <= kStorey) continue;
+            if (d2 <= lim) blocked = true;
+            floor = std::min(floor, y - 1.0f);
+        }
+    }
+    return blocked;
 }
 
 void RoadSet::relist() {
@@ -85,6 +118,20 @@ std::vector<roadjunction::Plan> RoadSet::planJunctions() {
     std::vector<roadjunction::Trace> traces;
     traces.reserve(m_live.size());
     for (const RoadSystem* r : m_live) traces.push_back(r->trace());
+    m_pierKeep.clear();
+    for (std::size_t i = 0; i < traces.size(); ++i) {
+        const roadjunction::Trace& t = traces[i];
+        if (!t.enabled || t.center.size() < 2) continue;
+        PierKeep k;
+        k.road = m_live[i];
+        glm::vec2 lo(1e30f), hi(-1e30f);
+        for (const glm::vec2& c : t.center) { lo = glm::min(lo, c); hi = glm::max(hi, c); }
+        k.box    = glm::vec4(lo - glm::vec2(t.half), hi + glm::vec2(t.half));
+        k.center = t.center;
+        k.prof   = t.prof;
+        k.half   = t.half;
+        m_pierKeep.push_back(std::move(k));
+    }
     m_junctions = roadjunction::find(traces);
     return roadjunction::assign(m_junctions, traces);
 }
@@ -160,12 +207,22 @@ bool RoadSet::surfaceHeightAt(const glm::vec2& xz, float& outY, float maxY) cons
     return hit;
 }
 
+namespace {
+// A dual carriageway (or one half of one): its own clearance, not the set's.
+bool ownClearance(const RoadSystem& r) { return r.median > 0.0f || r.oneway; }
+} // namespace
+
 std::vector<glm::vec2> RoadSet::centerlines() const {
     std::vector<glm::vec2> out;
+    const float base = 0.5f * maxWidth();
     for (const RoadSystem* r : m_live) {
         const std::vector<glm::vec2>& cl = r->centerline();
         if (cl.size() < 2) continue;
         if (!out.empty()) out.push_back(kLineBreak);
+        if (ownClearance(*r)) {
+            const float pad = r->surfaceHalf() + r->bed - base;
+            if (pad > 0.0f) out.push_back(lineWiden(pad));
+        }
         out.insert(out.end(), cl.begin(), cl.end());
     }
     return out;
@@ -173,7 +230,8 @@ std::vector<glm::vec2> RoadSet::centerlines() const {
 
 float RoadSet::maxWidth() const {
     float w = 0.0f;
-    for (const RoadSystem* r : m_live) w = glm::max(w, r->width);
+    for (const RoadSystem* r : m_live)
+        if (!ownClearance(*r)) w = glm::max(w, r->width);
     return w;
 }
 

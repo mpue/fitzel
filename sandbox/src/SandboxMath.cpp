@@ -23,21 +23,88 @@ float valNoise2(float x, float z) {
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
+namespace {
+// A distance squared, `pad` metres shorter (see lineWiden). Untouched without
+// one, so a line with no widening answers exactly what it always did.
+float padded(float d2, float pad) {
+    if (pad <= 0.0f) return d2;
+    const float d = std::max(std::sqrt(d2) - pad, 0.0f);
+    return d * d;
+}
+} // namespace
+
 float roadDistanceSq(const std::vector<glm::vec2>& line, float x, float z) {
     if (line.size() < 2) return 1e30f;
     const glm::vec2 p(x, z);
-    float best = 1e30f;
+    float best = 1e30f, pad = 0.0f;
     for (size_t i = 0; i + 1 < line.size(); ++i) {
         const glm::vec2 a = line[i], b = line[i + 1];
+        if (isLineBreak(a)) pad = isLineWiden(a) ? a.y : 0.0f;
         if (isLineBreak(a) || isLineBreak(b)) continue;  // one road ends here
         const glm::vec2 ab = b - a;
         const float len2 = glm::dot(ab, ab);
         float t = len2 > 1e-8f ? glm::dot(p - a, ab) / len2 : 0.0f;
         t = glm::clamp(t, 0.0f, 1.0f);
         const glm::vec2 d = p - (a + ab * t);
-        best = std::min(best, glm::dot(d, d));
+        best = std::min(best, padded(glm::dot(d, d), pad));
     }
     return best;
+}
+
+std::vector<float> gradeLine(const std::vector<float>& arc, const std::vector<float>& ground,
+                             float maxGrade, float round) {
+    const std::size_t n = std::min(arc.size(), ground.size());
+    std::vector<float> out(ground.begin(), ground.begin() + static_cast<std::ptrdiff_t>(n));
+    if (n < 3 || !(maxGrade > 0.0f) || !(arc[n - 1] > arc[0])) return out;
+    // On an even spacing: the rounding below keeps to the limit only where its
+    // three taps are equally far apart, and a spline's samples are not (a short
+    // span gets as many as a long one).
+    const float total = arc[n - 1] - arc[0];
+    const std::size_t m = std::clamp<std::size_t>(static_cast<std::size_t>(total / 2.0f) + 1, 3, 200000);
+    const float step = total / static_cast<float>(m - 1);
+    std::vector<float> h(m);
+    for (std::size_t k = 0, i = 1; k < m; ++k) {
+        const float s = arc[0] + step * static_cast<float>(k);
+        while (i + 1 < n && arc[i] < s) ++i;
+        const float span = arc[i] - arc[i - 1];
+        const float t = span > 1e-6f ? glm::clamp((s - arc[i - 1]) / span, 0.0f, 1.0f) : 1.0f;
+        h[k] = glm::mix(out[i - 1], out[i], t);
+    }
+    // The two envelopes: every cone of the limit's slope hung from the ground
+    // (under it for the upper line, over it for the lower), each found in one
+    // sweep each way.
+    const float run = maxGrade * step;
+    std::vector<float> up = h, lo = h;
+    for (std::size_t k = 1; k < m; ++k) {
+        up[k] = std::min(up[k], up[k - 1] + run);
+        lo[k] = std::max(lo[k], lo[k - 1] - run);
+    }
+    for (std::size_t k = m - 1; k-- > 0;) {
+        up[k] = std::min(up[k], up[k + 1] + run);
+        lo[k] = std::max(lo[k], lo[k + 1] - run);
+    }
+    for (std::size_t k = 0; k < m; ++k) h[k] = 0.5f * (up[k] + lo[k]);
+    // Rounded with [1/4, 1/2, 1/4] passes: a mean of shifted copies of a line
+    // that keeps to the limit keeps to it too. `round` is the spread (sigma) in
+    // metres. The ends repeat themselves, which keeps them to it as well.
+    if (round > 0.0f) {
+        const int passes = std::clamp(static_cast<int>(2.0f * (round / step) * (round / step)), 1, 4000);
+        std::vector<float> tmp = h;
+        for (int p = 0; p < passes; ++p) {
+            tmp[0] = 0.75f * h[0] + 0.25f * h[1];
+            tmp[m - 1] = 0.75f * h[m - 1] + 0.25f * h[m - 2];
+            for (std::size_t k = 1; k + 1 < m; ++k)
+                tmp[k] = 0.5f * h[k] + 0.25f * (h[k - 1] + h[k + 1]);
+            std::swap(h, tmp);
+        }
+    }
+    // Back onto the caller's samples, linearly -- which keeps to it too.
+    for (std::size_t i = 0; i < n; ++i) {
+        const float f = glm::clamp((arc[i] - arc[0]) / step, 0.0f, static_cast<float>(m - 1));
+        const std::size_t k = std::min(static_cast<std::size_t>(f), m - 2);
+        out[i] = glm::mix(h[k], h[k + 1], f - static_cast<float>(k));
+    }
+    return out;
 }
 
 bool inDiscs(const std::vector<glm::vec3>& discs, float x, float z) {

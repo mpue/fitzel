@@ -222,7 +222,7 @@ uniform vec3  uMoistRect;      // origin x, origin z, cell
 uniform int   uWoodsOn;
 uniform vec3  uEco;            // cover, stand size, slope love
 uniform int   uEcoTowns;       // the towns' open land (ecology.glsl)
-uniform vec4  uEcoTown[8];
+uniform vec4  uEcoTown[32];
 uniform vec3  uCanopy;
 uniform vec2  uCanopyRange;
 // The far ground's look: ecology on, far tree line, far snow level; the
@@ -530,7 +530,7 @@ float ecoSettled(vec2 xz) {
     if (uEcoTowns <= 0) return 0.0;
     float s   = 0.0;
     float rag = ecoNoise(xz / 23.0, 0x7e11u) - 0.5;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 32; ++i) {
         if (i >= uEcoTowns) break;
         vec4 t = uEcoTown[i];
         if (t.z <= 1.0) continue;

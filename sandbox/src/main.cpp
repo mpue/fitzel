@@ -6376,19 +6376,15 @@ static int appMain(int argc, char** argv) {
                         const int k = roads.add(rd.name);
                         RoadSystem& r = roads.at(k);
                         r.name      = rd.name;
+                        // A Landstrasse -- roof profile, edge lines, the centre
+                        // line dashed 6 m on, 12 off, flatter than the ground and
+                        // blended well into it -- or an Autobahn.
+                        r.applyKind(rd.motorway ? RoadSystem::Kind::Motorway : RoadSystem::Kind::Country);
                         r.width     = rd.width;
-                        r.grade     = 0.7f;    // a country road: flatter than the ground
-                        r.shoulder  = 6.0f;    // ...and blended well into it
-                        r.edgeWidth = 0.0f;
-                        r.bed       = 0.0f;
-                        // A Landstrasse: roof profile, edge lines and the
-                        // centre line dashed 6 m on, 12 off.
-                        r.crown     = 2.5f;
-                        r.lines     = RoadSystem::kLineCentre | RoadSystem::kLineEdges;
-                        r.dash      = 6.0f;
                         RoadSystem::Shape sh;
                         sh.points = rd.points;
-                        sh.lifts.assign(rd.points.size(), 0.0f);
+                        sh.lifts  = rd.lifts;
+                        sh.lifts.resize(rd.points.size(), 0.0f);
                         sh.banks.assign(rd.points.size(), 0.0f);
                         for (const worldgen::Span& b : rd.bridges) sh.bridges.push_back({b.a, b.b});
                         sh.closed = false;
@@ -6533,6 +6529,12 @@ static int appMain(int argc, char** argv) {
                     root.localCenter = root.center = glm::vec3(0.0f);
                     rootId = root.id;
                     add.push_back(std::move(root));
+                } else {
+                    // The world kept its root: it takes the new region's name,
+                    // unless someone named it themselves.
+                    for (Entity& e : entities)
+                        if (e.id == rootId && e.name.rfind("Generated world (", 0) == 0)
+                            e.name = std::string("Generated world (") + worldgen::regionName(worldApplying.region) + ")";
                 }
                 if (st.farms && !pl.farms.empty()) {
                     int no = 0;
@@ -6739,7 +6741,7 @@ static int appMain(int argc, char** argv) {
                         camera.setYaw(-90.0f);
                         camera.setPitch(worldEnvView == 1 ? -22.0f : -30.0f);
                     }
-                } else if (worldEnvView >= 2 && worldEnvView != 5 && village) {
+                } else if (worldEnvView >= 2 && worldEnvView <= 8 && worldEnvView != 5 && village) {
                     // Over the first village (2), or down in its main street (3).
                     const glm::vec2 c = village->center;
                     const float a = glm::radians(village->rotation);
@@ -6813,6 +6815,126 @@ static int appMain(int argc, char** argv) {
                     camera.setPosition({e.x, streamer.heightAt(e.x, e.y) + 1.25f, e.y});
                     camera.setYaw(glm::degrees(std::atan2(d.y, d.x)));
                     camera.setPitch(-3.0f);
+                } else if ((worldEnvView == 9 || worldEnvView == 10) && !pl.towns.empty()) {
+                    // The biggest place: 9 from the air off its south edge, its
+                    // suburbs and the country round it in view; 10 at eye height
+                    // in the street through its middle.
+                    const worldgen::Town& big = pl.towns.front();
+                    const float R = big.radius();
+                    if (worldEnvView == 9) {
+                        const glm::vec2 e = big.center + glm::vec2(0.0f, 1.25f * R + 250.0f);
+                        camera.setPosition({e.x, streamer.heightAt(e.x, e.y) + 0.55f * R + 140.0f, e.y});
+                        camera.setYaw(-90.0f);
+                        camera.setPitch(-26.0f);
+                    } else {
+                        cityplan::Rule cr;
+                        cityplan::applyPreset(cr, big.preset);
+                        cr.seed = cr.grid.seed = big.seed;
+                        cr.grid.center = big.center;
+                        cr.grid.sizeX = big.sizeX; cr.grid.sizeZ = big.sizeZ;
+                        cr.grid.rotation = big.rotation;
+                        const cityplan::Layout CL = cityplan::layout(cr, cr.grid);
+                        float bestD = 1e30f;
+                        glm::vec2 e = big.center, d(1.0f, 0.0f);
+                        for (const cityplan::Street& st : CL.streets)
+                            for (std::size_t j = 1; j < st.pts.size(); ++j) {
+                                const glm::vec2 m = 0.5f * (st.pts[j - 1] + st.pts[j]);
+                                const float dd = glm::length(m - big.center);
+                                if (dd < bestD && glm::length(st.pts[j] - st.pts[j - 1]) > 1.0f) {
+                                    bestD = dd;
+                                    d = glm::normalize(st.pts[j] - st.pts[j - 1]);
+                                    e = st.pts[j - 1] + glm::vec2(-d.y, d.x) * (0.25f * st.width);
+                                }
+                            }
+                        camera.setPosition({e.x, streamer.heightAt(e.x, e.y) + 1.7f, e.y});
+                        camera.setYaw(glm::degrees(std::atan2(d.y, d.x)));
+                        camera.setPitch(-3.0f);
+                    }
+                } else if (worldEnvView >= 13 && worldEnvView <= 16 &&
+                           std::any_of(pl.roads.begin(), pl.roads.end(), [](const worldgen::Road& r) { return r.motorway; })) {
+                    // The Autobahn: 13 at a driver's eye in its right-hand lane a
+                    // third of the way along; 14 from beside and above where a
+                    // country road crosses it; 15 from the side of its longest
+                    // viaduct; 16 from the air over its middle, looking along it.
+                    const worldgen::Road& A = *std::find_if(pl.roads.begin(), pl.roads.end(),
+                                                            [](const worldgen::Road& r) { return r.motorway; });
+                    // ...and the Roads panel on it.
+                    for (int ri = 0; ri < roads.count(); ++ri)
+                        if (roads.at(ri).kind == RoadSystem::Kind::Motorway) { roads.select(ri); break; }
+                    const std::vector<glm::vec2> L = sampleSpline(A.points, false, nullptr);
+                    auto dirAt = [&](std::size_t k) {
+                        return glm::normalize(L[std::min(k + 1, L.size() - 1)] - L[k > 0 ? k - 1 : 0] + glm::vec2(1e-5f));
+                    };
+                    auto lookAt = [&](glm::vec3 eye, glm::vec3 at) {
+                        camera.setPosition(eye);
+                        const glm::vec3 d = at - eye;
+                        camera.setYaw(glm::degrees(std::atan2(d.z, d.x)));
+                        camera.setPitch(glm::degrees(std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z))));
+                    };
+                    float roadY = 0.0f;
+                    auto surface = [&](glm::vec2 q) {
+                        return roads.surfaceHeightAt(q, roadY, 1.0e9f) ? roadY : streamer.heightAt(q.x, q.y);
+                    };
+                    glm::vec2 focus = L[L.size() / 2];
+                    if (worldEnvView == 14) {
+                        // The country road's span nearest the Autobahn, or the
+                        // Autobahn's own over a road.
+                        float best = 1e30f;
+                        for (const worldgen::Road& r : pl.roads)
+                            for (const worldgen::Span& b : r.bridges) {
+                                const glm::vec2 m = 0.5f * (r.points[static_cast<std::size_t>(b.a)] + r.points[static_cast<std::size_t>(b.b)]);
+                                float dm = 1e30f;
+                                for (const glm::vec2& q : L) dm = std::min(dm, glm::length(q - m));
+                                const float len = glm::length(r.points[static_cast<std::size_t>(b.b)] - r.points[static_cast<std::size_t>(b.a)]);
+                                if (!r.motorway && dm < 15.0f && dm < best) { best = dm; focus = m; }
+                                if (r.motorway && len < 130.0f && best > 1e29f) focus = m;
+                            }
+                    } else if (worldEnvView == 15) {
+                        float bestLen = 0.0f;
+                        for (const worldgen::Span& b : A.bridges) {
+                            const float len = glm::length(A.points[static_cast<std::size_t>(b.b)] - A.points[static_cast<std::size_t>(b.a)]);
+                            if (len > bestLen) {
+                                bestLen = len;
+                                focus = A.points[static_cast<std::size_t>((b.a + b.b) / 2)];
+                            }
+                        }
+                    } else if (worldEnvView == 13) {
+                        focus = L[L.size() / 3];
+                    }
+                    std::size_t k = 0;
+                    for (std::size_t q = 0; q < L.size(); ++q)
+                        if (glm::length(L[q] - focus) < glm::length(L[k] - focus)) k = q;
+                    // RoadSystem's positive side is the driver's left (up x forward).
+                    const glm::vec2 d = dirAt(k), right(-d.y, d.x);
+                    const glm::vec2 c = L[k];
+                    const float cy = surface(c);
+                    if (worldEnvView == 13) {
+                        // The carriageway driven the way the road is drawn: its right lane.
+                        const glm::vec2 e = c + right * (0.5f * 3.5f + 3.75f * 0.5f) - d * 60.0f;
+                        const float ey = surface(e) + 1.2f;
+                        lookAt({e.x, ey, e.y}, {e.x + d.x * 100.0f, ey - 0.6f, e.y + d.y * 100.0f});
+                    } else if (worldEnvView == 14) {
+                        // For the harness: what crosses here, and how high.
+                        for (int ri = 0; ri < roads.count(); ++ri) {
+                            const RoadSystem& rr = roads.at(ri);
+                            float y = 0.0f;
+                            if (rr.surfaceHeightAt(c, rr.surfaceHalf(), y))
+                                std::printf("[Fitzel] FITZEL_WORLDGEN view 14: %s at %.0f,%.0f: surface %.2f m, ground %.2f m\n",
+                                            rr.name.c_str(), c.x, c.y, y, streamer.heightAt(c.x, c.y));
+                        }
+                        // Down on the Autobahn (the trees beside it are taller
+                        // than any height that would clear them), on the hard
+                        // shoulder a little way off, looking up at the bridge.
+                        const glm::vec2 e = c + right * 11.0f - d * 90.0f;
+                        lookAt({e.x, surface(e) + 4.0f, e.y}, {c.x, cy + 5.0f, c.y});
+                    } else if (worldEnvView == 15) {
+                        // From well up the valley side, over the treetops.
+                        const glm::vec2 e = c + right * 220.0f - d * 60.0f;
+                        lookAt({e.x, std::max(streamer.heightAt(e.x, e.y) + 45.0f, cy + 10.0f), e.y}, {c.x, cy - 8.0f, c.y});
+                    } else {
+                        const glm::vec2 e = c - d * 260.0f + right * 40.0f;
+                        lookAt({e.x, cy + 90.0f, e.y}, {c.x + d.x * 200.0f, cy, c.y + d.y * 200.0f});
+                    }
                 } else if (worldEnvView == 1 && !pl.towns.empty()) {
                     const glm::vec2 t = pl.towns.front().center + glm::vec2(0.0f, 0.5f * pl.towns.front().sizeZ + 60.0f);
                     camera.setPosition({t.x, streamer.heightAt(t.x, t.y) + 4.0f, t.y});
@@ -6834,6 +6956,11 @@ static int appMain(int argc, char** argv) {
                           " (" + worldgen::regionName(worldApplying.region) + ").  Map data (c) OpenStreetMap contributors."
                     : std::string("Generated world: ") + worldgen::regionName(worldApplying.region) +
                           ", seed " + std::to_string(worldApplying.seed) + ".";
+                // For a harness waiting on FITZEL_WORLDGEN: built, and what of.
+                std::printf("[Fitzel] %s %d cities, %d suburbs, %d towns, %d villages, %d roads\n",
+                            exportStatus.c_str(), pl.report.cities, pl.report.suburbs, pl.report.towns,
+                            pl.report.villages, pl.report.roads);
+                std::fflush(stdout);
                 worldStep = -1;
                 worldProgress = 1.0f;
                 break;
@@ -15177,10 +15304,14 @@ static int appMain(int argc, char** argv) {
             // the panel open, as soon as the scene has loaded: how a generated
             // world is looked at (a screenshot of the editor) with no hand on the
             // mouse. View 1 stands the camera at the first town instead of over
-            // the whole map, 2 over the first village, 3 down in its main street;
+            // the whole map, 2 over the first village, 3 down in its main street,
+            // 9 over the biggest place from the air, 10 in its middle street;
             // for a real place 11 at its first railway bridge, 12 beside its
-            // longest track.
+            // longest track; 13 in the Autobahn's right-hand lane, 14 over
+            // where a country road crosses it, 15 beside its longest viaduct,
+            // 16 over it from the air.
             // Region -1: the recipe the scene was saved with, as is.
+            // FITZEL_WORLDGEN_URBAN=<0..1> sets the region's urbanity.
             {
                 static int worldEnvWait = 0;
                 if (worldEnvWait >= 0 && !sceneLoad.active && ++worldEnvWait > 20) {
@@ -15198,6 +15329,8 @@ static int appMain(int argc, char** argv) {
                             worldParams.region = static_cast<worldgen::Region>(
                                 std::min(region, static_cast<int>(worldgen::Region::Count) - 1));
                             worldParams.look = worldgen::character(worldParams.region);
+                            if (const char* u = std::getenv("FITZEL_WORLDGEN_URBAN"))
+                                worldParams.look.urbanity = static_cast<float>(std::atof(u));
                             worldParams.seed = std::max(seed, 1u);
                             worldParams.size = size;
                             if (centre.y < 1e29f) worldParams.center = centre;
