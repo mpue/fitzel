@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -30,6 +31,9 @@ struct Params {
     float pierSpacing = 14.0f; // metres between piers (0 = none)
     float pierWidth   = 1.2f;  // side of the square pier column
     float abutment    = 6.0f;  // arc length (m) the terrain ramps up over
+    // Columns side by side under each pier line, spread across the deck: one
+    // under a lane's deck, two under an Autobahn's -- one under each direction.
+    int   pierCols    = 1;
 };
 
 // An inclusive run [begin,end] of centreline sample indices.
@@ -57,10 +61,19 @@ std::vector<Span> plan(const std::vector<glm::vec2>& center, std::vector<float>&
 // ROLLS WITH -- the ribbon is lofted banked, so a deck built level would leave
 // the carriageway tilting out of its own parapets. The piers stay upright
 // regardless. Winding matches the rest of the engine (CCW = front face).
+// `blocked(foot, deckY, r, floor)`, when given, vetoes a column whose foot
+// would come down on something else under the deck -- another road (see
+// RoadSystem::pierBlocked); the bay is then left a clear span. It may also
+// lower `floor`, how deep the column has to reach: into a road's cutting
+// below the ground the bridge knows of. `groundAt`
+// answers the ground under a column that stands off the centreline (several
+// pierCols): on a hillside the two ends of a wide deck have different ground.
 void build(const std::vector<glm::vec2>& center, const std::vector<float>& prof,
            const std::vector<float>& ground, const std::vector<float>& bank,
            const std::vector<Span>& spans, float roadWidth, const Params& p,
-           fitzel::MeshData& md);
+           fitzel::MeshData& md,
+           const std::function<bool(glm::vec2, float, float, float&)>& blocked = {},
+           const std::function<float(glm::vec2)>& groundAt = {});
 
 #ifndef FITZEL_PLAYER
 // The deck-styling sliders of the Roads panel. Returns true when something changed

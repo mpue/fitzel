@@ -185,7 +185,8 @@ void TreeField::generate(const Inputs& in, int tx, int tz, std::vector<float>& o
             const float px = cx + (rng.uni() - 0.5f) * kCell * 0.9f;
             const float pz = cz + (rng.uni() - 0.5f) * kCell * 0.9f;
             if (!in.road.empty() &&
-                roadDistanceSq(in.road, px, pz) < in.roadClear * in.roadClear)
+                (in.roadIndex ? in.roadIndex->distanceSq(px, pz, in.roadClear)
+                              : roadDistanceSq(in.road, px, pz)) < in.roadClear * in.roadClear)
                 continue;
             if (inDiscs(in.wet, px, pz)) continue;
             // Which species. Shrubs belong to the edges and the open ground:

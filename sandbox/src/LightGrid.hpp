@@ -58,6 +58,12 @@ struct Settings {
     // shallow, and probes fifty metres above the tarmac are probes nothing will
     // ever sample.
     float headroom   = 12.0f;
+    // Or only this box (world metres), whatever else the scene holds: a level
+    // with its spare parts parked far under the floor spent most of its probes
+    // on the empty dark between them and the rooms. Saved with the scene
+    // ("lightGridBox").
+    bool      useBox = false;
+    glm::vec3 boxLo{0.0f}, boxHi{0.0f};
 };
 
 struct Grid {
@@ -78,6 +84,13 @@ struct Grid {
     // One colour channel as RGBA floats, ready for a Texture3D: each texel is
     // that channel's four coefficients (constant, x, y, z).
     std::vector<float> channel(int c) const;
+
+    // Each probe's reach (ProbeSh::reachNeg/Pos) as RGBA floats for a Texture3D,
+    // in cells along that axis, 0..1 in 31 steps: R holds -x + 32 * +x, G the
+    // same for y, B for z -- whole numbers below 1024, which a half float holds
+    // exactly. A cell is as far as the lit shader ever looks from a probe, so
+    // farther is 1. A is 1 for a probe traced in the open, 0 for a buried one.
+    std::vector<float> reach() const;
 };
 
 // Bounds and resolution for a scene, without tracing anything. Separate from
@@ -95,7 +108,8 @@ Grid layout(const pathtrace::Scene& scene, const Settings& settings);
 // false to cancel, in which case the grid is left unusable rather than half
 // right. Probes that landed inside solid geometry are filled from their
 // neighbours before this returns -- an unfilled one is a black spot that bleeds
-// into every surface near it.
+// into every surface near it -- and every probe is then smoothed with the
+// neighbours it can see, against the bake's noise, never through a wall.
 bool bake(Grid& grid, const pathtrace::Scene& scene, const Settings& settings,
           const std::function<bool(float)>& progress = {});
 
@@ -111,7 +125,7 @@ bool load(Grid& grid, const std::filesystem::path& file);
 // with and lights from it, and never links a line of the tracer that made it.
 struct Runtime {
     Grid              grid;
-    fitzel::Texture3D tex[3];
+    fitzel::Texture3D tex[4];     // R, G, B coefficients, then Grid::reach()
     std::string       scene;      // which scene the grid in memory belongs to
     bool              enabled   = true;
     float             intensity = 1.0f;

@@ -23,6 +23,7 @@
 #include "CodeEditor.hpp"
 #include "FolderDialog.hpp"
 #include "PathTrace.hpp"
+#include "PovImport.hpp"
 #include "Strahl.hpp"
 #include "StrahlComplete.hpp"
 #include "StrahlPrint.hpp"
@@ -171,7 +172,7 @@ std::vector<fs::path> scriptsIn(const fs::path& dir) {
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return out;
     for (const auto& e : fs::directory_iterator(dir, ec))
-        if (e.path().extension() == ".strahl") out.push_back(e.path());
+        if (e.path().extension() == ".strahl" || e.path().extension() == ".pov") out.push_back(e.path());
     std::sort(out.begin(), out.end());
     return out;
 }
@@ -234,6 +235,17 @@ struct State::Impl {
     double     lastEdit = -1.0;
     std::string builtText;          // what the last build was started from
     fs::path   pendingOpen;         // waiting on "discard changes?"
+    std::string suggested;          // the name a script that came from elsewhere is saved under
+    std::vector<std::pair<std::string, std::string>> carried;   // files it imports, saved beside it
+
+    // A POV-Ray scene being imported (PovImport.hpp), on a worker: a scene's
+    // own loops may take their time.
+    struct {
+        std::thread       worker;
+        std::atomic<bool> busy{false}, done{false}, cancel{false};
+        fs::path          file;
+        strahl::pov::ImportResult result;   // the worker's, read once done
+    } import;
 
     // The build, on a worker: a slow script must not stall the editor.
     std::thread       worker;
@@ -284,6 +296,7 @@ struct State::Impl {
         bool       held = false;      // a button was down on the picture last frame
         glm::dvec3 eye{0.0}, target{0.0};
         double     fov = 45.0;
+        double     ortho = 0.0;       // > 0: a picture this high, without perspective
         bool       restart = false;   // moved since the picture started
         double     lastStart = 0.0;
         double     writeAt = -1.0;    // the wheel stopped: write then
@@ -318,6 +331,8 @@ struct State::Impl {
     ~Impl() {
         cancel.store(true);
         if (worker.joinable()) worker.join();
+        import.cancel.store(true);
+        if (import.worker.joinable()) import.worker.join();
         job.cancel();
         print.cancel.store(true);
         if (print.worker.joinable()) print.worker.join();
@@ -556,6 +571,7 @@ struct State::Impl {
         o.file = file;
         o.libraryDirs.push_back(libraryDir());
         if (!file.empty()) o.libraryDirs.push_back(file.parent_path());
+        o.files = carried;
         building.store(true);
         worker = std::thread([this, o, src = builtText]() mutable {
             o.cancelled = [this] { return cancel.load(); };
@@ -672,6 +688,7 @@ struct State::Impl {
         c.right = glm::vec3(right);
         c.up = glm::vec3(glm::cross(right, fwd));
         c.fovDegrees = static_cast<float>(view.fov);
+        c.orthoHeight = static_cast<float>(view.ortho);
         if (camSrc.focusFollows) c.focusDistance = static_cast<float>(glm::length(view.target - view.eye));
     }
 
@@ -710,6 +727,7 @@ struct State::Impl {
                 view.eye = glm::dvec3(scene->camera.position);
                 view.target = camSrc.target;
                 view.fov = scene->camera.fovDegrees;
+                view.ortho = scene->camera.orthoHeight;
                 view.active = true;
             }
             const glm::dvec3 up(0, 1, 0);
@@ -728,7 +746,8 @@ struct State::Impl {
                 return std::abs(glm::dot(glm::normalize(w), up)) < 0.995 ? w : v;
             };
             if (moved && pan) {
-                const double perPixel = 2.0 * dist * std::tan(glm::radians(view.fov) * 0.5) / std::max(1.0f, viewH);
+                const double high = view.ortho > 0.0 ? view.ortho : 2.0 * dist * std::tan(glm::radians(view.fov) * 0.5);
+                const double perPixel = high / std::max(1.0f, viewH);
                 const glm::dvec3 shift = (-dx * right + dy * glm::cross(right, fwd)) * perPixel;
                 view.eye += shift;
                 view.target += shift;
@@ -742,7 +761,9 @@ struct State::Impl {
                 view.eye = view.target + v;
             }
             if (wheel != 0.0f) {
-                if (io.KeyCtrl) {
+                if (view.ortho > 0.0) {   // closer changes nothing there: a smaller picture does
+                    view.ortho = std::max(1e-3, view.ortho * std::pow(0.85, static_cast<double>(wheel)));
+                } else if (io.KeyCtrl) {
                     view.fov = std::clamp(view.fov * std::pow(0.92, static_cast<double>(wheel)), 5.0, 120.0);
                 } else {
                     const glm::dvec3 off = view.eye - view.target;
@@ -796,8 +817,9 @@ struct State::Impl {
             const glm::dvec3 p = glm::dvec3(inv * glm::dvec4(view.eye, 1.0));
             const glm::dvec3 t = glm::dvec3(inv * glm::dvec4(view.target, 1.0));
             const double fov = std::abs(view.fov - camSrc.fov) > 1e-3 ? view.fov : 0.0;
+            const double ortho = std::abs(view.ortho - camSrc.ortho) > 1e-4 ? view.ortho : 0.0;
             const strahl::complete::CameraEdit e =
-                strahl::complete::setCamera(now, camSrc.line, camSrc.col, p, t, fov);
+                strahl::complete::setCamera(now, camSrc.line, camSrc.col, p, t, fov, ortho);
             if (e.ok) {
                 replaceText(now, e.text);
                 view.note.clear();
@@ -823,18 +845,25 @@ struct State::Impl {
             // A new script, or a bundled example: saved as the project's own.
             const fs::path dir = sceneDir.empty() ? fs::current_path(ec) : sceneDir / "strahl";
             fs::create_directories(dir, ec);
-            const std::string name = target.empty() ? "scene.strahl" : target.filename().string();
+            const std::string name = !target.empty() ? target.filename().string()
+                                   : suggested.empty() ? "scene.strahl" : suggested;
             std::string chosen;
             if (ed::saveFile(chosen, dir.string(), name, "Strahl scenes", "*.strahl", "strahl"))
                 target = chosen;
             else if (!sceneDir.empty())
-                target = nextFree(dir, target.empty() ? "scene" : target.stem().string(), "strahl");
+                target = nextFree(dir, fs::path(name).stem().string(), "strahl");
             else
                 return false;
         }
         std::ofstream f(target, std::ios::binary);
         if (!f) { saved = "could not write " + target.string(); return false; }
         f << text();
+        for (const auto& [name, source] : carried) {
+            std::ofstream d(target.parent_path() / name, std::ios::binary);
+            d << source;
+            if (!d) { saved = "could not write " + (target.parent_path() / name).string(); return false; }
+        }
+        carried.clear();   // beside the script from here on
         file  = target;
         dirty = false;
         saved = "saved " + target.string();
@@ -842,14 +871,71 @@ struct State::Impl {
     }
 
     void open(const fs::path& p) {
+        if (strahl::pov::isPovFile(p)) { startImport(p); return; }
         const std::string src = readFile(p);
         editor.SetText(src);
         file  = p;
+        suggested.clear();
+        carried.clear();
         dirty = false;
         errors.clear();
         log.clear();
         editor.SetSquiggles({});
         startBuild(false);
+    }
+
+    // --- POV-Ray ---------------------------------------------------------------
+    // A .pov (or an .inc of its own) read and written out as a script, which
+    // then is the editor's text: not saved yet, under the scene's name.
+    void startImport(const fs::path& p) {
+        import.cancel.store(true);
+        if (import.worker.joinable()) import.worker.join();
+        import.cancel.store(false);
+        import.done.store(false);
+        import.busy.store(true);
+        import.file = p;
+        saved = "importing " + p.filename().string() + " ...";
+        import.worker = std::thread([this, p] {
+            strahl::pov::ImportOptions o;
+            o.libraryDirs.push_back(libraryDir());
+            o.dataName = p.stem().string() + "_data";
+            o.cancelled = [this] { return import.cancel.load(); };
+            import.result = strahl::pov::importFile(p, o);
+            import.done.store(true);
+        });
+    }
+
+    void collectImport() {
+        if (!import.done.load()) return;
+        if (import.worker.joinable()) import.worker.join();
+        import.done.store(false);
+        import.busy.store(false);
+        const strahl::pov::ImportResult r = std::move(import.result);
+        if (!r.ok) {
+            // The text stays what it was; the error names the .pov's line.
+            errors = r.errors;
+            log.clear();
+            editor.SetSquiggles({});
+            saved = "could not import " + import.file.filename().string();
+            return;
+        }
+        stopBuild();
+        editor.SetText(r.strahl);
+        file.clear();
+        suggested = import.file.stem().string() + ".strahl";
+        carried.clear();
+        if (!r.data.empty()) carried.emplace_back(import.file.stem().string() + "_data.strahl", r.data);
+        dirty = true;
+        errors.clear();
+        log.clear();
+        editor.SetSquiggles({});
+        char line[256];
+        std::snprintf(line, sizeof line, "imported %s (%zu file%s): %d objects, %d lights, %d textures%s",
+                      import.file.filename().string().c_str(), r.files.size(), r.files.size() == 1 ? "" : "s",
+                      r.objects, r.lights, r.textures,
+                      r.warnings.empty() ? "" : " -- what did not come over is listed at the top");
+        startBuild(false);
+        saved = line;
     }
 
     // --- 3D print ----------------------------------------------------------
@@ -1113,6 +1199,7 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
         return;
     }
     m.collect();
+    m.collectImport();
     // FITZEL_STRAHL_ORBIT=<degrees> turns the camera that far around what it
     // looks at once the script has run, as a drag in the picture does, and
     // lets go: how the way into the script is looked at with no mouse.
@@ -1124,6 +1211,7 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
                 m.view.eye = glm::dvec3(m.scene->camera.position);
                 m.view.target = m.camSrc.target;
                 m.view.fov = m.scene->camera.fovDegrees;
+                m.view.ortho = m.scene->camera.orthoHeight;
                 m.view.eye = m.view.target + State::Impl::turn(m.view.eye - m.view.target, glm::dvec3(0, 1, 0),
                                                                std::atof(o));
                 m.view.active = true;
@@ -1132,7 +1220,8 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
         }
     }
     // The first time it opens: show what the buffer makes.
-    if (!m.scene && !m.building.load() && m.errors.empty() && m.builtText.empty()) m.startBuild(false);
+    if (!m.scene && !m.building.load() && !m.import.busy.load() && m.errors.empty() && m.builtText.empty())
+        m.startBuild(false);
     const fs::path sceneDir = sceneFile.empty() ? fs::path() : sceneFile.parent_path();
 
     // A size of its own whenever it floats too small to work in. Not
@@ -1143,7 +1232,8 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
         !w || (!w->DockIsActive && (w->Size.x < 480.0f || w->Size.y < 320.0f)))
         ImGui::SetNextWindowSize(ImVec2(1200, 720), ImGuiCond_Always);
     const std::string title = std::string("Strahl") +
-                              (m.file.empty() ? "" : " - " + m.file.filename().string()) +
+                              (!m.file.empty() ? " - " + m.file.filename().string()
+                               : m.suggested.empty() ? "" : " - " + m.suggested) +
                               (m.dirty ? " *" : "") + "###Strahl";
     if (!ImGui::Begin(title.c_str(), &st.open)) {
         m.focused = false;
@@ -1155,7 +1245,7 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
     // --- The toolbar ------------------------------------------------------
     if (ImGui::Button("New")) {
         if (m.dirty) { m.pendingOpen = fs::path("<new>"); ImGui::OpenPopup("Discard changes?"); }
-        else { m.editor.SetText(kTemplate); m.file.clear(); m.dirty = false; m.startBuild(false); }
+        else { m.editor.SetText(kTemplate); m.file.clear(); m.suggested.clear(); m.carried.clear(); m.dirty = false; m.startBuild(false); }
     }
     ImGui::SameLine();
     if (ImGui::Button("Open...")) ImGui::OpenPopup("strahl-open");
@@ -1186,6 +1276,16 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
                 else m.open(chosen);
             }
         }
+        if (ImGui::Selectable("Import POV-Ray scene...")) {
+            std::string chosen;
+            if (ed::pickFile(chosen, sceneDir.empty() ? std::string() : sceneDir.string(),
+                             "POV-Ray scenes and includes", "*.pov;*.inc;*.POV;*.INC")) {
+                if (m.dirty) m.pendingOpen = chosen;
+                else m.open(chosen);
+            }
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A .pov with the .inc files it includes (or an .inc of its own), as a script");
         ImGui::EndPopup();
     }
     if (!m.pendingOpen.empty() && !ImGui::IsPopupOpen("Discard changes?")) ImGui::OpenPopup("Discard changes?");
@@ -1195,6 +1295,7 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
             if (m.pendingOpen == fs::path("<new>")) {
                 m.editor.SetText(kTemplate);
                 m.file.clear();
+                m.suggested.clear();
                 m.dirty = false;
                 m.startBuild(false);
             } else {
@@ -1434,6 +1535,7 @@ void draw(State& st, const fs::path& sceneFile, ImFont* mono, double now) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
             ImGui::TextWrapped("%s", shown.format().c_str());
             ImGui::PopStyleColor();
+            if (strahl::pov::isPovFile(d.file)) continue;   // a line of the .pov, which is not in here
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to go to the line");
             if (ImGui::IsItemClicked() && d.line > 0)
                 m.editor.SetCursorPosition(CodeEditor::Coordinates(d.line - 1, std::max(0, d.col - 1)));

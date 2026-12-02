@@ -14,6 +14,11 @@ constexpr float kInf    = std::numeric_limits<float>::infinity();
 // surface does not shadow itself out of floating-point noise, small enough that
 // contact shadows still touch the ground.
 constexpr float kRayEps = 1e-3f;
+// How far a ray that starts at a surface is taken off it: far out, where a
+// thousandth is lost in the rounding, more -- or the surface is met again.
+inline float rayEps(const glm::vec3& p) {
+    return std::max(kRayEps, 4e-6f * std::max(std::fabs(p.x), std::max(std::fabs(p.y), std::fabs(p.z))));
+}
 
 float luminance(const glm::vec3& c) {
     return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
@@ -108,9 +113,9 @@ float smithVis(float NoV, float NoL, float a) {
     const float l  = NoV * std::sqrt(a2 + (1.0f - a2) * NoL * NoL);
     return 0.5f / std::max(v + l, 1e-9f);
 }
-glm::vec3 fresnel(const glm::vec3& F0, float VoH) {
-    const float f = std::pow(std::max(0.0f, 1.0f - VoH), 5.0f);
-    return F0 + (glm::vec3(1.0f) - F0) * f;
+glm::vec3 fresnel(const glm::vec3& F0, float VoH, float F90 = 1.0f, float power = 5.0f) {
+    const float f = std::pow(glm::clamp(1.0f - VoH, 0.0f, 1.0f), power);
+    return F0 + (glm::max(glm::vec3(F90), F0) - F0) * f;
 }
 
 // Heitz' visible-normal sampling. Draws half-vectors the eye can actually see,
@@ -239,6 +244,10 @@ struct Surface {
     // Material::translucency -- the diffuse lobe is split, never duplicated.
     float     translucency = 0.0f;
     glm::vec3 baseColor{1.0f};
+    float     F90 = 1.0f;          // see Material::specular90
+    float     power = 5.0f;        // and specularPower
+    glm::vec3 highlight{0.0f};     // see Material::highlight
+    float     brilliance = 1.0f;
 };
 
 // --- Ray/triangle -----------------------------------------------------------
@@ -715,6 +724,7 @@ struct InstXf {
     glm::mat3 normalToWorld{1.0f};  // inverse transpose of the object->world part
     int       mesh     = -1;        // -1: unusable (degenerate transform, no mesh)
     int       material = -1;
+    glm::mat4 toPattern{1.0f};      // Instance::toPattern, or toObject
 };
 
 struct Accel {
@@ -773,6 +783,7 @@ struct Accel {
             if (std::fabs(glm::determinant(m3)) < 1e-12f) continue;
             InstXf& x = xf[i];
             x.toObject      = glm::inverse(in.transform);
+            x.toPattern     = in.toPattern ? *in.toPattern : x.toObject;
             x.normalToWorld = glm::transpose(glm::inverse(m3));
             x.mesh          = in.mesh;
             x.material      = in.material;
@@ -1404,7 +1415,7 @@ struct Tracer {
             const InstXf& x = bvh.xf[static_cast<std::size_t>(h.inst)];
             N  = x.normalToWorld * N;
             fN = x.normalToWorld * fN;
-            r.toPattern = &x.toObject;
+            r.toPattern = &x.toPattern;
         }
         r.faceN = fN;
         // A triangle with no area AND no usable vertex normal has no side to
@@ -1455,12 +1466,19 @@ struct Tracer {
         return sc.materials[static_cast<std::size_t>(materialOf(h.inst, triOf(h.inst, h.tri)))];
     }
 
-    glm::vec3 shadowFactor(const Hit& h) const {
+    glm::vec3 shadowFactor(const Hit& h, const Ray* ray = nullptr) const {
         const Material& m = materialAt(h);
         // A glow blocks nothing: light goes straight through a spark.
         if (m.additive || !m.castsShadow) return glm::vec3(1.0f);
         const glm::vec2 uv = h.shape >= 0 ? h.suv : uvOf(triOf(h.inst, h.tri), h.u, h.v);
-        const float a = coverageAt(m, uv);
+        float a = coverageAt(m, uv);
+        if (m.opacityFn && ray) {
+            const glm::mat4& tp = h.shape >= 0 ? sc.shapes->nodes[static_cast<std::size_t>(h.shape)].toPattern
+                                : h.inst >= 0  ? bvh.xf[static_cast<std::size_t>(h.inst)].toPattern
+                                               : glm::mat4(1.0f);
+            const glm::vec3 op = glm::vec3(tp * glm::vec4(ray->o + ray->d * h.t, 1.0f));
+            a = glm::clamp(m.opacityFn->eval(op, -ray->d, glm::vec3(uv, 0.0f)).x, 0.0f, 1.0f);
+        }
         if (m.translucency > 0.0f && !m.glass) {
             // A leaf between a point and the sun does not black it out; it
             // dims and tints what gets past, and a canopy is mostly this. The
@@ -1473,14 +1491,30 @@ struct Tracer {
             return glm::mix(glm::vec3(1.0f - a), tint * a + glm::vec3(1.0f - a), tl);
         }
         if (a >= 0.999f && !m.glass) return glm::vec3(0.0f);
-        if (m.glass) {
+        if (m.glass && !m.film) {
             // A pane refracts rather than blocks; treating it as a partial
             // blocker is the cheap stand-in for caustics we are not tracing.
             const glm::vec3 tint = glm::pow(glm::max(m.albedo, glm::vec3(0.0f)),
                                             glm::vec3(2.2f));
             return glm::mix(glm::vec3(1.0f), tint, 0.35f) * 0.85f;
         }
+        if (m.throughFn || m.through != glm::vec3(1.0f)) {
+            glm::vec3 op(0.0f);
+            if (ray) {
+                const glm::mat4& tp = h.shape >= 0 ? sc.shapes->nodes[static_cast<std::size_t>(h.shape)].toPattern
+                                    : h.inst >= 0  ? bvh.xf[static_cast<std::size_t>(h.inst)].toPattern
+                                                   : glm::mat4(1.0f);
+                op = glm::vec3(tp * glm::vec4(ray->o + ray->d * h.t, 1.0f));
+            }
+            return throughAt(m, uv, op, ray ? -ray->d : glm::vec3(0, 1, 0)) * (1.0f - a);
+        }
         return glm::vec3(1.0f - a);
+    }
+
+    // What a partly transparent surface does to the light that gets past it.
+    static glm::vec3 throughAt(const Material& m, const glm::vec2& uv, const glm::vec3& op, const glm::vec3& n) {
+        const glm::vec3 c = m.throughFn ? m.throughFn->eval(op, n, glm::vec3(uv, 0.0f)) : m.through;
+        return glm::pow(glm::max(c, glm::vec3(0.0f)), glm::vec3(2.2f));
     }
 
     // The terrain's colour at a point, from its layers. Returns false when no
@@ -1628,7 +1662,20 @@ struct Tracer {
         // F0 rises from a dielectric's 4% towards the base colour, which is the
         // same trade lit.frag makes with uReflectivity -- one dial standing in
         // for metalness.
-        s.F0        = glm::mix(glm::vec3(0.04f), base, refl);
+        float spec = m.specular, spec90 = m.specular90;
+        s.power = m.specularPower;
+        if (m.specularFn) {
+            const glm::vec3 v = m.specularFn->eval(op, n, uv3);
+            spec = v.x;
+            if (m.specularFn->resultWidth > 1) spec90 = v.y;
+            if (m.specularFn->resultWidth > 2) s.power = std::max(v.z, 0.01f);
+        }
+        spec        = glm::clamp(spec, 0.0f, 1.0f);
+        s.F0        = glm::mix(glm::vec3(spec), base, refl);
+        s.F90       = spec90 >= 0.0f ? std::min(spec90, 1.0f)
+                    : spec < 0.04f   ? glm::mix(spec * 25.0f, 1.0f, refl) : 1.0f;
+        s.highlight = m.highlightFn ? m.highlightFn->eval(op, n, uv3) : m.highlight;
+        s.brilliance = m.brillianceFn ? m.brillianceFn->eval(op, n, uv3).x : m.brilliance;
         const float r = glm::clamp(m.roughnessFn ? m.roughnessFn->eval(op, n, uv3).x
                                                  : m.roughness, 0.03f, 1.0f);
         s.alpha     = r * r;
@@ -1649,7 +1696,8 @@ struct Tracer {
             s.diffuse   = base;
             s.F0        = glm::vec3(0.04f);
         }
-        s.coverage  = coverageAt(m, uv);
+        s.coverage  = m.opacityFn ? glm::clamp(m.opacityFn->eval(op, n, uv3).x, 0.0f, 1.0f)
+                                  : coverageAt(m, uv);
         s.glass     = m.glass;
         s.translucency = glm::clamp(m.translucency, 0.0f, 1.0f);
         return s;
@@ -1693,14 +1741,20 @@ struct Tracer {
     // covector), with its component along the normal removed.
     glm::vec3 bumped(const Material& m, const HitInfo& hi, const glm::vec3& op,
                      const glm::vec3& N) const {
-        constexpr float h = 1e-3f;
+        // Far from the origin a thousandth is lost in the rounding.
+        const float far = std::max(std::fabs(op.x), std::max(std::fabs(op.y), std::fabs(op.z)));
+        const float h = m.bumpStep > 0.0f ? std::max(m.bumpStep, 4e-6f * far) : std::max(1e-3f, 2e-4f * far);
         const Func& f = *m.bumpFn;
         const glm::vec3 uv3(hi.uv, 0.0f);
         glm::vec3 g((f.eval(op + glm::vec3(h, 0, 0), N, uv3).x - f.eval(op - glm::vec3(h, 0, 0), N, uv3).x),
                     (f.eval(op + glm::vec3(0, h, 0), N, uv3).x - f.eval(op - glm::vec3(0, h, 0), N, uv3).x),
                     (f.eval(op + glm::vec3(0, 0, h), N, uv3).x - f.eval(op - glm::vec3(0, 0, h), N, uv3).x));
         g *= m.bumpStrength / (2.0f * h);
-        if (hi.toPattern) g = glm::transpose(glm::mat3(*hi.toPattern)) * g;
+        if (hi.toPattern) {
+            const glm::mat3 tp(*hi.toPattern);
+            g = glm::transpose(tp) * g;
+            if (m.bumpScales) g /= std::cbrt(std::max(std::fabs(glm::determinant(tp)), 1e-30f));
+        }
         const glm::vec3 t = g - glm::dot(g, N) * N;
         const glm::vec3 n = N - t;
         const float l = glm::length(n);
@@ -1734,12 +1788,30 @@ struct Tracer {
         const glm::vec3 H = glm::normalize(V + L);
         const float NoH = std::max(0.0f, glm::dot(N, H));
         const float VoH = std::max(0.0f, glm::dot(V, H));
-        const glm::vec3 spec = fresnel(s.F0, VoH) *
+        const glm::vec3 spec = fresnel(s.F0, VoH, s.F90, s.power) *
                                (ggxD(NoH, s.alpha) * smithVis(NoV, NoL, s.alpha));
         // The near side keeps whatever the far side did not take.
         return s.diffuse * ((1.0f - s.translucency) * (1.0f / kPi))
              + spec * specScale;
     }
+
+    // What a lamp adds besides the BRDF: the highlight only lamps make, and
+    // the part of the diffuse light a brilliance takes away. Times the
+    // irradiance, the cosine included.
+    glm::vec3 lampExtra(const Surface& s, const glm::vec3& N, const glm::vec3& V, const glm::vec3& L) const {
+        const float NoL = glm::dot(N, L);
+        if (NoL <= 0.0f) return glm::vec3(0.0f);
+        glm::vec3 e(0.0f);
+        if (s.highlight.x > 0.0f) {
+            const float NoH = std::max(0.0f, glm::dot(N, glm::normalize(V + L)));
+            e += glm::mix(glm::vec3(1.0f), s.baseColor, glm::clamp(s.highlight.z, 0.0f, 1.0f)) *
+                 (s.highlight.x * std::pow(NoH, std::max(1.0f, s.highlight.y)) * (1.0f / kPi));
+        }
+        if (s.brilliance != 1.0f)
+            e += s.diffuse * ((1.0f - s.translucency) * (1.0f / kPi) * (std::pow(NoL, std::max(s.brilliance, 0.0f)) - NoL));
+        return e;
+    }
+    static bool hasExtra(const Surface& s) { return s.highlight.x > 0.0f || s.brilliance != 1.0f; }
 
     // The pdf the sampler below would have used for this direction. Needed
     // separately because the sampler picks between two lobes and the weight has
@@ -1784,9 +1856,10 @@ struct Tracer {
         sunSeen = 0.0f;
         const bool inMedium = sigma.x > 0.0f || sigma.y > 0.0f || sigma.z > 0.0f;
         float exitT = kInf;
+        const Ray* shadow = nullptr;   // the shadow ray being walked
         const auto alphaFn = [&](const Hit& h) {
             if (inMedium && h.t < exitT && materialAt(h).glass) exitT = h.t;
-            return shadowFactor(h);
+            return shadowFactor(h, shadow);
         };
         // The column of water between the point and where its shadow ray
         // leaves it. A ray that never leaves (the medium is all there is in
@@ -1803,6 +1876,7 @@ struct Tracer {
         // bed in the picture lost its sun.
         const auto shadowRay = [&](const Ray& sr, float tMax) {
             exitT = kInf;
+            shadow = &sr;
             glm::vec3 tr = bvh.transmittance(sr, tMax, alphaFn);
             tr *= column(tMax);
             return tr;
@@ -1819,7 +1893,7 @@ struct Tracer {
             const bool behind = NoL < 0.0f && s.translucency > 0.0f;
             if (NoL > 0.0f || behind) {
                 Ray sr;
-                sr.o = P + (behind ? -N : N) * kRayEps;
+                sr.o = P + (behind ? -N : N) * rayEps(P);
                 sr.d = dir;
                 sr.prepare();
                 // The clouds first: a point in their shadow needs no shadow
@@ -1839,6 +1913,7 @@ struct Tracer {
                     if (sunPdf > 0.0f)
                         c *= misWeight(sunPdf, pdfBsdf(s, N, V, dir, pSpec));
                     L += c;
+                    if (hasExtra(s)) L += sc.sun.color * tr * lampExtra(s, N, V, dir);
                 }
             }
         }
@@ -1858,7 +1933,7 @@ struct Tracer {
             const bool envBehind = NoL < 0.0f && s.translucency > 0.0f;
             if (pdfE > 1e-4f && (NoL > 0.0f || envBehind)) {
                 Ray sr;
-                sr.o = P + (envBehind ? -N : N) * kRayEps;
+                sr.o = P + (envBehind ? -N : N) * rayEps(P);
                 sr.d = dir;
                 sr.prepare();
                 const glm::vec3 tr = shadowRay(sr, kInf);
@@ -1887,7 +1962,7 @@ struct Tracer {
             // square as the light says: matching the raster path's brightness
             // matters more here than being right about a light the author
             // already tuned by eye against the other one.
-            float att = lampFalloff(dist, lamp.range, lamp.inverseSquare);
+            float att = lamp.attenuation(dist);
             if (att <= 0.0f) continue;
 
             if (lamp.isSpot()) {
@@ -1932,12 +2007,13 @@ struct Tracer {
             sd /= sdist;
 
             Ray sr;
-            sr.o = P + N * kRayEps;
+            sr.o = P + N * rayEps(P);
             sr.d = sd;
             sr.prepare();
-            const glm::vec3 tr = shadowRay(sr, sdist - kRayEps);
+            const glm::vec3 tr = lamp.shadowless ? glm::vec3(1.0f) : shadowRay(sr, sdist - kRayEps);
             if (luminance(tr) < 1e-4f) continue;
             L += lamp.color * att * tr * evalBsdf(wide, N, V, d, specScale) * NoL;
+            if (hasExtra(s)) L += lamp.color * att * tr * lampExtra(s, N, V, sd);
         }
         return L;
     }
@@ -1977,7 +2053,7 @@ struct Tracer {
             const bool hole = m.additive ||
                               (m.alphaMode == 1 && texAlphaAt(m, hi.uv) < m.alphaCutoff);
             if (!hole) { found = &m; break; }
-            ray.o = ray.o + ray.d * (hit.t + kRayEps);
+            ray.o = ray.o + ray.d * (hit.t + rayEps(ray.o + ray.d * hit.t));
         }
         if (!found) return glm::vec3(0.0f);
         const Material& mat = *found;
@@ -2017,6 +2093,8 @@ struct Tracer {
         float primaryDist = -1.0f;
         const glm::vec3 eye = ray.o;
         const glm::vec3 eyeDir = ray.d;
+        // Highlights (Material::highlight), kept apart: see Scene::highlightClip.
+        glm::vec3 shine(0.0f);
 
         // Counts crossings of transparent surfaces separately from real
         // bounces: a ray passing through five panes of glass has scattered
@@ -2096,7 +2174,7 @@ struct Tracer {
             if (mat.additive) {
                 if (lastDelta) L += clamped(beta * s.emission * s.coverage, bounce);
                 if (++passthrough > 64) break;
-                ray.o = P + ray.d * kRayEps;
+                ray.o = P + ray.d * rayEps(P);
                 --bounce;
                 continue;
             }
@@ -2104,15 +2182,74 @@ struct Tracer {
             // Cutout and blended surfaces: decide whether this ray sees the
             // surface at all before doing any shading work.
             const bool cutoutMiss = mat.alphaMode == 1 && texA < mat.alphaCutoff;
+            // A film lies over all of it: its highlight is seen whatever the
+            // ray does next, its mirror takes its share of the rays, and what
+            // is left is the surface without either.
+            // On glass it is all there is to the reflection: what Fresnel would
+            // have made of the glass itself is left out, but for the total one.
+            if (mat.film && !cutoutMiss) {
+                if (s.highlight.x > 0.0f) {
+                    // Something to see, not light to bounce: for the eye, in
+                    // mirrors and through glass.
+                    if (lastDelta) {
+                        Surface lit = s;
+                        lit.diffuse = lit.F0 = glm::vec3(0.0f);
+                        lit.F90 = 0.0f;
+                        lit.brilliance = 1.0f;
+                        float seen = 0.0f;
+                        shine += clamped(beta * directLight(P, N, -ray.d, lit, 0.0f, rng, seen, sigma), bounce);
+                    }
+                    s.highlight = glm::vec3(0.0f);
+                }
+                glm::vec3 F = fresnel(s.F0, std::min(1.0f, std::fabs(glm::dot(N, ray.d))), s.F90, s.power);
+                if (mat.filmColorFn || mat.filmColor != glm::vec3(1.0f))
+                    F *= glm::pow(glm::max(mat.filmColorFn ? mat.filmColorFn->eval(op, gN, glm::vec3(hi.uv, 0.0f))
+                                                           : mat.filmColor, glm::vec3(0.0f)), glm::vec3(2.2f));
+                const float Fm = std::max(F.r, std::max(F.g, F.b));
+                if (Fm > 1e-4f) {
+                    // As often as it is likely to matter next to the rest.
+                    const float pr = std::min(0.95f, Fm / (Fm + 0.2f + 0.8f * luminance(s.diffuse)));
+                    if (rng.uniform() < pr) {
+                        beta *= F / pr;
+                        if (primaryDist < 0.0f) {
+                            primaryDist = glm::distance(eye, P);
+                            primaryPos  = P;
+                        }
+                        ray.d = glm::reflect(ray.d, N);
+                        ray.o = P + N * rayEps(P);
+                        lastDelta = true;
+                        continue;
+                    }
+                    beta /= 1.0f - pr;
+                }
+                s.F0 = glm::vec3(0.0f);
+                s.F90 = 0.0f;
+            }
             // Only a BLEND surface is passed through, and only by its own
             // coverage. An opaque one is solid whatever its map's alpha
             // channel happens to hold.
-            const bool blendMiss  = !mat.glass && mat.alphaMode == 2 &&
-                                    s.coverage < 0.999f &&
-                                    rng.uniform() > s.coverage;
+            // Under a film glass has a colour too, as far as it is not clear:
+            // that often it is met as any surface is.
+            const bool glass = mat.glass && !(mat.film && mat.alphaMode == 2 && rng.uniform() < s.coverage);
+            const bool blended    = !mat.glass && mat.alphaMode == 2 && s.coverage < 0.999f;
+            if (blended && mat.film && luminance(s.diffuse) < 1e-6f) {
+                // Nothing but its glow is left of it (a cloud on a dome, a
+                // flame on a pane): that counted, and on through the rest --
+                // nothing that needs leaving to chance.
+                if (++passthrough > 64) break;
+                L += clamped(beta * s.emission * s.coverage, bounce);
+                beta *= 1.0f - s.coverage;
+                if (mat.throughFn || mat.through != glm::vec3(1.0f)) beta *= throughAt(mat, hi.uv, op, gN);
+                ray.o = P + ray.d * rayEps(P);
+                --bounce;
+                continue;
+            }
+            const bool blendMiss  = blended && rng.uniform() > s.coverage;
             if (cutoutMiss || blendMiss) {
                 if (++passthrough > 64) break;
-                ray.o = P + ray.d * kRayEps;
+                if (blendMiss && (mat.throughFn || mat.through != glm::vec3(1.0f)))
+                    beta *= throughAt(mat, hi.uv, op, gN);
+                ray.o = P + ray.d * rayEps(P);
                 --bounce; // a pane is not a bounce
                 continue;
             }
@@ -2130,7 +2267,7 @@ struct Tracer {
             // Chosen before the light sampling, not after: next event
             // estimation has to weigh itself against the SAME densities the
             // scatter below will use, or the two strategies do not add up to one.
-            const float pSpec = specProbability(s);
+            const float pSpec = mat.film ? 0.0f : specProbability(s);
             // A glow that minds the sun asks the sun's own shadow ray whether it
             // is in the light, which is why a pane of glass with one takes the
             // walk it would otherwise skip. Kept to one walk because the GPU
@@ -2138,13 +2275,22 @@ struct Tracer {
             const bool  minded = mat.emissionLight != 0 && luminance(s.emission) > 0.0f;
             float       sunSeen = 0.0f;
             glm::vec3   direct(0.0f);
-            if (!mat.glass || minded)
+            if (!glass || minded) {
                 direct = directLight(P, N, V, s, pSpec, rng, sunSeen, sigma);
+            } else if (s.highlight.x > 0.0f && !mat.film) {
+                // Glass shows the lamps' highlight and nothing else of them.
+                Surface shine = s;
+                shine.diffuse = shine.F0 = glm::vec3(0.0f);
+                shine.F90 = 0.0f;
+                shine.brilliance = 1.0f;
+                direct = directLight(P, N, V, shine, pSpec, rng, sunSeen, sigma);
+                L += clamped(beta * direct, bounce);
+            }
 
             L += clamped(beta * (minded ? s.emission * sunGate(mat, N, sunSeen) : s.emission),
                          bounce);
 
-            if (mat.glass) {
+            if (glass) {
                 // A dielectric: reflect or refract, chosen by Fresnel. No next
                 // event estimation -- the lobe is a delta and a shadow ray at a
                 // mirror direction would contribute nothing but noise.
@@ -2156,6 +2302,8 @@ struct Tracer {
                 float F;
                 if (sinT2 > 1.0f) {
                     F = 1.0f; // total internal reflection
+                } else if (mat.film) {
+                    F = 0.0f; // the film has had its share
                 } else {
                     const float cosT = std::sqrt(1.0f - sinT2);
                     const float rs = (ior * cosI - cosT) / (ior * cosI + cosT);
@@ -2170,7 +2318,7 @@ struct Tracer {
                         ray.d = glm::reflect(ray.d, N);
                     } else {
                         ray.d = refr;
-                        beta *= s.baseColor; // the tint the pane carries
+                        beta *= mat.film ? throughAt(mat, hi.uv, op, gN) : s.baseColor; // the tint the pane carries
                         // Through the surface: into its body, or back out.
                         if (entering) {
                             sigma = glm::max(mat.absorption, glm::vec3(0.0f));
@@ -2181,7 +2329,7 @@ struct Tracer {
                         }
                     }
                 }
-                ray.o = P + ray.d * kRayEps;
+                ray.o = P + ray.d * rayEps(P);
                 lastDelta = true;
                 continue;
             }
@@ -2229,7 +2377,7 @@ struct Tracer {
                 beta /= q;
             }
 
-            ray.o = P + (glm::dot(N, nextDir) < 0.0f ? -N : N) * kRayEps;
+            ray.o = P + (glm::dot(N, nextDir) < 0.0f ? -N : N) * rayEps(P);
             ray.d = nextDir;
         }
 
@@ -2237,6 +2385,8 @@ struct Tracer {
         // non-finite sample is not one bad pixel: it is added into a tile's
         // running sum, and from then on every sample that tile ever takes is
         // averaged with a NaN. One firefly becomes a permanent hole.
+        if (sc.highlightClip > 0.0f) shine = glm::min(shine, glm::max(glm::vec3(sc.highlightClip) - L, glm::vec3(0.0f)));
+        L += shine;
         if (!(L.x == L.x) || !(L.y == L.y) || !(L.z == L.z)) return glm::vec3(0.0f);
         L = glm::min(L, glm::vec3(50000.0f));
         if (primaryDist > 0.0f) L = applyFog(L, eye, eyeDir, primaryDist);
@@ -2467,6 +2617,36 @@ std::vector<ProbeSh> bakeProbes(const Scene& scene,
             sh.valid = static_cast<float>(backfaces) /
                        static_cast<float>(rays) < 0.6f;
 
+            // How far it sees along each axis (ProbeSh::reachNeg/Pos). Five rays
+            // a direction, the axis and four leaning 0.25 rad off it, and the
+            // FARTHEST of them counts: a railing post or a chair leg in front of
+            // the probe stops one ray, a wall or a ceiling stops all five.
+            if (sh.valid) {
+                const float lean = 0.25f, c = std::cos(lean), s = std::sin(lean);
+                for (int axis = 0; axis < 3; ++axis)
+                    for (int sign = -1; sign <= 1; sign += 2) {
+                        glm::vec3 a(0.0f), u(0.0f), v(0.0f);
+                        a[axis] = static_cast<float>(sign);
+                        u[(axis + 1) % 3] = 1.0f;
+                        v[(axis + 2) % 3] = 1.0f;
+                        const glm::vec3 dirs[5] = {a, a * c + u * s, a * c - u * s,
+                                                   a * c + v * s, a * c - v * s};
+                        float reach = 0.0f;
+                        for (const glm::vec3& d : dirs) {
+                            Ray r;
+                            r.o = P;
+                            r.d = d;
+                            r.prepare();
+                            Hit h;
+                            const float t = bvh.closest(r, kInf, h) ? h.t : 1e30f;
+                            reach = std::max(reach, t * glm::dot(d, a));
+                        }
+                        (sign < 0 ? sh.reachNeg : sh.reachPos)[axis] = reach;
+                    }
+            } else {
+                sh.reachNeg = sh.reachPos = glm::vec3(0.0f);
+            }
+
             // Baked-only lamps: their DIRECT light as well, since nothing else
             // will draw it. Falloff as the lit shader's point lights, (1 - d/r)^2,
             // and what a surface facing the lamp gets matches that shader's
@@ -2478,7 +2658,7 @@ std::vector<ProbeSh> bakeProbes(const Scene& scene,
                 const glm::vec3 toL = lamp.position - P;
                 const float dist = glm::length(toL);
                 if (dist < 1e-3f || dist >= lamp.range) continue;
-                const float att = lampFalloff(dist, lamp.range, lamp.inverseSquare);
+                const float att = lamp.attenuation(dist);
                 const glm::vec3 w = toL / dist;
                 Ray shadow;
                 shadow.o = P;
@@ -2625,7 +2805,7 @@ float ecoSettled(const GroundLook& g, glm::vec2 xz) {
     if (g.ecoTowns <= 0) return 0.0f;
     float s = 0.0f;
     const float rag = ecoNoise(xz / 23.0f, 0x7e11u) - 0.5f;
-    for (int i = 0; i < std::min(g.ecoTowns, 8); ++i) {
+    for (int i = 0; i < std::min(g.ecoTowns, 32); ++i) {
         const glm::vec4 t = g.ecoTown[i];
         if (t.z <= 1.0f) continue;
         const float d = glm::length(xz - glm::vec2(t.x, t.y)) / t.z + 0.25f * rag;
@@ -2972,6 +3152,7 @@ glm::vec3 tonemapCurve(glm::vec3 x, int curve) {
     if (curve == 1) return agx(x);
     if (curve == 2) return pbrNeutral(x);
     if (curve == 3) return agxBase(x);
+    if (curve == 4) return glm::pow(glm::min(x, glm::vec3(1.0f)), glm::vec3(1.0f / 2.2f));
     constexpr float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
     glm::vec3 m = (x * (a * x + b)) / (x * (c * x + d) + e);
     m = glm::clamp(m, glm::vec3(0.0f), glm::vec3(1.0f));
@@ -3188,6 +3369,11 @@ void Job::run() {
                                                        cam.right * (px * halfU) +
                                                        cam.up    * (py * halfV));
                         glm::vec3 org = cam.position;
+                        if (cam.orthoHeight > 0.0f) {
+                            const float half = 0.5f * cam.orthoHeight;
+                            org += cam.right * (px * half * aspect) + cam.up * (py * half);
+                            dir = glm::normalize(cam.forward);
+                        }
                         if (cam.apertureRadius > 1e-5f) {
                             // A real lens: the ray starts somewhere on the
                             // aperture and still passes through the focal point,
@@ -3331,6 +3517,38 @@ bool Job::snapshotLdr(std::vector<unsigned char>& out) const {
 // The accelerator, built and handed over. The tracer builds its own the same
 // way a line above; this exists so a second renderer does not have to have a
 // BVH build of its own to disagree with.
+struct Picker::Impl {
+    std::shared_ptr<const Scene> scene;
+    Accel accel;
+};
+
+Picker::Picker(std::shared_ptr<const Scene> scene) : m(std::make_unique<Impl>()) {
+    m->scene = std::move(scene);
+    m->accel.build(*m->scene);
+}
+
+Picker::~Picker() = default;
+
+bool Picker::closest(const glm::vec3& origin, const glm::vec3& direction, float& t, glm::vec3& normal) const {
+    Ray r;
+    r.o = origin;
+    r.d = direction;
+    r.prepare();
+    Hit h;
+    if (!m->accel.closest(r, kInf, h)) return false;
+    t = h.t;
+    if (h.shape >= 0) { normal = h.n; return true; }
+    const Scene& sc = *m->scene;
+    const std::size_t k = static_cast<std::size_t>(h.tri);
+    const Triangle& tri = h.inst < 0 ? sc.triangles[k]
+                        : sc.meshes[static_cast<std::size_t>(m->accel.xf[static_cast<std::size_t>(h.inst)].mesh)].triangles[k];
+    normal = tri.n0 * (1.0f - h.u - h.v) + tri.n1 * h.u + tri.n2 * h.v;
+    if (h.inst >= 0) normal = m->accel.xf[static_cast<std::size_t>(h.inst)].normalToWorld * normal;
+    const float l = glm::length(normal);
+    if (l > 0.0f) normal /= l;
+    return true;
+}
+
 BvhData buildBvh(const std::vector<Triangle>& triangles) {
     Blas b;
     b.build(triangles);

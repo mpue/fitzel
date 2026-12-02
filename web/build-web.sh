@@ -34,14 +34,34 @@ if [[ ! -f "$BUILD_DIR/build.ninja" ]]; then
 fi
 cmake --build "$BUILD_DIR" --target player ${FITZEL_WEB_BUILD_ARGS:-}
 
+# C#-Spiele: .NETs WebAssembly-Runtime mit Fitzel.dll fuer den Browser
+# (sandbox/dotnet/Fitzel.Web), als _framework/ neben dem Player. Ohne .NET SDK
+# fehlt sie, und der Web-Export sagt bei einem C#-Spiel, dass seine Skripte
+# nicht laufen werden.
+FRAMEWORK=""
+if command -v dotnet >/dev/null 2>&1; then
+    rm -rf "$BUILD_DIR/dotnet"
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
+        dotnet publish sandbox/dotnet/Fitzel.Web/Fitzel.Web.csproj -c Release -nologo -v:q -tl:off \
+        "-p:PublishDir=$PWD/$BUILD_DIR/dotnet/" --artifacts-path "$BUILD_DIR/dotnet-artifacts"
+    FRAMEWORK="$BUILD_DIR/dotnet/wwwroot/_framework"
+else
+    echo "[Hinweis] kein .NET SDK: der Web-Player kann keine C#-Spiele starten." >&2
+fi
+
 for b in build/*/; do
     b="${b%/}"
     [[ "$b" == "$BUILD_DIR" || ! -d "$b/bin" || ! -x "$b/bin/sandbox" ]] && continue
     mkdir -p "$b/bin/web"
     cp -f "$BUILD_DIR/bin/player.js" "$BUILD_DIR/bin/player.wasm" \
           web/index.html web/fitzel-coi.js web/serve.py "$b/bin/web/"
+    # Ganz ersetzt: die Dateinamen tragen ihren Hash, alte blieben sonst liegen.
+    if [[ -n "$FRAMEWORK" ]]; then
+        rm -rf "$b/bin/web/_framework"
+        cp -r "$FRAMEWORK" "$b/bin/web/_framework"
+    fi
     echo "Web-Player nach $b/bin/web kopiert."
 done
 
 echo
-echo "Gebaut: $BUILD_DIR/bin/player.js + player.wasm"
+echo "Gebaut: $BUILD_DIR/bin/player.js + player.wasm${FRAMEWORK:+ + $FRAMEWORK}"

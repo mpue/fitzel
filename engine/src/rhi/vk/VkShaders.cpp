@@ -361,6 +361,7 @@ ProgramHandle VulkanDevice::createProgram(const ProgramSource& src, std::string*
         freeProgram(p);
         return {};
     }
+    p.serial = ++m_programSerial;
     return ProgramHandle{m_programs.add(std::move(p))};
 }
 

@@ -97,13 +97,24 @@ void drawMap(const PanelState& s) {
     for (const worldgen::River& r : pl.rivers)
         poly(r.points, IM_COL32(70, 135, 240, 255), r.brook ? 1.2f : 2.4f);
     for (const worldgen::Road& r : pl.roads) {
-        poly(r.points, IM_COL32(40, 36, 30, 200), 4.0f);
-        poly(r.points, IM_COL32(246, 236, 206, 255), 2.2f);
+        // A trunk road a little wider than a lane, as on a road map -- and an
+        // Autobahn broad and red over a dark casing, as on one too.
+        if (r.motorway) {
+            poly(r.points, IM_COL32(140, 38, 56, 230), 7.0f);
+            poly(r.points, IM_COL32(232, 146, 162, 255), 4.2f);
+        } else {
+            const float w = 1.0f + 0.35f * std::max(r.width - s.params.look.roadWidth, 0.0f);
+            poly(r.points, IM_COL32(40, 36, 30, 200), 4.0f * w);
+            poly(r.points, IM_COL32(246, 236, 206, 255), 2.2f * w);
+        }
+        // A deck through the points it curves on (an Autobahn's viaduct is a
+        // kilometre of arc).
         for (const worldgen::Span& b : r.bridges)
             if (b.a >= 0 && b.b < static_cast<int>(r.points.size()))
-                dl->AddLine(toScreen(r.points[static_cast<std::size_t>(b.a)]),
-                            toScreen(r.points[static_cast<std::size_t>(b.b)]),
-                            IM_COL32(235, 95, 225, 255), 3.6f);
+                for (int k = b.a; k < b.b; ++k)
+                    dl->AddLine(toScreen(r.points[static_cast<std::size_t>(k)]),
+                                toScreen(r.points[static_cast<std::size_t>(k + 1)]),
+                                IM_COL32(235, 95, 225, 255), 3.6f);
     }
     for (const worldgen::Town& t : pl.towns) {
         const float a = glm::radians(t.rotation);
@@ -111,8 +122,15 @@ void drawMap(const PanelState& s) {
         const glm::vec2 hx = ax * (0.5f * t.sizeX), hz = az * (0.5f * t.sizeZ);
         const ImVec2 q[4] = {toScreen(t.center - hx - hz), toScreen(t.center + hx - hz),
                              toScreen(t.center + hx + hz), toScreen(t.center - hx + hz)};
-        dl->AddQuadFilled(q[0], q[1], q[2], q[3], IM_COL32(150, 70, 55, 110));
-        dl->AddQuad(q[0], q[1], q[2], q[3], IM_COL32(120, 40, 28, 255), 1.5f);
+        // A city reads darker than a town, a suburb lighter than its city.
+        ImU32 fill = IM_COL32(150, 70, 55, 110), edge = IM_COL32(120, 40, 28, 255);
+        switch (t.tier) {
+        case worldgen::Tier::City:   fill = IM_COL32(120, 40, 50, 150); edge = IM_COL32(90, 20, 30, 255); break;
+        case worldgen::Tier::Suburb: fill = IM_COL32(200, 120, 90, 110); edge = IM_COL32(160, 80, 55, 255); break;
+        default: break;
+        }
+        dl->AddQuadFilled(q[0], q[1], q[2], q[3], fill);
+        dl->AddQuad(q[0], q[1], q[2], q[3], edge, t.tier == worldgen::Tier::City ? 2.2f : 1.5f);
         const ImVec2 c = toScreen(t.center);
         const ImVec2 ts = ImGui::CalcTextSize(t.name.c_str());
         const ImVec2 tp(c.x - 0.5f * ts.x, c.y - 0.5f * ts.y);
@@ -226,6 +244,8 @@ void legend(bool real) {
     key(IM_COL32(70, 135, 240, 255), "water");
     key(IM_COL32(246, 236, 206, 255), "road");
     key(IM_COL32(235, 95, 225, 255), "bridge");
+    key(IM_COL32(120, 40, 50, 255), "city");
+    key(IM_COL32(200, 120, 90, 255), "suburb");
     key(IM_COL32(150, 70, 55, 255), "town");
     key(IM_COL32(240, 160, 40, 255), "farm");
     key(IM_COL32(40, 40, 42, 255), "rock");
@@ -236,13 +256,28 @@ void legend(bool real) {
 void report(const PanelState& s) {
     if (!s.planValid) return;
     const worldgen::Report& r = s.plan.report;
-    ui::hint("%d river%s, %d brook%s \xC2\xB7 %d town%s, %d village%s \xC2\xB7 %d farm%s \xC2\xB7 %d rock%s",
+    ui::hint("%d river%s, %d brook%s \xC2\xB7 %d farm%s \xC2\xB7 %d rock%s",
              r.rivers, r.rivers == 1 ? "" : "s", r.brooks, r.brooks == 1 ? "" : "s",
-             r.towns, r.towns == 1 ? "" : "s", r.villages, r.villages == 1 ? "" : "s",
              r.farms, r.farms == 1 ? "" : "s", r.rocks, r.rocks == 1 ? "" : "s");
+    {
+        std::string places;
+        auto add = [&](int n, const char* one, const char* many) {
+            if (n <= 0) return;
+            places += (places.empty() ? "" : ", ") + std::to_string(n) + " " + (n == 1 ? one : many);
+        };
+        add(r.cities, "city", "cities");
+        add(r.suburbs, "suburb", "suburbs");
+        add(r.towns, "town", "towns");
+        add(r.villages, "village", "villages");
+        ui::hint("%s", places.empty() ? "No places." : places.c_str());
+    }
     ui::hint("%d road%s, %.1f km, %d bridge%s \xC2\xB7 steepest %.0f%% (limit %.0f%%)",
              r.roads, r.roads == 1 ? "" : "s", r.roadKm, r.bridges, r.bridges == 1 ? "" : "s",
              r.steepestRoad * 100.0f, s.params.look.maxGrade * 100.0f);
+    if (r.motorways > 0)
+        ui::hint("%d Autobahn%s, %.1f km \xC2\xB7 crossed %d time%s, over or under",
+                 r.motorways, r.motorways == 1 ? "" : "s", r.motorwayKm,
+                 r.overpasses, r.overpasses == 1 ? "" : "s");
     char sea[48] = "no sea";
     if (s.plan.sea) std::snprintf(sea, sizeof(sea), "sea at %.0f m", s.plan.seaLevel);
     char tree[48] = "no tree line";
@@ -656,10 +691,61 @@ bool character(const PanelState& s, Settled& slid) {
     now |= enumCombo("Brook kind", c.brook, static_cast<int>(rivergen::Preset::Count), rivergen::presetName);
 
     ui::sectionText("Settlement");
-    ImGui::SliderInt("Towns", &c.towns, 0, 3); slid();
+    {
+        float pct = c.urbanity * 100.0f;
+        if (ImGui::SliderFloat("Urbanity", &pct, 0.0f, 100.0f, "%.0f%%")) {
+            c.urbanity  = pct * 0.01f;
+            c.ownCounts = false;
+        }
+        slid();
+        tip("How built-up the land is. 0: hamlets in the wild. 25%: farmland and its\n"
+            "villages. 50%: market towns. 75%: a city with suburbs and towns round it.\n"
+            "100%: a metropolis. The places are ranked as a real country's are: the big\n"
+            "one on the best site (a city spans its river), the middling ones spread round\n"
+            "it, villages filling the land between, farms in what is left. Sets the counts\n"
+            "below, for this map's size.");
+        ui::hint("%s", worldgen::urbanityName(c.urbanity));
+    }
+    ImGui::SliderFloat("Farmland", &c.farmland, 0.0f, 2.0f, "%.2f"); slid();
+    tip("How much of the open land is farmed: more or fewer of the farms the\n"
+        "urbanity calls for.");
+    // The counts follow the urbanity (and the map's size) until one is set by
+    // hand; then all of them are the user's, starting from what they showed.
+    const worldgen::Settlement st = worldgen::settlement(c, s.params.size);
+    auto own = [&] {
+        if (c.ownCounts) return;
+        c.cities = st.cities; c.city = st.city; c.suburbs = st.suburbs;
+        c.towns = st.towns; c.villages = st.villages; c.farms = st.farms;
+        c.ownCounts = true;
+    };
+    auto counted = [&](const char* label, int& field, int shown, int most) {
+        int v = shown;
+        if (ImGui::SliderInt(label, &v, 0, most)) { own(); field = v; }
+        slid();
+    };
+    auto kind = [&](const char* label, cityplan::Preset& field, cityplan::Preset shown) {
+        cityplan::Preset v = shown;
+        if (enumCombo(label, v, static_cast<int>(cityplan::Preset::Count), cityplan::presetName)) {
+            own(); field = v; return true;
+        }
+        return false;
+    };
+    counted("Cities", c.cities, st.cities, 3);
+    now |= kind("City kind", c.city, st.city);
+    counted("Suburbs", c.suburbs, st.suburbs, 5);
+    tip("Grown on at a city's edge, along its streets, where its roads leave it.\n"
+        "Only with a city.");
+    counted("Towns", c.towns, st.towns, 6);
     now |= enumCombo("Town kind", c.town, static_cast<int>(cityplan::Preset::Count), cityplan::presetName);
-    ImGui::SliderInt("Villages", &c.villages, 0, 8); slid();
+    counted("Villages", c.villages, st.villages, 14);
     now |= enumCombo("Village kind", c.village, static_cast<int>(cityplan::Preset::Count), cityplan::presetName);
+    if (c.ownCounts) {
+        ImGui::TextDisabled("Counts set by hand.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Follow the urbanity")) { c.ownCounts = false; now = true; }
+    } else {
+        ui::hint("Counts follow the urbanity and the map's size.");
+    }
     ImGui::SliderFloat("Village size", &c.villageScale, 0.4f, 1.5f, "%.2f"); slid();
     {
         float pct = c.siteSlope * 100.0f;
@@ -668,7 +754,7 @@ bool character(const PanelState& s, Settled& slid) {
         tip("How steep a place may be and still be built on. Nothing levels a town's\n"
             "ground: a lot steeper than the town allows is simply left empty.");
     }
-    ImGui::SliderInt("Farms", &c.farms, 0, 30); slid();
+    counted("Farms", c.farms, st.farms, 30);
     now |= enumCombo("Farmhouse", c.farmHouse, static_cast<int>(housegen::Preset::Count), housegen::presetName);
     if (ImGui::ColorEdit3("Facades", &c.facade.x, ImGuiColorEditFlags_NoInputs)) {}
     slid();
@@ -689,6 +775,10 @@ bool character(const PanelState& s, Settled& slid) {
     tip("0: every place reached once (a tree). Higher: loops where the tree makes\n"
         "the longest detours.");
     ImGui::SliderInt("Roads off the map", &c.exits, 0, 4); slid();
+    ImGui::SliderInt("Autobahns", &c.motorways, 0, 2, c.motorways == 0 ? "none" : "%d"); slid();
+    tip("Autobahns across the map, edge to edge, past the biggest place: straights\n"
+        "and wide curves on a grade line of at most 4 %, over the valleys on\n"
+        "viaducts. The country roads cross them over or under, never on the level.");
 
     ui::sectionText("Nature");
     ImGui::SliderFloat("Forest", &c.forest, 0.0f, 1.0f, "%.2f"); slid();

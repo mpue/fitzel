@@ -13,6 +13,8 @@
 #include <fitzel/graphics/EnvironmentIBL.hpp>
 #include <fitzel/render/Renderer.hpp>
 
+#include "CustomShader.hpp"
+#include "ShaderParamsUi.hpp"
 #include "SkyLayers.hpp"
 #include "UiStyle.hpp"
 
@@ -118,9 +120,10 @@ void drawSkyPanel(const SkyPanelState& s) {
             ImGui::SliderFloat("Coverage##volfog", &s.volFog.medium.coverage,
                                0.0f, 0.95f);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("How much of the volume has fog in it at all.\n"
+                ImGui::SetTooltip("The noise level the fog starts at.\n"
                                   "Low = a solid body, high = separate banks\n"
-                                  "with clear air between them.");
+                                  "with clear air between them; above ~0.6\n"
+                                  "hardly any fog is left.");
 
             ui::sectionText("Noise");
             ImGui::SliderFloat("Scale##volfog", &s.volFog.medium.noiseScale,
@@ -391,6 +394,38 @@ void drawPostPanel(const PostPanelState& s) {
             }
         }
 
+        if (postSection("Tilt-shift", &look.tiltOn)) {
+            ImGui::BeginDisabled(!look.tiltOn);
+            ImGui::SliderFloat("Blur##tilt", &look.tiltBlur, 0.0f, 40.0f, "%.0f px");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("How soft the picture gets away from the band.");
+            ImGui::SliderFloat("Position", &look.tiltCenter, 0.0f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Where the sharp band sits: 0 at the bottom of\n"
+                                  "the picture, 1 at the top.");
+            ImGui::SliderFloat("Width",    &look.tiltWidth, 0.0f, 0.5f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Half the sharp band, in picture heights.");
+            ImGui::SliderFloat("Falloff",  &look.tiltFalloff, 0.02f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("How far past the band the blur takes to\n"
+                                  "reach its full width.");
+            ImGui::SliderFloat("Angle",    &look.tiltAngle, -90.0f, 90.0f, "%.0f deg");
+            ImGui::SliderFloat("Toy colours", &look.tiltColour, 0.0f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Louder colours and more contrast, as a model\n"
+                                  "is painted.");
+            ui::hint("Looks like a miniature from high up, looking down.\n"
+                     "Takes the place of the depth of field while on.\n"
+                     "A script can switch it with game.setTiltShift(on).");
+            ImGui::EndDisabled();
+            if (resetButton("tilt")) {
+                look.tiltBlur  = def.tiltBlur;  look.tiltCenter  = def.tiltCenter;
+                look.tiltAngle = def.tiltAngle; look.tiltWidth   = def.tiltWidth;
+                look.tiltFalloff = def.tiltFalloff; look.tiltColour = def.tiltColour;
+            }
+        }
+
         if (postSection("Anti-aliasing", nullptr)) {
             ImGui::Checkbox("TAA", &look.taaEnabled);
             if (ImGui::IsItemHovered())
@@ -404,6 +439,68 @@ void drawPostPanel(const PostPanelState& s) {
             ImGui::Checkbox("FXAA", &look.fxaaEnabled);
             ImGui::EndDisabled();
             ui::hint("The player's Graphics menu sets these as well.");
+        }
+
+        // The scene's own post shaders, run in this order after the built-in
+        // effects of their stage.
+        if (s.postShaders && s.shaders && s.assetDb && postSection("Custom effects", nullptr)) {
+            std::vector<customshader::PostEntry>& stack = *s.postShaders;
+            int moveUp = -1, moveDown = -1, remove = -1;
+            for (std::size_t i = 0; i < stack.size(); ++i) {
+                customshader::PostEntry& e = stack[i];
+                ImGui::PushID(static_cast<int>(i));
+                const customshader::Library::Entry* en = s.shaders->find(e.shader);
+                ImGui::Checkbox("##on", &e.enabled);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Run this effect");
+                ImGui::SameLine();
+                const std::string name = en ? en->asset.name : "(missing shader)";
+                const bool open = ImGui::TreeNodeEx("##fx", ImGuiTreeNodeFlags_DefaultOpen, "%s%s",
+                                                    name.c_str(),
+                                                    en ? (en->asset.stage == customshader::PostStage::Hdr
+                                                              ? "   before tonemap" : "   after tonemap")
+                                                       : "");
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - 118.0f);
+                ImGui::BeginDisabled(i == 0);
+                if (ImGui::ArrowButton("##up", ImGuiDir_Up)) moveUp = static_cast<int>(i);
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(i + 1 == stack.size());
+                if (ImGui::ArrowButton("##down", ImGuiDir_Down)) moveDown = static_cast<int>(i);
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Edit") && s.editShader && e.shader.valid()) s.editShader(e.shader);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take it out of the stack");
+                if (open) {
+                    if (en) {
+                        shaderui::status(en);
+                        shaderui::params(en->params, e.values, *s.assetDb, "postfxparams");
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            if (moveUp > 0) std::swap(stack[moveUp], stack[moveUp - 1]);
+            if (moveDown >= 0 && moveDown + 1 < static_cast<int>(stack.size()))
+                std::swap(stack[moveDown], stack[moveDown + 1]);
+            if (remove >= 0) stack.erase(stack.begin() + remove);
+
+            fitzel::AssetId add;
+            if (shaderui::shaderCombo("##addfx", *s.shaders, customshader::Kind::Post, add, false,
+                                      ImGui::GetContentRegionAvail().x - 110.0f) && add.valid())
+                stack.push_back({add, true, {}});
+            ImGui::SameLine();
+            if (ImGui::Button("New effect...") && s.newShader) {
+                const fitzel::AssetId id = s.newShader("Effect");
+                if (id.valid()) {
+                    stack.push_back({id, true, {}});
+                    if (s.editShader) s.editShader(id);
+                }
+            }
+            ui::hint("Add a post shader from the project (the list), or make a new\n"
+                     "one. They run in this order, after the built-in effects of\n"
+                     "their stage; their values are this scene's.");
         }
     }
     ImGui::End();
@@ -557,6 +654,36 @@ void drawEnvironmentPanel(const EnvironmentPanelState& s) {
         ImGui::EndDisabled();
         ImGui::TextDisabled("Lights surfaces from the panorama\n"
                             "(diffuse irradiance + specular).");
+
+        ImGui::SeparatorText("Sky light");
+        const bool hdriLights = s.iblEnabled && s.environment.valid();
+        ImGui::BeginDisabled(hdriLights);
+        ImGui::Checkbox("Ambient from the sky", &s.skyLight);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("The sky as it is now -- its colour, its clouds, the\n"
+                              "ground under the horizon -- lights everything the\n"
+                              "sun does not reach: faces turned up go sky-blue,\n"
+                              "faces turned down take the ground's bounce, and\n"
+                              "every surface mirrors the sky along its rim.\n"
+                              "Off: one flat ambient colour for every direction.\n"
+                              "A baked light grid still wins where it lies.");
+        ImGui::BeginDisabled(!s.skyLight);
+        ImGui::Checkbox("As bright as the real sky", &s.skyLightReal);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("By day the shade is lit as brightly as the sky\n"
+                              "above really lights it -- about five times the\n"
+                              "old flat ambient, which left shadows near black.\n"
+                              "At night the scene's own moonlit fill stays.\n"
+                              "Off: the sky gives direction and colour only, at\n"
+                              "the brightness the scene's ambient was tuned to.\n"
+                              "(A room with no light grid sees no sky: turn this\n"
+                              "off there, or bake the grid.)");
+        ImGui::SliderFloat("Strength", &s.skyLightStrength, 0.0f, 3.0f, "%.2f");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Scales the sky light (the ambient), 1 = as is.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (hdriLights) ImGui::TextDisabled("(the HDRI lights the scene)");
     }
     ImGui::End();
 }

@@ -11,10 +11,11 @@
 #include <fitzel/graphics/InstancedMesh.hpp>
 #include <fitzel/graphics/Shader.hpp>
 #include <fitzel/graphics/Texture.hpp>
+#include <fitzel/rhi/Types.hpp>
 
 #include "FrameRender.hpp"
 
-namespace fitzel { class AssetDatabase; }
+namespace fitzel { class AssetDatabase; class RenderTarget; }
 class ParticleComponent;
 struct Entity;
 
@@ -40,6 +41,9 @@ struct Entity;
 class ParticleSystem : public RendererBase {
 public:
     ParticleSystem() = default;
+    ~ParticleSystem();
+    ParticleSystem(const ParticleSystem&) = delete;
+    ParticleSystem& operator=(const ParticleSystem&) = delete;
 
     // Load the shader and build the instance buffer. Needs a live device;
     // returns false if the shader failed to compile (the system then draws
@@ -56,7 +60,11 @@ public:
 
     // Draw every live particle. Depth-tested against the scene but never writing
     // depth -- transparent sprites that wrote depth would erase each other.
-    void draw(const FrameContext& ctx) override;
+    void draw(const FrameContext& ctx) override { draw(ctx, nullptr); }
+    // ...with the target being drawn into, whose depth soft emitters fade
+    // against (copied first: a target cannot be read while it is drawn to). It
+    // is bound again afterwards. Null draws every emitter hard.
+    void draw(const FrameContext& ctx, const fitzel::RenderTarget* scene);
 
     // Drop every particle without touching the emitters' settings. For Play
     // starting or stopping, where the world is rebuilt and last session's smoke
@@ -92,11 +100,16 @@ public:
         std::shared_ptr<fitzel::Texture> tex;
         bool  additive = false;
         float stretch  = 0.0f;
+        int   cols = 1, rows = 1;  // the sprite sheet (frames read along the rows)
+        float aspect = 1.0f;       // quad width over height
+        float soft   = 0.0f;       // metres of fade into the scene behind
         std::vector<float> data;   // packed instances
         float depth = 0.0f;        // distance to the camera, for back-to-front order
     };
-    // This frame's draws, for the path tracer (WorldTrace.cpp): 12 floats a
-    // particle -- pos3, size, rot, rgba (linear, unlit), vel3.
+    // This frame's draws, for the path tracer (WorldTrace.cpp): kStride floats a
+    // particle -- pos3, size (the height), rot, rgba (linear, unlit), vel3,
+    // frame (fractional: blended with the next), mirrored (0/1).
+    static constexpr int kStride = 14;
     const std::vector<Batch>& batches() const { return m_batches; }
 
 private:
@@ -105,6 +118,9 @@ private:
         float life = 0.0f, life0 = 1.0f;
         float size0 = 1.0f;      // per-particle size roll, applied to the curve
         float rot = 0.0f, spin = 0.0f;
+        float frame0 = 0.0f;     // where in the sprite sheet it starts
+        float phase  = 0.0f;     // its own turbulence
+        bool  flip   = false;    // mirrored left to right
     };
     // One emitter's live state. Keyed by entity id rather than held on the
     // component, so a component that is copied (prefab, undo, Play's snapshot)
@@ -134,4 +150,9 @@ private:
     fitzel::Shader        m_shader;
     fitzel::InstancedMesh m_mesh;
     bool                  m_ready = false;
+    // The scene's depth, copied for soft emitters (see draw).
+    fitzel::rhi::FramebufferHandle m_depthFbo;
+    fitzel::rhi::TextureHandle     m_depthTex;
+    int  m_depthW = 0, m_depthH = 0;
+    bool m_depthStencil = false;
 };

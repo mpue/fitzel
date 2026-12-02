@@ -38,6 +38,32 @@ für Standbilder und ein Synthesizer für eigene Musik.
   wird mit den vorhandenen Generatoren (Terrain, Flüsse, Town generator, Straßen, Häuser,
   prozedurale Felsen, Vegetation), das Rezept wird mit der Szene gespeichert. Geprüft mit
   `worldcheck` (jede Region über ein Dutzend Seeds; `--map` zeichnet einen Plan).
+  **Urbanität** (Character > Settlement): ein Regler von Wildnis (Weiler) über Bauernland
+  (Dörfer, ein Marktflecken) und Kleinstadtland bis zur Stadtregion und Metropole. Die Orte
+  bilden eine Hierarchie wie ein echtes Land: der größte auf dem besten Platz (eine Stadt
+  überspannt ihren Fluss, gern an einem Zusammenfluss oder einer Mündung), die mittleren
+  mit Abstand um ihn verteilt, Dörfer füllen das Land dazwischen, Höfe den Rest; Vororte
+  wachsen am Stadtrand, nach dem Straßenraster der Stadt ausgerichtet und bevorzugt dort,
+  wo eine Straße hinausführt („Wolfsborn-Nord“). Findet das Gelände keinen Platz für die
+  volle Größe, wird die Stadt kleiner, notfalls eine Kleinstadt. Das Straßennetz folgt der
+  Hierarchie: große Orte werden zuerst und direkt verbunden, Stadt- und Fernstraßen sind
+  ein bis zwei Meter breiter als Dorfstraßen. Die Anzahlen (Städte, Vororte, Kleinstädte,
+  Dörfer, Höfe) folgen der Urbanität und der Kartengröße, bis man eine von Hand setzt;
+  „Farmland“ regelt, wie viel Land bewirtschaftet wird. Alte Rezepte behalten ihre
+  eigenen Anzahlen. `worldcheck` prüft Abstände nach Rang, Vororte am Stadtrand, breitere
+  Hauptstraßen und einen Regler-Durchlauf über zwei Regionen (`WC_URBAN=` für `--map`).
+  **Autobahnen** (Roads > Autobahns; Mittelgebirge, Alpental, Flussniederung und Küste
+  haben eine): vor den Landstraßen geplant, vom einen Kartenrand zum gegenüberliegenden,
+  an der größten Stadt in ein paar hundert Metern Abstand vorbei, um jeden Ort herum,
+  tief und eben, wo das Land es erlaubt. Die Trasse besteht aus langen Geraden und
+  Bögen mit großem Radius (bis 900 m), ihre Höhe ist die 4-%-Gradiente, auf der die
+  Straße gebaut wird – wo die hoch über dem Talgrund steht, wird sie Talbrücke. Jede
+  Landstraße, die sie kreuzt, geht darüber (Brücke mit Rampen, notfalls über ihre eigene
+  Flussbrücke hinweg), darunter durch (Durchlass im Damm, oder im Trog) oder die
+  Autobahn wird angehoben. `worldcheck` prüft 4 %, Radien, Ortsabstand, Rand zu Rand und
+  dass keine Querung niveaugleich ist. Alte Rezepte bleiben ohne Autobahn. Echte Orte
+  legen ihre Autobahnen (zwei Richtungsfahrbahnen) mit Fahrstreifen, Standstreifen und
+  Quergefälle an.
   - **Ein echter Ort** („A real place“): statt einer erfundenen Region ein Quadrat einer
     echten Karte (500 m bis 4 km), ausgewählt auf einer OpenStreetMap-Karte im Panel –
     Ortssuche, ziehen, zoomen, Klick setzt die Mitte. Gelände aus dem Höhenmodell
@@ -156,6 +182,19 @@ für Standbilder und ein Synthesizer für eigene Musik.
     links und/oder rechts), die an jeder Kreuzung enden. Stadtstraßen und die Landstraßen
     des Weltgenerators bekommen das von selbst; im Road-Panel unter Crown, Edge roll und
     Lines (`roadcheck`).
+  - **Straßentypen** (Road-Panel: Type): Landstraße, Stadtstraße, Dorfgasse und
+    **Autobahn** belegen Breite, Querschnitt, Markierung und Gradiente vor. Die Autobahn
+    nach RQ 31: zwei Fahrstreifen à 3,75 m je Richtung mit Standstreifen, 3,5 m
+    Mittelstreifen mit Betonschutzwand (Step-Profil, 0,81 m, kollidiert), einseitiges
+    Quergefälle 2,5 % vom Mittelstreifen nach außen, Leitlinien 6/12 m (15 cm) und
+    Breitstrich-Randlinien (30 cm). Sie folgt nicht dem Gelände, sondern einer Gradiente
+    mit höchstens 4 % (Kuppen und Wannen ausgerundet; Regler „Max grade“), Einschnitte
+    und Dämme mit Böschung 1:1,5 („Side slopes“), Talbrücken auf zwei Stützen je Achse.
+    Sie kreuzt keine Straße niveaugleich, und Pfeiler einer Brücke, die über eine andere
+    Straße führt, bleiben von deren Fahrbahn weg. Bäume halten Abstand zur ganzen Breite,
+    ohne dass Dorfgassen breiter freigeräumt werden. Einzeln einstellbar: Lanes, Lane
+    width, Median, Median barrier, One direction only (eine Richtungsfahrbahn, wie echte
+    Orte Autobahnen zeichnen).
 - **Straßenrand wird automatisch abgeleitet**: Leitplanken, Bordsteine und Pfosten.
 - **Weitere Spline-Geometrie**: Zaun, Mauer, Gleis. Dazu ein Designer für freistehende
   Brücken.
@@ -312,11 +351,23 @@ für Standbilder und ein Synthesizer für eigene Musik.
 - **Licht**: Sonne mit Kaskadenschatten, Punktlichter (16 aktiv) und Spots (8 aktiv), davon
   8 mit Schatten: Spots mit *Cast shadows* nehmen die Plätze, die die Punktlichter frei
   lassen, und zeichnen nur die Würfelseiten und was in ihrem Kegel steht (ihr eigenes
-  Gehäuse nicht). HDRI-Beleuchtung und ein gebackenes Lichtproben-Gitter.
+  Gehäuse nicht). HDRI-Beleuchtung und ein gebackenes Lichtproben-Gitter, wahlweise nur in
+  einem Kasten (*Only inside a box*, mit der Szene gespeichert): ein paar Räume bekommen so
+  halbmeterfeine Proben statt grober über alles, was die Szene sonst noch hält. Licht bleibt
+  auf seiner Seite der Wand: jede Probe weiß, wie weit sie entlang der Achsen sieht, und eine
+  Fläche mischt nur die Proben, die sie sehen (kein heller Streifen mehr oben an den Wänden
+  unter einem Dach, kein Himmel durch die Wand); der Bake glättet das Rauschen über sichtbare
+  Nachbarn, und das Probenbudget vergrößert die Zellen in allen Achsen gleich.
   Lampen-Schatten sind gecacht: was stillsteht, zeichnet eine Lampe einmal; pro Frame kommt
   nur hinzu, was sich bewegt (laufende Figuren, Türen), und still ist erst, was ein paar
   Frames stillsteht. Wechselt eine Lampe ihren Schattenplatz, blendet ihr Schatten vorher
   weich aus. Steht die Sonne unter dem Horizont, zeichnet sie keine Kaskaden.
+  Die Schatten der Lampen und Spots sind weich wie unter einer echten Birne: scharf, wo
+  etwas auf dem Boden steht, breiter mit dem Abstand zwischen Werfendem und Fläche (erst
+  ein paar Blicke, wie weit weg die Werfer sind, dann eine Scheibe von Blicken so breit
+  wie der Halbschatten, je Pixel und Bild gedreht, damit TAA glättet). Jeder Blick
+  vergleicht mit der Ebene der Fläche selbst, so beschattet sich ein flach gesehener
+  Boden nicht selbst.
 
 ## Rendering
 
@@ -347,6 +398,10 @@ für Standbilder und ein Synthesizer für eigene Musik.
 - **Comic-Look** als Post-Effekt: Tusche aus der Tiefe (Falten, Silhouetten), Cel-Bänder,
   ein Punktraster im Dunkeln; das HUD bleibt unberührt, Skripte schalten ihn mit
   `game.setComic`.
+- **Tilt-Shift** als Post-Effekt: ein scharfes Band (Lage, Breite, Übergang, Winkel), der
+  Rest weich im HDR-Bild geblurrt, dazu Spielzeugfarben -- die Stadt von oben wird zur
+  Modelleisenbahn. Ersetzt die Tiefenschärfe, solange er an ist; Skripte schalten ihn mit
+  `game.setTiltShift(an, position)`.
 - **Flüssigkeit auf der Linse** (`game.lensSplash`): Spritzer, durch die man die Welt
   gebrochen und unscharf sieht, Tropfen, die ruckweise die Scheibe hinunterlaufen und
   Spuren ziehen, nasses trocknet zu Flecken, die Linse wird immer dreckiger; Farbe frei
@@ -360,9 +415,34 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Kontaktschatten und SSR aus der Pose des letzten Frames.
 - **Scharfe Sonnenschatten nah an der Kamera**: die erste Kaskade reicht bis etwa 20 m
   (Cascade split 0,9; Szenen mit dem alten Standard 0,65 bekommen beim Laden den neuen),
-  ein Schatten setzt am Gegenstand an statt eine Handbreit daneben. Das Rauschen, mit dem
-  der Schattenfilter, die Kontaktschatten und SSR abtasten, wechselt mit TAA jedes Bild
-  und wird zu einem glatten Verlauf gemittelt statt als feine Schraffur stehen zu bleiben.
+  ein Schatten setzt am Gegenstand an statt eine Handbreit daneben. Der Filter der
+  Sonnenschatten ist ein glatter 16-Tap-Hardwarefilter (Shadow-Sampler, ein Zelt über
+  sieben Texel): weiche Halbschatten ohne Rauschen, auch ohne TAA. Das Rauschen, mit dem
+  Kontaktschatten, SSR und SSAO abtasten, wechselt mit TAA jedes Bild und wird zu einem
+  glatten Verlauf gemittelt statt als feine Schraffur stehen zu bleiben; die SSAO liegt
+  dafür schon vor dem TAA im Bild.
+- **Himmelslicht**: Der lebende Himmel (Wolken, Dämmerung, Sterne) wird alle paar hundert
+  Millisekunden in einen kleinen Würfel gerendert, unter dem Horizont der Boden eingesetzt,
+  und daraus Umgebungslicht und -spiegelung gefaltet (*Environment > Sky light*). Was zum
+  Himmel zeigt, wird himmelblau, was nach unten zeigt, nimmt den Bodenreflex, und jede
+  Fläche spiegelt den Himmel an ihrem Rand. Tagsüber so hell, wie der Himmel neben dieser
+  Sonne wirklich ist (vorher fünfmal dunkler, Schatten fast schwarz), nachts das
+  abgestimmte Mondlicht der Szene. Light Grids gehen weiter vor; HDRIs ersetzen es.
+- **Energieerhaltung**: Diffus und Spiegelung teilen sich das Umgebungslicht, raue Metalle
+  bekommen ihre Mehrfachstreuung zurück (nicht mehr zu dunkel).
+- **Wasserspiegelung in HDR**: Reflexion und Refraktion des Sees sind 16-Bit-Gleitkomma;
+  der Sonnenglanz im Wasser ist so hell wie die Sonne, dunkle Partien zeigen keine Stufen.
+- **Eigene Shader** für Materialien und Post-Processing, als GLSL oder als Node-Graph, im
+  *Shader Editor* (View > World) mit Live-Vorschau des echten Renderers, Fehlern an der
+  Zeile, Vervollständigung, 63 Knoten und Vorlagen (Lava, Hologramm, Moosfels, Abbrennen;
+  Nebel, Tusche-Outline, Pixel-Art, chromatische Aberration …). Material-Shader laufen in
+  `lit.frag` mit: Schatten, Himmelslicht, Spiegelungen, Nebel und Regen bleiben.
+  Post-Shader vor oder nach dem Tonemapping, als Stack je Szene. OpenGL und Vulkan.
+  Skripte stellen die Parameter live: `game.postShader(name, {…})` für einen Post-Shader
+  des Stapels, `game.setMaterialProps(m, {shaderValues = {…}})` für den Shader eines
+  Materials — Blitze, Aberration, Zoom-Blur und pulsierende Fassaden im Takt (Beispiel:
+  die Demo *.konstrukt*).
+  Siehe [custom-shaders.md](custom-shaders.md).
 - **Ansichten**: orthografisch per Num 5, mehrere Shading-Modi und bis zu vier 3D-Ansichten
   nebeneinander, jede mit eigener Kamera, Shading und Post FX.
 - **Offline-Pfadtracer**: Tiefenschärfe, weiche Sonne, Speichern als EXR, Wälder mit über
@@ -373,8 +453,13 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Zylinder, Kegel, Torus, Isoflächen) und CSG (union, merge, intersection, difference);
   Muster, Rauigkeit, Metall, Leuchten und Bump-Maps als Funktionen des Punktes, für den
   Tracer in Bytecode übersetzt. Fenster mit Live-Vorschau (View > Presentation > Strahl),
-  Kommandozeile `strahl`, Animation über `time`, sieben Beispiele. Referenz:
+  Kommandozeile `strahl`, Animation über `time`, acht Beispiele. Referenz:
   [strahl.md](strahl.md).
+- **POV-Ray-Szenen importieren**: `.pov` mit ihren `.inc`-Dateien (auch POV-Rays eigenen:
+  `colors.inc`, `textures.inc`, `functions.inc` …) im Strahl-Fenster oder mit `strahl
+  szene.pov`. Direktiven, Makros und Schleifen laufen wie dort; heraus kommt ein lesbares
+  Strahl-Skript mit denselben Körpern, Mustern, Texturen, Lichtern und der Kamera. Eine
+  `.inc` allein wird eine Bibliothek zum `import`.
 - **Performance**: Frustum-Culling, Occlusion Queries, Profiler mit Frame-Trace auf F4
   und GPU-Timer. Uniforms werden nur hochgeladen, wenn sie sich ändern, Programme nur
   gewechselt, wenn nötig (Roads-Szene: 41 → 62 fps); Terrain-Chunks teilen sich ihre
@@ -515,6 +600,41 @@ für Standbilder und ein Synthesizer für eigene Musik.
   die Knoten ordnen sich selbst an, bis man einen verschiebt (Ziehen mit Raster oder
   „Move“ + Klick), „Arrange“ ordnet neu. Zahlen per Stepper oder getippt.
 
+## Parametrisch konstruieren (Fusion-Stil)
+
+- **Parametric design** (View > 3D Print, Add-Menü „Parametric part“): Teile in Millimetern
+  wie in Fusion 360 – eine Timeline aus Features (Sketch, Extrude, Revolve, Box, Cylinder,
+  Sphere, Torus, Hole, Shell, Pattern, Mirror) mit Rollback-Marker, Unterdrücken und
+  Umsortieren; jedes Feature macht einen neuen Körper oder vereinigt, schneidet,
+  verschneidet. Jedes Feld ist ein Ausdruck mit Einheiten über eine Parametertabelle
+  (`Width / 2 + 3 mm`), dazu **Varianten** (M3/M4, klein/groß), umschaltbar mit einem Klick
+  und auf einmal als 3MF geschrieben. Volumen und Gewicht im gewählten Filament.
+  Alle Knöpfe sind Bilder mit Tooltip (Fusions Bilder, auch die Constraint-Glyphen in der
+  Skizze), Timeline als Feature-Bilder mit ziehbarem Rollback-Marker und Rechtsklick-Menü;
+  schmal angedockt liegt die Ansicht über den Eigenschaften.
+- **In der Szene:** Das Fenster bearbeitet das ausgewählte Teil (Klick im Viewport oder in
+  der Hierarchie). Der erste Klick wählt das ganze Teil (die Wurzel ist so groß wie es),
+  der zweite den Körper. Der Inspector zeigt Variante und Parameter auf Wurzel und Körpern,
+  mit Knöpfen zum Öffnen des Fensters und zum Einrahmen; ein neues Teil wird eingerahmt.
+- **Skizzen** mit Constraint-Solver (minimale Bewegung, Freiheitsgrade gezählt, freie
+  Punkte blau): Linie, Rechteck, Mittelpunkt-Rechteck, Kreis, Bogen, Punkt, Verrundung,
+  Bemaßung; Horizontal/Vertikal werden beim Zeichnen erkannt, Punkte rasten ein.
+  Widersprüchliche oder überflüssige Constraints werden abgelehnt. `Wall = 2.4` in eine
+  Bemaßung getippt legt den Parameter an. Unter der Skizze der Schnitt des Teils in ihrer Ebene.
+- **Besser als das Original:** Körper sind Distanzfelder (`CadSdf.hpp`) – Schnitt, Schale,
+  Verrundung zwischen Features können nicht „nicht berechnet werden“; ein fehlerhaftes
+  Feature steht rot in der Timeline, der Rest baut weiter. Flächen heißen nach dem, was sie
+  erzeugt hat (kein Topological-Naming-Problem): eine Skizze auf einer Fläche bleibt darauf,
+  wenn das Teil wächst. Skizzen-Verrundungen behalten die scharfe Ecke als Konstruktion, die
+  Bemaßungen daran gelten weiter.
+- Vernetzt auf einem Worker (erst Entwurf, dann die gewählte Qualität), nur dort, wo die
+  Fläche ist; Kanten werden geschärft, ebene Flächen neu trianguliert, gekrümmte auf
+  0,01–0,05 mm vereinfacht – jeder Körper geschlossen und manifold (Bambu Studio). Jede
+  Änderung baut das platzierte Teil an Ort und Stelle neu (ein Undo-Schritt): dieselben
+  Objekte, Material/Collider/Skripte und angehängte Objekte bleiben, der Ursprung bleibt stehen. Geprüft mit `cadcheck`
+  (Volumina gegen Handrechnung, Solver, Regionen, Speichern/Laden) und `cadpanelcheck`
+  (das Fenster mit Maus und Tasten bedient).
+
 ## Animation und Kamera
 
 - **Timeline**: jedes Feld im Inspector kann Keyframes bekommen.
@@ -541,11 +661,23 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Rezept als `.retarget` daneben. Daz-Exporte werden dabei repariert (Kleidung auf
   dem Körperskelett, Haare und Wimpern am Kopf).
 - **Kameras**: Verfolger, Cockpit, Kamera-Wechsler, Kamerapfade, Split-Screen.
+- **RTS-Kamera** (Kamera-Modus *RTS*, Add-Menü *RTS camera*): die Sicht eines Strategiespiels.
+  Gesteuert wird ein Punkt am Boden — WASD/Pfeile und der Bildschirmrand schieben ihn in
+  Blickrichtung (Shift schneller), das Mausrad zoomt, Q/E und die mittlere Maustaste drehen und
+  neigen, Home springt zurück; die Neigung folgt dem Zoom (nah flacher, fern von oben), das Auge
+  folgt dem Gelände und hebt sich über Hügel. Kartengrenze als Quadrat, der Mauszeiger bleibt frei
+  für das Spiel (`game.mouseRay`). Als Main Camera ist sie der Spieler: Play startet in ihr, ohne
+  Läufer. Lua `game.rtsCamera`/`game.rtsFocus`, C# `Camera.Rts`/`Camera.RtsFocus`; `camcheck`
+  prüft Startbild, Schwenk, Zoom, Rand, Hügel und Bildraten-Unabhängigkeit.
 - **Multishot-Kamera** für Werbe- und Replay-Shots, darunter Dolly Zoom und Fly-by.
 - **Regen auf Glasscheiben** (Glass-drops-Komponente): Perlen landen auf einer Scheibe,
   manche wachsen zu Tropfen und laufen herunter, der Film trocknet wieder; das Glas bricht
   das Dahinterliegende durch jeden Tropfen. Gilt für Glas-Materialien, auch auf bewegten
   Objekten (die Fenster einer fahrenden Straßenbahn).
+- **Schmutz auf Glas**: Ein Glas-Material mit Textur trägt sie als Film auf der Scheibe --
+  ihre Farbe beleuchtet wie jede Oberfläche (Staub fängt nachts das Lampenlicht, statt nur
+  das Dahinterliegende abzudunkeln), ihr Alpha sagt, wie viel der Scheibe er bedeckt; was man
+  hindurch sieht, nimmt dann den Tint des Materials als Glasfarbe (`lit.frag`, `glassFilm`).
 - **Zwischensequenzen aus Lua mitten im Level**: ein Skript führt die Kamera
   (`game.setCameraPos`/`Dir`/`Fov`) und gibt sie danach mit `game.releaseCamera()` an den
   laufenden Spieler zurück, dessen Kapsel die ganze Zeit stehen blieb.
@@ -560,6 +692,24 @@ für Standbilder und ein Synthesizer für eigene Musik.
 
 ## Gameplay
 
+- **Städtebau-Spiel** (Add-Menü *Gameplay → City game*, gespielt durch die RTS-Kamera der
+  Szene): Der echte Ort einer Szene (Weltgenerator *Ein echter Ort*) wird als Stadt übernommen —
+  jedes Gebäude ein Grundstück mit Bewohnern oder Arbeitsplätzen, nach Geschossfläche, Adresse
+  von der Stadt. Werkzeuge: Straße ziehen (rastet an Straßen ein, Brücke über Wasser, reißt ab
+  was im Weg steht, gradiert nur die Straßen in der Nähe), Zonen malen (Wohnen, Wohnen dicht,
+  Gewerbe, Industrie: Grundstücke entlang der Straßen, weg von Bahn, Wasser, Hängen und
+  Nachbarn), Entzonen, Abriss, Info-Karte. Nachfrage (Arbeit hier und in der Region, Läden je
+  Einwohner, Steuersätze) startet Baustellen — Bauzaun, Bagger, Rohbau mit Gerüst, Kran bei
+  großen — und die fertigen Häuser setzt der Stadtgenerator im Look der Stadt, in Zellen im
+  Hintergrund abgeleitet. Abgerissene Altbauten übernehmen ihre 500-m-Kachel in eigene Zellen
+  (gleiche Häuser, gleiche Hausnummern) und blenden die Kachel der Stadt im selben Frame aus.
+  HUD: Datum, Einwohner, Kasse mit Monatssaldo, Nachfrage-Balken, Tempo (Pause/1/2/3),
+  Haushalt mit Steuersätzen, Nachrichten, Zonenansicht. Spielstand pro Projekt und Szene
+  (`saves/<projekt>/city-<szene>.json`), monatlich und beim Beenden; Stop gibt Szene, Straßen
+  und Gelände zurück. Tasten: 1–7 Werkzeuge, I Info, Z Zonen, B Haushalt, Leertaste Pause,
+  +/− Tempo, [ ] Pinsel, Entf Abriss, Esc legt das Werkzeug weg. `citygamecheck` prüft die
+  Simulation (`--scene <datei>` rechnet die Startzahlen einer echten Szene), Test-Hook
+  `FITZEL_CITY` spielt ohne Hände (Zonen, Straßen, Tage, Kamera, `shot=` schreibt das Bild).
 - **Zwei Skriptsprachen: Lua oder C#.** Beim Anlegen eines Projekts wählbar (oder
   später in den Game Settings). C# läuft auf eingebettetem .NET 10, unter Windows und
   Linux (dort mit VS Code, VSCodium oder Rider als IDE); das Projekt
@@ -606,6 +756,13 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Stärke und größter Winkel einstellbar. Der Schwingpunkt ist der nächste Knochen
   (Ketten wie Haar) oder die Mitte der Vertices, die der Knochen bewegt – nichts muss
   von Hand gesetzt werden. Geprüft mit `springcheck` (auch `--model` an einer echten Figur).
+- **Angeschubste Gliedmaßen** (`game.push` / `Entity.Push`): ein Skript stößt einen Arm
+  oder ein Bein an einer Stelle der Haut an (die `game.rayFigure` findet), und die Gelenke
+  darüber geben nach – aus der Schulter am meisten, Ellbogen und Hand weniger, was unter
+  der Stelle hängt, schlenkert nach – und federn gedämpft zur Animation zurück. Ein Stoß
+  nahe am Gelenk bewegt weniger als am Ende der Gliedmaße; Stöße addieren sich, nie mehr
+  als der größte Winkel. Vor den Federknochen, also schwingt mit, was an der Gliedmaße
+  hängt. Geprüft mit `pushcheck`.
 - **Mesh-Kollider für Modelle**: ein statisches Modell kollidiert als seine eigenen
   Dreiecke statt als Hülle – Türen, Durchbrüche und Treppen sind begehbar, Laub, Gras
   und Decals bleiben außen vor. Physik auf dem Root eines importierten Modells macht
@@ -642,6 +799,15 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Tropfen, die über die UVs auf der Haut bleiben, auch wenn die Figur sich bewegt. Ein
   Emitter mit „Wets objects“ (die Dusche) macht ein Objekt mit „Gets wet“ nass, solange
   sein Wasser in dessen Box fällt; danach trocknet es über die eingestellte Zeit.
+- **Partikel aus Filmmaterial**: Das Sprite eines Emitters kann ein Bilderbogen sein
+  (Spalten × Zeilen, Bilder pro Sekunde oder einmal über die Lebensdauer, benachbarte
+  Bilder überblendet) – so werden Feuer und Rauch, vor Schwarz gefilmt, zu Partikeln.
+  Dazu ein zufälliges Startbild (so gewählt, dass die Folge nicht mitten im Leben
+  zurückspringt), jedes zweite gespiegelt, das Seitenverhältnis des Quads, Einblenden,
+  weiche Partikel (sie blenden vor der Szene dahinter aus, statt hart in Glut und Wände
+  zu schneiden) und Turbulenz für Funken, die nicht geradeaus steigen. Rauch (Alpha)
+  wird innerhalb eines Emitters von hinten nach vorn gezeichnet. Beispiel: die
+  Feuertonne auf dem Schrottplatz von FIGHT CLUB.
 - **Objekte mit Lebensdauer**: `game.spawn{…, lifetime = s}`, `game.spawnPrefab(…, s)` und
   `game.destroy(id, s)` räumen Hülsen, Funken und Trümmer selbst weg; ein Stoß direkt nach
   dem Spawn erreicht das neue Objekt (C#: `SpawnInfo.Lifetime`, `e.Destroy(seconds)`).
@@ -785,7 +951,8 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Inhalt loopen; **Piano Roll** mit Zeichnen, Verschieben, Länge, Quantisieren,
   Transponieren, Legato und gemalter Velocity; Spielen und **Aufnehmen** über die
   Computertastatur oder ein MIDI-Keyboard; Loop-Bereich, Metronom, Mute/Solo, Pegel,
-  Pan, Meter, Undo/Redo samt Auswahl, MIDI-Import und -Export, **Bounce nach WAV**.
+  Pan, Meter, Undo/Redo samt Auswahl, MIDI-Import und -Export, **Bounce nach WAV**
+  (auch ohne Editor: `songcheck --bounce song.json out.wav [projekt]`).
 - **Video Sequencer** (View > Assets): Filme schneiden wie in einem Schnittprogramm –
   Trailer, Intro, ein Video für eine Werbetafel im Spiel. Medien-Bereich, Bild, Inspector,
   Spuren: **Videospuren** übereinander (die obere deckt), **Audiospuren** darunter; Clips
@@ -1036,6 +1203,9 @@ für Standbilder und ein Synthesizer für eigene Musik.
   bleiben im Browser (IndexedDB). Läuft auch auf Hostern ohne eigene Header: ein
   mitgelieferter Service Worker macht die Seite für Threads cross-origin-isoliert.
   Kopflos: `sandbox.exe --open <projekt> --export-web <ordner>` (ebenso `--export`).
+  C#-Spiele laufen auch dort: Neben der Seite liegt dann `_framework/`, .NETs
+  WebAssembly-Runtime mit `Fitzel.dll`, die neben der Engine startet (`web/fitzel-dotnet.js`
+  verbindet die beiden).
   Im Browser fehlen Bildschirmraum-Reflexionen und Kontaktschatten. Punktlicht-Schatten
   laufen (wie am Desktop) über ein Textur-Array (`cubefacecheck` hält den Lookup gegen den
   Treiber).

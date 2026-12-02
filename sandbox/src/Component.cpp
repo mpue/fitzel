@@ -754,7 +754,7 @@ const std::vector<Property>& CameraComponent::properties() {
         std::vector<Property> p;
         Property mode;
         mode.label = "Mode"; mode.key = "mode"; mode.kind = PropKind::EnumInt;
-        mode.enumLabels = {"Static", "Follow parent", "Multishot", "Cockpit"};
+        mode.enumLabels = {"Static", "Follow parent", "Multishot", "Cockpit", "RTS"};
         mode.field = [](void* o) -> void* { return &static_cast<CameraComponent*>(o)->mode; };
         p.push_back(std::move(mode));
         // Only a follow camera has anything to catch up with; on a static one
@@ -806,6 +806,57 @@ const std::vector<Property>& CameraComponent::properties() {
         act.label = "Active on start"; act.key = "activeOnStart"; act.kind = PropKind::Bool;
         act.field = [](void* o) -> void* { return &static_cast<CameraComponent*>(o)->activeOnStart; };
         p.push_back(std::move(act));
+
+        // --- RTS ---------------------------------------------------------------
+        // Hidden on every other mode, where they would be knobs that do nothing.
+        const auto strategic = [](const void* o) {
+            return static_cast<const CameraComponent*>(o)->mode == CameraComponent::Rts;
+        };
+        const auto addRts = [&p, &strategic](const char* label, const char* key,
+                                             float CameraComponent::*m, float lo,
+                                             float hi, const char* fmt) {
+            Property f;
+            f.label = label; f.key = key; f.kind = PropKind::Float;
+            f.slider = true; f.min = lo; f.max = hi; f.fmt = fmt;
+            f.visible = strategic;
+            f.field = [m](void* o) -> void* { return &(static_cast<CameraComponent*>(o)->*m); };
+            p.push_back(std::move(f));
+        };
+        addRts("Pan speed",     "rtsPanSpeed",  &CameraComponent::rtsPanSpeed,  0.2f, 3.0f,   "%.2f x/s");
+        addRts("Closest zoom",  "rtsMinDist",   &CameraComponent::rtsMinDist,   3.0f, 200.0f, "%.0f m");
+        addRts("Furthest zoom", "rtsMaxDist",   &CameraComponent::rtsMaxDist,   20.0f, 3000.0f, "%.0f m");
+        addRts("Tilt close",    "rtsPitchNear", &CameraComponent::rtsPitchNear, 10.0f, 89.0f, "%.0f deg");
+        addRts("Tilt far",      "rtsPitchFar",  &CameraComponent::rtsPitchFar,  10.0f, 89.0f, "%.0f deg");
+        addRts("Turn speed",    "rtsTurnSpeed", &CameraComponent::rtsTurnSpeed, 10.0f, 360.0f, "%.0f deg/s");
+        addRts("Smoothing",     "rtsSmooth",    &CameraComponent::rtsSmooth,    1.0f, 30.0f,  "%.1f /s");
+        Property edge;
+        edge.label = "Scroll at screen edge"; edge.key = "rtsEdgeScroll"; edge.kind = PropKind::Bool;
+        edge.visible = strategic;
+        edge.field = [](void* o) -> void* { return &static_cast<CameraComponent*>(o)->rtsEdgeScroll; };
+        p.push_back(std::move(edge));
+        Property margin;
+        margin.label = "Edge width"; margin.key = "rtsEdgeMargin"; margin.kind = PropKind::Float;
+        margin.slider = true; margin.min = 2.0f; margin.max = 60.0f; margin.fmt = "%.0f px";
+        margin.visible = [](const void* o) {
+            const auto* c = static_cast<const CameraComponent*>(o);
+            return c->mode == CameraComponent::Rts && c->rtsEdgeScroll;
+        };
+        margin.field = [](void* o) -> void* { return &static_cast<CameraComponent*>(o)->rtsEdgeMargin; };
+        p.push_back(std::move(margin));
+        // The map's square: drags rather than sliders, because a map is anywhere
+        // from a courtyard to a county.
+        const auto addMap = [&p, &strategic](const char* label, const char* key,
+                                             float CameraComponent::*m, float lo) {
+            Property f;
+            f.label = label; f.key = key; f.kind = PropKind::Float;
+            f.speed = 5.0f; f.min = lo; f.max = 1.0e6f; f.fmt = "%.0f m";
+            f.visible = strategic;
+            f.field = [m](void* o) -> void* { return &(static_cast<CameraComponent*>(o)->*m); };
+            p.push_back(std::move(f));
+        };
+        addMap("Map size (0 = no edge)", "rtsMapSize", &CameraComponent::rtsMapSize, 0.0f);
+        addMap("Map centre X",           "rtsMapX",    &CameraComponent::rtsMapX,   -1.0e6f);
+        addMap("Map centre Z",           "rtsMapZ",    &CameraComponent::rtsMapZ,   -1.0e6f);
 
         // --- Multishot ---------------------------------------------------------
         // The shot list itself (which moves are in the rotation) and the subject
@@ -934,6 +985,12 @@ const std::vector<Property>& DoorComponent::properties() {
         offset.visible = [](const void* o) { return static_cast<const DoorComponent*>(o)->slide; };
         offset.field = [](void* o) -> void* { return &static_cast<DoorComponent*>(o)->offset; };
         p.push_back(std::move(offset));
+        Property hinge;
+        hinge.label = "Hinge"; hinge.key = "hinge"; hinge.kind = PropKind::Vec3;
+        hinge.speed = 0.01f;
+        hinge.visible = [](const void* o) { return !static_cast<const DoorComponent*>(o)->slide; };
+        hinge.field = [](void* o) -> void* { return &static_cast<DoorComponent*>(o)->hinge; };
+        p.push_back(std::move(hinge));
         Property speed;
         speed.label = "Speed"; speed.key = "speed"; speed.kind = PropKind::Float;
         speed.slider = true; speed.min = 0.2f; speed.max = 10.0f; speed.fmt = "%.1f /s";
@@ -1220,6 +1277,17 @@ const std::vector<Property>& ParticleComponent::properties() {
         f("Glow at speed", "speedGlowMax", &ParticleComponent::speedGlowMax, 0.0f, 8.0f, "%.2f");
         f("Stretch",    "stretch",    &ParticleComponent::stretch,    0.0f, 1.0f, "%.3f");
         b("Wets objects", "wets",     &ParticleComponent::wets);
+
+        // Sprite sheet
+        f("Sheet columns", "sheetCols", &ParticleComponent::sheetCols, 1.0f, 16.0f, "%.0f");
+        f("Sheet rows",    "sheetRows", &ParticleComponent::sheetRows, 1.0f, 16.0f, "%.0f");
+        f("Frame rate",    "frameRate", &ParticleComponent::frameRate, 0.0f, 60.0f, "%.1f /s");
+        b("Random frame",  "frameRandom", &ParticleComponent::frameRandom);
+        b("Mirror half",   "mirror",    &ParticleComponent::mirror);
+        f("Aspect",        "aspect",    &ParticleComponent::aspect,   0.1f, 4.0f, "%.2f");
+        f("Fade in",       "fadeIn",    &ParticleComponent::fadeIn,   0.0f, 1.0f, "%.2f");
+        f("Soft",          "soft",      &ParticleComponent::soft,     0.0f, 2.0f, "%.2f m");
+        f("Turbulence",    "turbulence", &ParticleComponent::turbulence, 0.0f, 20.0f, "%.2f m/s2");
         return p;
     }();
     return props;
@@ -1712,6 +1780,8 @@ const std::vector<Property>& WetComponent::properties() {
         p.push_back(std::move(b));
         addFloat("Soak time", "soakTime", &WetComponent::soakTime, 0.2f, 60.0f, "%.1f s");
         addFloat("Dry time", "dryTime", &WetComponent::dryTime, 1.0f, 600.0f, "%.0f s");
+        addFloat("Rain rings", "rainRings", &WetComponent::rainRings, 0.0f, 6.0f, "%.2f");
+        addFloat("Wet reflection", "wetReflect", &WetComponent::wetReflect, 0.0f, 1.0f, "%.2f");
         return p;
     }();
     return props;
@@ -2143,6 +2213,10 @@ const std::vector<Property>& VolumetricFogComponent::properties() {
         addF("Thickness", "density", &FogMedium::density, 0.0f, 0.5f, "%.3f /m");
         addV("Tint", "color", &FogMedium::color, PropKind::Color);
         addF("Coverage", "coverage", &FogMedium::coverage, 0.0f, 0.95f);
+        p.back().tip = "The noise level the fog starts at.\n"
+                       "Low = a solid body, high = separate banks\n"
+                       "with clear air between them; above ~0.6\n"
+                       "hardly any fog is left.";
         addF("Noise scale", "noiseScale", &FogMedium::noiseScale, 0.002f, 0.20f, "%.3f");
         addF("Vertical detail", "verticalDetail", &FogMedium::verticalDetail, 0.25f,
              8.0f, "%.2fx");

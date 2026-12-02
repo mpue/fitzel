@@ -8,12 +8,12 @@
 //
 // The same cascades lit.frag reads, picked the same way -- by view depth -- so a
 // shadow edge runs unbroken from the ground into the grass standing on it.
-// Cheaper than lit.frag's 25-tap kernel: one bilinear-weighted 2x2, because the
-// callers are a hundred thousand blades or a canopy of leaf cards, and both are
-// busy enough to hide a harder edge.
+// Cheaper than lit.frag's 16-tap kernel: one hardware-filtered tap (a bilinear
+// 2x2 of comparisons), because the callers are a hundred thousand blades or a
+// canopy of leaf cards, and both are busy enough to hide a harder edge.
 //
 // Uniforms (set by applySunShadows in FrameRender.hpp):
-uniform sampler2DArray uShadowMap;
+uniform sampler2DArrayShadow uShadowMap;   // compares: 1 = lit (CascadedShadowMap)
 uniform mat4  uLightSpace[4];
 uniform float uCascadeSplits[4];
 uniform int   uCascadeCount;    // 0 = this pass has no shadows to give: all lit
@@ -44,19 +44,11 @@ float cascadeShadow(vec3 wp, vec3 L, float texels) {
     if (p.z > 1.0 || any(lessThan(p.xy, vec2(0.0))) || any(greaterThan(p.xy, vec2(1.0))))
         return 0.0;
 
-    // 2x2 around the sample, weighted by where it falls between them: the
-    // cheapest filter whose edge does not stair-step.
-    vec2  t  = p.xy * res - 0.5;
-    vec2  f  = fract(t);
-    vec2  b  = (floor(t) + 0.5) / res;
-    float o  = 1.0 / res;
-    float z  = p.z - 0.0004 * (1.0 + float(layer));
-    float fl = float(layer);
-    float s00 = step(texture(uShadowMap, vec3(b,               fl)).r, z);
-    float s10 = step(texture(uShadowMap, vec3(b + vec2(o, 0.0), fl)).r, z);
-    float s01 = step(texture(uShadowMap, vec3(b + vec2(0.0, o), fl)).r, z);
-    float s11 = step(texture(uShadowMap, vec3(b + vec2(o, o),   fl)).r, z);
-    float s = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+    // The 2x2 around the sample, weighted by where it falls between them --
+    // done by the sampler in one tap: the cheapest filter whose edge does not
+    // stair-step.
+    float z = p.z - 0.0004 * (1.0 + float(layer));
+    float s = 1.0 - texture(uShadowMap, vec4(p.xy, float(layer), z));
     // Fade out over the last tenth of the shadowed range, where lit.frag's own
     // shadow ends too, so there is no line where the grass lights up again.
     return s * (1.0 - smoothstep(0.9 * reach, reach, d));

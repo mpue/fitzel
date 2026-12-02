@@ -388,6 +388,10 @@ struct TargetGuard {
 
 const glm::vec4 Renderer::kNoClip = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e6f);
 
+bool Renderer::skyLightActive() const {
+    return m_skyLightOn && m_skyIbl && m_skyIbl->valid();
+}
+
 Renderer::Renderer(int shadowResolution, int cascades)
     : m_csm(shadowResolution, cascades),
       m_depthShader(Shader::fromSource(kDepthVert, kDepthFrag)),
@@ -1340,6 +1344,8 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
         s->setInt("uShadowCount", m_shadowedCount);
         if (m_shadowedCount > 0 || spotShadows) gpu.bindTexture(kPointShadowUnit, m_pointShadowArray);
         s->setInt("uShadowArr", kPointShadowUnit);
+        // Turns the soft shadows' disc of looks each frame, for TAA to average.
+        s->setFloat("uShadowFrame", static_cast<float>(m_shadowFrame % 64));
         for (int k = 0; k < m_shadowedCount; ++k) {
             s->setInt(Indexed("uShadowLayer", k), m_shadowLayer[k]);
             s->setFloat(Indexed("uShadowFar", k), std::max(m_pointLights[k].range, 0.5f));
@@ -1355,23 +1361,26 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
         s->setFloat("uEnvMaxLod", static_cast<float>(m_envRead->mipLevels() - 1));
         s->setInt("uUseProbe", m_envProbeOn ? 1 : 0);
 
-        // Image-based lighting from an HDRI. Bind the irradiance + prefilter
-        // cubemaps (or the probe cube as a harmless fallback so these samplerCubes
-        // never alias unit 0); the shader only reads them when uUseIBL == 1.
+        // Image-based lighting from an HDRI, or else from the live sky (see
+        // setSkyLight). Bind the irradiance + prefilter cubemaps (or the probe
+        // cube as a harmless fallback so these samplerCubes never alias unit 0);
+        // the shader reads them when uUseIBL is 1 (HDRI) or 2 (sky light).
         const bool useIbl = m_ibl && m_ibl->valid() && m_iblEnabled;
-        if (useIbl) {
-            m_ibl->bindIrradiance(kIrradianceUnit);
-            m_ibl->bindPrefilter(kPrefilterUnit);
+        const bool useSky = !useIbl && skyLightActive();
+        const EnvironmentIBL* ambientIbl = useIbl ? m_ibl : (useSky ? m_skyIbl : nullptr);
+        if (ambientIbl) {
+            ambientIbl->bindIrradiance(kIrradianceUnit);
+            ambientIbl->bindPrefilter(kPrefilterUnit);
         } else {
             m_envRead->bindTexture(kIrradianceUnit);
             m_envRead->bindTexture(kPrefilterUnit);
         }
         s->setInt("uIrradiance", kIrradianceUnit);
         s->setInt("uPrefilter", kPrefilterUnit);
-        s->setInt("uUseIBL", useIbl ? 1 : 0);
-        s->setFloat("uIBLIntensity", m_iblIntensity);
+        s->setInt("uUseIBL", useIbl ? 1 : (useSky ? 2 : 0));
+        s->setFloat("uIBLIntensity", useSky ? m_skyStrength : m_iblIntensity);
         s->setFloat("uPrefilterMaxLod",
-                    useIbl ? static_cast<float>(m_ibl->prefilterMipLevels() - 1) : 0.0f);
+                    ambientIbl ? static_cast<float>(ambientIbl->prefilterMipLevels() - 1) : 0.0f);
 
         // The baked light grid. Always bound, for the same reason as the probe
         // cube above.
@@ -1386,9 +1395,14 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
         (useGrid ? *m_gridR : m_gridFallback).bind(kLightGridUnit);
         (useGrid ? *m_gridG : m_gridFallback).bind(kLightGridUnit + 1);
         (useGrid ? *m_gridB : m_gridFallback).bind(kLightGridUnit + 2);
+        // No reach (a grid handed over without one): the black fallback reads as
+        // every probe buried, and the shader then interpolates them all as before.
+        (useGrid && m_gridReach && m_gridReach->isValid() ? *m_gridReach : m_gridFallback)
+            .bind(kLightGridReachUnit);
         s->setInt("uLightGridR", kLightGridUnit);
         s->setInt("uLightGridG", kLightGridUnit + 1);
         s->setInt("uLightGridB", kLightGridUnit + 2);
+        s->setInt("uLightGridReach", kLightGridReachUnit);
 #endif
         s->setInt("uUseLightGrid", useGrid ? 1 : 0);
         s->setVec3("uLightGridLo", m_gridLo);

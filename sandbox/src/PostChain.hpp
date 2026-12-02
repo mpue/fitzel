@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -12,8 +13,9 @@
 namespace fitzel { class CascadedShadowMap; }
 
 // The post chain: everything between the lit HDR buffer and the finished image.
-// SSAO and its denoise, the bloom pyramid, the composite (tonemap, god rays,
-// depth of field, colour grade), the radial speed blur, and FXAA on the way out.
+// SSAO and its denoise, the bloom pyramid, the tilt-shift blur, the composite
+// (tonemap, god rays, depth of field, colour grade), the radial speed blur, and
+// FXAA on the way out.
 //
 // IT OWNS ITS OWN RESOURCES, and that is the point of it being a class. These
 // seven shaders and five intermediate targets are used by nothing else in the
@@ -84,6 +86,12 @@ public:
         // Comic look after the grade (composite.frag comic()); comic 0 = off.
         float comic = 0.0f, comicLevels = 4.0f, comicLine = 2.0f;
         float comicDetail = 0.35f, comicHalftone = 0.5f;
+        // Tilt-shift on the resolved HDR picture (tiltshift.frag), its toy
+        // colours in the composite; tiltBlur 0 = no blur, tiltColour 0 = no
+        // colours. Blur in pixels at 1080 lines, the band in picture heights,
+        // the angle in degrees.
+        float tiltBlur = 0.0f, tiltCenter = 0.5f, tiltAngle = 0.0f;
+        float tiltWidth = 0.1f, tiltFalloff = 0.25f, tiltColour = 0.0f;
 
         // Auto exposure, relative to the slider: `exposure` is what a frame at
         // the reference brightness gets, and the meter corrects away from it
@@ -116,7 +124,25 @@ public:
         float     blurStrength = 0.0f;   // already scaled by the craft's speed
         glm::vec3 blurAnchor{0.0f};
         bool      blurAnchorValid = false;
+
+        // The clock custom post shaders read (fz_Time), in seconds.
+        float     time = 0.0f;
     };
+
+    // --- Custom post shaders (CustomShader.hpp) --------------------------------
+    // Passes of the user's own, in their order: a compiled post program each and
+    // the call that puts its parameters on it (its textures from unit 2 on). A
+    // pass runs on the linear HDR picture after the temporal resolve -- before
+    // bloom, the meter and the tonemap see it, so a fog or a heat haze glows and
+    // exposes like the rest of the frame -- or, `display`, on the finished
+    // picture after the composite, where a look belongs. Set per frame (an
+    // empty list costs nothing).
+    struct UserPass {
+        const fitzel::Shader* program = nullptr;
+        bool display = false;
+        std::function<void(const fitzel::Shader&)> params;
+    };
+    void setUserPasses(std::vector<UserPass> passes) { m_userPasses = std::move(passes); }
 
     // Run the chain over `hdr` (colour + sampleable depth). Leaves the finished
     // low-dynamic-range image in an internal target, ready for present().
@@ -182,11 +208,28 @@ public:
 
 private:
     void readBackMeter(const Params& p);
+    // The user passes of one stage over `src`; returns where the last one wrote
+    // (`src` itself when there are none).
+    const fitzel::RenderTarget* runUserPasses(bool display, const fitzel::RenderTarget* src,
+                                              const fitzel::RenderTarget& hdr, const Params& p,
+                                              fitzel::Mesh& fsQuad);
+    std::vector<UserPass> m_userPasses;
+    // Their ping-pong targets, per stage; sized on first use.
+    fitzel::RenderTarget m_userRT[2]  = {{1, 1, fitzel::RenderTarget::Format::RGBA16F},
+                                         {1, 1, fitzel::RenderTarget::Format::RGBA16F}};
+    fitzel::RenderTarget m_userLdr[2] = {{1, 1, fitzel::RenderTarget::Format::RGBA8},
+                                         {1, 1, fitzel::RenderTarget::Format::RGBA8}};
 
     int m_w = 0, m_h = 0;
 
-    fitzel::Shader m_ssao, m_ssaoBlur, m_bloomDown, m_bloomUp;
-    fitzel::Shader m_composite, m_motionBlur, m_fxaa, m_meter, m_taa;
+    fitzel::Shader m_ssao, m_ssaoBlur, m_aoApply, m_bloomDown, m_bloomUp;
+    fitzel::Shader m_composite, m_motionBlur, m_fxaa, m_meter, m_taa, m_tiltShift;
+
+    // Tilt-shift: across into [0], down into [1], which the composite reads.
+    // Sized on first use, not by resize(): two full-size HDR targets are a lot
+    // to keep for an effect most scenes never switch on.
+    fitzel::RenderTarget m_tiltRT[2] = {{1, 1, fitzel::RenderTarget::Format::RGBA16F},
+                                        {1, 1, fitzel::RenderTarget::Format::RGBA16F}};
 
     // TAA: two resolves, ping-ponged (one is this frame's, the other the
     // history it reads), and the motion target, which borrows the HDR
@@ -228,6 +271,9 @@ private:
     // live GL context and a size, and this object knows neither until the window
     // and the viewport panel do.
     fitzel::RenderTarget m_ssaoRT{1, 1}, m_ssaoBlurRT{1, 1};
+    // The lit frame with the AO laid on (aoapply.frag), full resolution: what
+    // the TAA resolve and everything after it read when AO is on.
+    fitzel::RenderTarget m_aoRT{1, 1, fitzel::RenderTarget::Format::RGBA16F};
     fitzel::RenderTarget m_postRT{1, 1}, m_mbRT{1, 1};
     // The bloom pyramid: [0] is half res, each level halves again. Levels stop
     // before they get degenerate, so a small viewport gets a shorter pyramid.

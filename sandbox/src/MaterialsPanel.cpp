@@ -20,7 +20,10 @@
 #include <fitzel/ui/ImGuiTexture.hpp>
 
 #include "Component.hpp"   // MaterialComponent, CameraComponent
+#include "CustomShader.hpp"
 #include "MaterialPreview.hpp"
+#include "ShaderParamsUi.hpp"
+#include "ShaderPreview.hpp"
 #include "UiStyle.hpp"
 #include "VideoLibrary.hpp"
 
@@ -125,7 +128,42 @@ std::string duplicate(const PanelState& s, int i) {
 // The selected material, drawn: a sphere (or a cube, or a flat tile for how a
 // texture repeats) under a studio light. Turned by dragging across it -- any
 // drag, nothing to hit precisely -- or by the arrow buttons, or slowly by itself.
-void previewBox(const MaterialDef& md) {
+//
+// A material with a custom shader of its own is drawn by the renderer instead
+// (ShaderPreview): matpreview.frag is a shader of the panel's and knows nothing
+// of what the user's surface() does -- a lava material came out plain red.
+fitzel::rhi::TextureHandle customPreview(const MaterialDef& md, const PanelState& s, int px,
+                                         int shape, float yaw) {
+    const customshader::Library::Entry* e = s.shaders ? s.shaders->find(md.shaderId) : nullptr;
+    if (!e || !e->ok() || e->asset.kind != customshader::Kind::Surface) return {};
+    static ShaderPreview prev;
+    static std::vector<std::shared_ptr<Texture>> keep;
+    keep.clear();
+    fitzel::Material m(*e->program);
+    // What SceneSubmit gives every material, as far as a preview needs it.
+    m.set("uWaterLevel", -1.0e4f).set("uWetness", 0.0f).set("uMeshPaint", 0)
+     .set("uReflectivity", md.reflectivity).set("uRoughness", md.roughness)
+     .set("uGlass", 0).set("uDoubleSided", md.doubleSided ? 1 : 0).set("uWindowGrid", 0)
+     .set("uHasOrmMap", 0).set("uEmission", md.emission).set("uEmissionStrength", md.emissionStrength)
+     .set("uHasEmissionMap", 0)
+     .set("uAlphaCutout", md.alphaMode == AlphaMode::Cutout ? 1 : 0).set("uAlphaCutoff", md.alphaCutoff);
+    if (md.tex) m.set("uColorMode", 2).setTexture("uTexture", *md.tex, 0).set("uTint", md.tint);
+    else m.set("uColorMode", 0).set("uAlbedo", md.albedo);
+    if (md.normalTex)
+        m.setTexture("uNormalMap", *md.normalTex, 1).set("uHasNormalMap", 1)
+         .set("uNormalTopDown", md.normalTex->bottomUp() ? 0 : 1);
+    else
+        m.set("uHasNormalMap", 0);
+    customshader::Library::applyToMaterial(*e, md.shaderValues, m,
+        [&](AssetId id) { return s.assetDb.loadTexture(id); }, keep);
+    static const ShaderPreview::Shape shapes[3] = {ShaderPreview::Shape::Sphere, ShaderPreview::Shape::Cube,
+                                                   ShaderPreview::Shape::Plane};
+    prev.renderSurface(m, shapes[std::clamp(shape, 0, 2)], px, px, yaw, 18.0f,
+                       static_cast<float>(ImGui::GetTime()));
+    return prev.texture();
+}
+
+void previewBox(const MaterialDef& md, const PanelState& s) {
     static MaterialPreview prev;
     static bool tried = false, spin = false;
     static int  shape = 0;
@@ -136,8 +174,11 @@ void previewBox(const MaterialDef& md) {
     const float side = std::clamp(ImGui::GetContentRegionAvail().x, 120.0f, 260.0f);
     const int   px   = static_cast<int>(side * ImGui::GetIO().DisplayFramebufferScale.x);
     if (spin) yaw += ImGui::GetIO().DeltaTime * 25.0f;
-    const auto tex = prev.render(md, std::max(px, 64),
-                                 static_cast<MaterialPreview::Shape>(shape), yaw);
+    fitzel::rhi::TextureHandle tex = md.shaderId.valid()
+                                   ? customPreview(md, s, std::max(px, 64), shape, yaw)
+                                   : fitzel::rhi::TextureHandle{};
+    if (!tex)
+        tex = prev.render(md, std::max(px, 64), static_cast<MaterialPreview::Shape>(shape), yaw);
     if (tex) {
         ImGui::Image(fitzel::imTexture(tex), ImVec2(side, side),
                      ImVec2(0, 1), ImVec2(1, 0));
@@ -275,7 +316,7 @@ void drawPanel(const PanelState& s) {
             if (md.fromModel)
                 ImGui::TextDisabled("From model (edits are saved with "
                                     "the scene, not as a .fmat)");
-            previewBox(md);
+            previewBox(md, s);
             ImGui::Separator();
             // A textured material samples its base-colour map, so the
             // flat albedo would do nothing; it gets a tint multiplied
@@ -577,6 +618,42 @@ void drawPanel(const PanelState& s) {
                                     "base texture's alpha; Cutout for hard edges (hair,\n"
                                     "leaves), Blend for soft ones.");
             ImGui::TextDisabled("Reflectivity mirrors the scene (env probe).");
+
+            // A shader of its own: the material's values above are what its
+            // surface() starts from, the parameters below are this material's.
+            if (s.shaders && ui::header("Shader", ImGuiTreeNodeFlags_DefaultOpen)) {
+                shaderui::shaderCombo("##matshader", *s.shaders, customshader::Kind::Surface,
+                                      md.shaderId, /*allowNone=*/true,
+                                      ImGui::GetContentRegionAvail().x - 150.0f);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("A shader of your own: it decides per pixel what this\n"
+                                      "material is (colour, normal, roughness, metal, glow,\n"
+                                      "opacity). Lighting, shadows, reflections and fog stay\n"
+                                      "the renderer's.");
+                ImGui::SameLine();
+                if (md.shaderId.valid()) {
+                    if (ImGui::Button("Edit...##editshader") && s.editShader) s.editShader(md.shaderId);
+                } else if (s.newShader) {
+                    if (ImGui::Button("New shader...##newshader")) {
+                        const fitzel::AssetId id = s.newShader(md.name);
+                        if (id.valid()) {
+                            md.shaderId = id;
+                            if (s.editShader) s.editShader(id);
+                        }
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Make a shader for this material (in the project's\n"
+                                          "shaders/ folder) and open it in the Shader Editor.");
+                }
+                if (const customshader::Library::Entry* e =
+                        md.shaderId.valid() ? s.shaders->find(md.shaderId) : nullptr) {
+                    shaderui::status(e);
+                    shaderui::params(e->params, md.shaderValues, s.assetDb, "matshaderparams");
+                } else if (md.shaderId.valid()) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.3f, 1.0f),
+                                       "The shader file is missing: drawn as a standard material.");
+                }
+            }
         }
         ImGui::EndChild();
     }

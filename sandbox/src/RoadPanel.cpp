@@ -1068,6 +1068,51 @@ void drawPanel(const PanelState& s) {
         // `rc`, and `rc` is what marks it dirty -- so a tunable can't quietly take
         // effect on some frames and not others.
         bool rc = false;
+        // --- What kind of road it is ------------------------------------------
+        // Seeds the knobs below for that kind, as every preset in this editor
+        // does: the road is built from the knobs, and stays this kind's road
+        // only until one of them is set by hand. Not an undo step, like the
+        // knobs it sets.
+        {
+            RoadSystem& r = s.road();
+            if (ImGui::BeginCombo("Type", RoadSystem::kindName(r.kind))) {
+                for (int i = 0; i < static_cast<int>(RoadSystem::Kind::Count); ++i) {
+                    const auto k = static_cast<RoadSystem::Kind>(i);
+                    if (ImGui::Selectable(RoadSystem::kindName(k), k == r.kind) && k != r.kind) {
+                        r.applyKind(k);
+                        rc = true;
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        switch (k) {
+                        case RoadSystem::Kind::Custom:
+                            ImGui::SetTooltip("Keep the settings as they are."); break;
+                        case RoadSystem::Kind::Country:
+                            ImGui::SetTooltip("A Landstrasse: 7 m, roof profile, edge lines and a\n"
+                                              "centre line dashed 6 m on, 12 off."); break;
+                        case RoadSystem::Kind::Street:
+                            ImGui::SetTooltip("A town's through street: 7 m, the centre line\n"
+                                              "dashed 3 m on, 6 off."); break;
+                        case RoadSystem::Kind::Lane:
+                            ImGui::SetTooltip("A village lane: 4.5 m, unpainted, two rows of\n"
+                                              "setts along each edge."); break;
+                        case RoadSystem::Kind::Motorway:
+                            ImGui::SetTooltip("An Autobahn: two lanes each way with a hard\n"
+                                              "shoulder, a median with a concrete barrier, lane\n"
+                                              "lines 6 m on, 12 off and broad edge lines; a grade\n"
+                                              "line of at most 4 %% cut and banked through the\n"
+                                              "land at 1:1.5. It meets no road on the level --\n"
+                                              "bridge the roads that cross it."); break;
+                        default: break;
+                        }
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("What kind of road this is. Picking one sets the\n"
+                                  "width, section, paint and grading below for it.");
+            if (rc) showAtOnce(s);
+        }
         if (ImGui::Checkbox("Closed loop", &s.road().closed)) {
             // Toggled already; bracket around the value it had before.
             s.road().closed = !s.road().closed;
@@ -1079,7 +1124,7 @@ void drawPanel(const PanelState& s) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Join the last control point back to the first\n"
                               "(needs at least 3 points).");
-        rc |= ImGui::SliderFloat("Width", &s.road().width, 1.0f, 20.0f, "%.1f m");
+        rc |= ImGui::SliderFloat("Width", &s.road().width, 1.0f, 40.0f, "%.1f m");
 
         // Raised edges: a wall along both sides, part of the carriageway rather
         // than scenery beside it. Live-previewed like the rest of the section, so
@@ -1134,6 +1179,44 @@ void drawPanel(const PanelState& s) {
                 ImGui::SetTooltip("Length of a centre-line dash, the gap twice that:\n"
                                   "3 m in a town, 6 m out of it. 0 = a solid line.");
         }
+        // Lanes and a carriageway per direction: what makes it an Autobahn.
+        {
+            RoadSystem& r = s.road();
+            sectionChanged |= ImGui::SliderInt("Lanes", &r.lanes, 0, 4,
+                                               r.lanes == 0 ? "not marked" : "%d each way");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Lanes per direction. With lanes the centre line is\n"
+                                  "the lane lines (dashed) and the median's lines, the\n"
+                                  "edge lines a broad solid line where the outermost\n"
+                                  "lane ends -- the rest out to the edge is the hard\n"
+                                  "shoulder. 0 = one centre line, as on a country road.");
+            if (r.lanes > 0) {
+                sectionChanged |= ImGui::SliderFloat("Lane width", &r.laneWidth, 2.5f, 4.5f, "%.2f m");
+                const float shoulderW = r.width * 0.5f - std::fabs(r.laneEnd()) - 0.3f;
+                if (shoulderW >= 0.0f) ui::hint("Hard shoulder %.1f m.", shoulderW);
+                else ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.30f, 1.0f),
+                                        "The lanes are %.1f m wider than the road.", -shoulderW);
+            }
+            sectionChanged |= ImGui::SliderFloat("Median", &r.median, 0.0f, 12.0f,
+                                                 r.median <= 0.0f ? "none" : "%.1f m");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("A carriageway per direction: this much central\n"
+                                  "reservation between them. Each carriageway falls\n"
+                                  "one way, from the median outward, by the crown.\n"
+                                  "0 = one carriageway for both directions.");
+            if (r.median > 0.0f) {
+                sectionChanged |= ImGui::Checkbox("Median barrier", &r.medianWall);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("A concrete step barrier down the middle of the\n"
+                                      "median, 0.81 m tall. It collides.");
+            }
+            sectionChanged |= ImGui::Checkbox("One direction only", &r.oneway);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("One carriageway of a road whose other direction is\n"
+                                  "drawn as a road of its own, driven the way it is drawn:\n"
+                                  "its lanes start on the left, the hard shoulder is on\n"
+                                  "the right, and it falls across its whole width to it.");
+        }
         if (sectionChanged) {
             rc = true;
             showAtOnce(s);
@@ -1147,6 +1230,19 @@ void drawPanel(const PanelState& s) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Width of the terrain blend beyond the road edge\n"
                               "that eases back into the natural ground.");
+        rc |= ImGui::SliderFloat("Max grade", &s.road().maxGrade, 0.0f, 12.0f,
+                                 s.road().maxGrade <= 0.0f ? "follow the ground" : "%.1f %%");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The steepest the road may climb. With a limit it\n"
+                              "runs on a grade line -- cut through the rises,\n"
+                              "banked over the dips -- instead of following the\n"
+                              "ground. 4 %% is an Autobahn. Bridge a deep valley.");
+        rc |= ImGui::SliderFloat("Side slopes", &s.road().batter, 0.0f, 4.0f,
+                                 s.road().batter <= 0.0f ? "shoulder only" : "1 : %.1f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Slope of the cuttings and embankments, run per rise:\n"
+                              "the shoulder widens wherever the road stands above\n"
+                              "or below the ground. 1 : 1.5 is a German embankment.");
         rc |= ImGui::SliderFloat("Texture tile", &s.road().texTile, 2.0f, 24.0f, "%.1f m");
 
         ImGui::Separator();

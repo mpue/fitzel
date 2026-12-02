@@ -602,6 +602,12 @@ private:
     float         m_gRadius = -1.0f;
     std::uint32_t m_gRoadHash = 0;
     ecology::Params m_gEco;
+    // The roads' keep-out line binned once for everyone who asks how far a
+    // point is from it (grass and forest tiles, the old scatter, the flowers),
+    // and binned again only when the line changes.
+    std::shared_ptr<const LineIndex> roadIndex(const std::vector<glm::vec2>& road);
+    std::vector<glm::vec2>           m_indexedRoad;
+    std::shared_ptr<const LineIndex> m_roadIndex;
     float         m_gDry = -1.0f;
 
     // Trees. Shaders are shared across all species (bound once, uniforms per draw).

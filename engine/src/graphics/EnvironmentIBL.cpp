@@ -62,6 +62,7 @@ in vec3 vLocal;
 out vec4 FragColor;
 uniform samplerCube uEnv;
 uniform float uLod;
+uniform float uStep;
 const float PI = 3.14159265359;
 void main() {
     vec3 N = normalize(vLocal);
@@ -73,7 +74,8 @@ void main() {
     // Irradiance is so low-frequency that a 0.05 rad step is plenty -- as long
     // as each tap reads a mip whose texels are about that wide (a 512 face is
     // ~0.003 rad per texel, its mip 4 ~0.05) instead of point-sampling the top.
-    const float d = 0.05;
+    // (uStep: 0.05 for a panorama, coarser for the small sky-light cube.)
+    float d = uStep;
     for (float phi = 0.0; phi < 2.0 * PI; phi += d)
         for (float theta = 0.5 * d; theta < 0.5 * PI; theta += d) {
             vec3 t = vec3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
@@ -150,6 +152,24 @@ void main() {
         if (ndl > 0.0) { col += textureLod(uEnv, L, lod).rgb * ndl; wsum += ndl; }
     }
     FragColor = vec4(col / max(wsum, 0.001), 1.0);
+}
+)";
+
+// The sky light's ground (captureSky): drawn over the radiance cube with alpha
+// blending, opaque below the horizon and gone above it. A lambertian ground lit
+// by what the sky above it sends down (the irradiance pass's straight-up value)
+// and by the sun; the short fade keeps the horizon from being a seam.
+constexpr const char* kGroundFrag = R"(#version 330 core
+in vec3 vLocal;
+out vec4 FragColor;
+uniform samplerCube uIrr;
+uniform vec3  uSunIrradiance;
+uniform float uAlbedo;
+void main() {
+    vec3  d = normalize(vLocal);
+    float g = smoothstep(0.0, -0.08, d.y);
+    vec3 skyDown = textureLod(uIrr, vec3(0.0, 1.0, 0.0), 0.0).rgb;
+    FragColor = vec4(uAlbedo * (skyDown + uSunIrradiance), g);
 }
 )";
 
@@ -262,13 +282,25 @@ float normalizeEquirect(float* px, int w, int h) {
     return scale;
 }
 
-rhi::TextureHandle makeCube(int size, bool mips) {
+// IEEE half -> float, for the sky light's read-back.
+float halfBits(std::uint16_t h) {
+    const std::uint32_t sign = (h >> 15) & 1u, exp = (h >> 10) & 0x1Fu, man = h & 0x3FFu;
+    float v;
+    if (exp == 0)       v = std::ldexp(static_cast<float>(man), -24);
+    else if (exp == 31) v = man ? std::nanf("") : HUGE_VALF;
+    else                v = std::ldexp(static_cast<float>(man | 0x400u), static_cast<int>(exp) - 25);
+    return sign ? -v : v;
+}
+
+// `rgba`: four channels on the desktop too -- what a read-back can copy byte for
+// byte (Vulkan's readPixelsToBuffer converts nothing).
+rhi::TextureHandle makeCube(int size, bool mips, bool rgba = false) {
     rhi::Device& gpu = rhi::device();
     rhi::TextureDesc d;
     d.type = rhi::TextureType::Cube;
     // The faces are rendered into. WebGL2 can render to RGBA16F (with
     // EXT_color_buffer_float), never to RGB16F.
-    d.format    = gpu.caps().web ? rhi::Format::RGBA16F : rhi::Format::RGB16F;
+    d.format    = (gpu.caps().web || rgba) ? rhi::Format::RGBA16F : rhi::Format::RGB16F;
     d.width     = size;
     d.height    = size;
     d.mipLevels = mips ? 0 : 1;
@@ -284,7 +316,8 @@ rhi::TextureHandle makeCube(int size, bool mips) {
 EnvironmentIBL::EnvironmentIBL()
     : m_toCube(Shader::fromSource(kCubeVert, kToCubeFrag)),
       m_irradiance(Shader::fromSource(kCubeVert, kIrradianceFrag)),
-      m_prefilterSh(Shader::fromSource(kCubeVert, kPrefilterFrag)) {
+      m_prefilterSh(Shader::fromSource(kCubeVert, kPrefilterFrag)),
+      m_ground(Shader::fromSource(kCubeVert, kGroundFrag)) {
     buildCubeMesh();
     m_captureFbo = rhi::device().createFramebuffer(rhi::FramebufferDesc{});
 }
@@ -292,6 +325,10 @@ EnvironmentIBL::EnvironmentIBL()
 EnvironmentIBL::~EnvironmentIBL() {
     deleteMaps();
     rhi::Device& gpu = rhi::device();
+    for (int i = 0; i < kUpRing; ++i) {
+        if (m_upFence[i]) gpu.destroy(m_upFence[i]);
+        if (m_upBuf[i])   gpu.destroy(m_upBuf[i]);
+    }
     if (m_captureFbo) gpu.destroy(m_captureFbo);
     if (m_cubeVbo)    gpu.destroy(m_cubeVbo);
     if (m_cubeVao)    gpu.destroy(m_cubeVao);
@@ -383,6 +420,7 @@ bool EnvironmentIBL::load(const std::string& path) {
     m_envCube   = makeCube(kEnv, true);
     m_irradMap  = makeCube(kIrr, false);
     m_prefilter = makeCube(kPre, true);
+    m_skyMaps   = false;
 
     gpu.setDepthTest(false);
     gpu.setCullEnabled(false);
@@ -390,68 +428,17 @@ bool EnvironmentIBL::load(const std::string& path) {
     gpu.setBlendEnabled(false);
     gpu.bindFramebuffer(m_captureFbo);
 
-    bool complete = true;
-    auto renderFaces = [&](const Shader& sh, rhi::TextureHandle cube, int size, int mip) {
-        // A depth buffer of the face's size, for as long as these faces take.
-        rhi::TextureDesc dd;
-        dd.format = rhi::Format::Depth24;
-        dd.width  = size;
-        dd.height = size;
-        dd.usage  = rhi::UsageRenderTarget;
-        const rhi::TextureHandle depth = gpu.createTexture(dd);
-        gpu.setViewport(0, 0, size, size);
-        for (int f = 0; f < 6; ++f) {
-            sh.setMat4("uView", kViews[f]);
-            rhi::FramebufferDesc fb;
-            fb.color[0]      = rhi::Attachment{cube, mip, f};
-            fb.depth.texture = depth;
-            gpu.setAttachments(m_captureFbo, fb);
-            if (f == 0 && !gpu.framebufferComplete(m_captureFbo)) {
-                complete = false;
-                break;
-            }
-            gpu.clear(rhi::ClearColor | rhi::ClearDepth);
-            renderCube();
-        }
-        gpu.setAttachments(m_captureFbo, rhi::FramebufferDesc{});
-        gpu.destroy(depth);
-    };
-
     // 1) Equirect panorama -> radiance cubemap, then build its mip chain.
     m_toCube.bind();
     m_toCube.setInt("uEquirect", 0);
     m_toCube.setMat4("uProj", kProj);
     gpu.bindTexture(0, hdr);
-    renderFaces(m_toCube, m_envCube, kEnv, 0);
+    bool complete = renderFaces(m_toCube, m_envCube, kEnv, 0);
     gpu.generateMipmaps(m_envCube);
-    // The radiance cube is what the next two passes read (uEnv, unit 0).
-    gpu.bindTexture(0, m_envCube);
 
-    // 2) Diffuse irradiance convolution, reading mip 4 (32 px faces).
-    if (complete) {
-        m_irradiance.bind();
-        m_irradiance.setInt("uEnv", 0);
-        m_irradiance.setFloat("uLod", 4.0f);
-        m_irradiance.setMat4("uProj", kProj);
-        renderFaces(m_irradiance, m_irradMap, kIrr, 0);
-    }
-
-    // 3) Specular prefilter: one roughness per mip level.
-    if (complete) {
-        m_prefilterSh.bind();
-        m_prefilterSh.setInt("uEnv", 0);
-        m_prefilterSh.setFloat("uEnvSize", static_cast<float>(kEnv));
-        // Mip 0 at roughness 0 copies the radiance mip of the same size.
-        m_prefilterSh.setFloat("uCopyLod", std::log2(static_cast<float>(kEnv) / kPre));
-        m_prefilterSh.setMat4("uProj", kProj);
-        for (int mip = 0; mip < m_prefilterMips && complete; ++mip) {
-            const int mipSize = kPre >> mip;
-            const float rough = static_cast<float>(mip) /
-                                static_cast<float>(m_prefilterMips - 1);
-            m_prefilterSh.setFloat("uRoughness", rough);
-            renderFaces(m_prefilterSh, m_prefilter, mipSize, mip);
-        }
-    }
+    // 2) + 3) Diffuse irradiance (reading mip 4, 32 px faces) and the
+    // specular prefilter.
+    if (complete) complete = convolve(kEnv, kPre, 4.0f, 0.05f);
 
     gpu.bindFramebuffer(prevFbo);
     gpu.setViewport(prevVp);
@@ -471,6 +458,210 @@ bool EnvironmentIBL::load(const std::string& path) {
     std::printf("[Fitzel] IBL environment loaded: %s (%dx%d, normalised x%.4g)\n",
                 path.c_str(), w, h, m_exposureScale);
     return true;
+}
+
+bool EnvironmentIBL::renderFaces(const Shader& sh, rhi::TextureHandle cube, int size, int mip) {
+    rhi::Device& gpu = rhi::device();
+    // A depth buffer of the face's size, for as long as these faces take.
+    rhi::TextureDesc dd;
+    dd.format = rhi::Format::Depth24;
+    dd.width  = size;
+    dd.height = size;
+    dd.usage  = rhi::UsageRenderTarget;
+    const rhi::TextureHandle depth = gpu.createTexture(dd);
+    gpu.setViewport(0, 0, size, size);
+    bool complete = true;
+    for (int f = 0; f < 6; ++f) {
+        sh.setMat4("uView", kViews[f]);
+        rhi::FramebufferDesc fb;
+        fb.color[0]      = rhi::Attachment{cube, mip, f};
+        fb.depth.texture = depth;
+        gpu.setAttachments(m_captureFbo, fb);
+        if (f == 0 && !gpu.framebufferComplete(m_captureFbo)) {
+            complete = false;
+            break;
+        }
+        gpu.clear(rhi::ClearColor | rhi::ClearDepth);
+        renderCube();
+    }
+    gpu.setAttachments(m_captureFbo, rhi::FramebufferDesc{});
+    gpu.destroy(depth);
+    return complete;
+}
+
+bool EnvironmentIBL::convolve(int envSize, int prefilterSize, float irradianceLod,
+                              float irradianceStep) {
+    rhi::Device& gpu = rhi::device();
+    const int irrSize = gpu.textureDesc(m_irradMap).width;
+    // The radiance cube is what both passes read (uEnv, unit 0).
+    gpu.bindTexture(0, m_envCube);
+
+    m_irradiance.bind();
+    m_irradiance.setInt("uEnv", 0);
+    m_irradiance.setFloat("uLod", irradianceLod);
+    m_irradiance.setFloat("uStep", irradianceStep);
+    m_irradiance.setMat4("uProj", kProj);
+    bool complete = renderFaces(m_irradiance, m_irradMap, irrSize, 0);
+
+    // One roughness per mip level of the prefilter.
+    m_prefilterSh.bind();
+    m_prefilterSh.setInt("uEnv", 0);
+    m_prefilterSh.setFloat("uEnvSize", static_cast<float>(envSize));
+    // Mip 0 at roughness 0 copies the radiance mip of the same size.
+    m_prefilterSh.setFloat("uCopyLod",
+                           std::log2(static_cast<float>(envSize) / static_cast<float>(prefilterSize)));
+    m_prefilterSh.setMat4("uProj", kProj);
+    for (int mip = 0; mip < m_prefilterMips && complete; ++mip) {
+        const int mipSize = std::max(prefilterSize >> mip, 1);
+        const float rough = static_cast<float>(mip) /
+                            static_cast<float>(m_prefilterMips - 1);
+        m_prefilterSh.setFloat("uRoughness", rough);
+        complete = renderFaces(m_prefilterSh, m_prefilter, mipSize, mip);
+    }
+    return complete;
+}
+
+bool EnvironmentIBL::captureSky(const SkyDrawer& drawSky, const glm::vec3& eye,
+                                const glm::vec3& sunIrradiance, float groundAlbedo) {
+    if (!drawSky || !m_irradiance.isValid() || !m_prefilterSh.isValid() || !m_ground.isValid())
+        return false;
+    rhi::Device& gpu = rhi::device();
+    const int kEnv = 64, kIrr = 16, kPre = 64;
+    if (!m_skyMaps || !m_envCube) {
+        deleteMaps();
+        m_envCube   = makeCube(kEnv, true);
+        m_irradMap  = makeCube(kIrr, false, /*rgba=*/true);
+        m_prefilter = makeCube(kPre, true);
+        m_skyMaps   = true;
+        m_exposureScale = 1.0f;
+    }
+
+    const rhi::Rect              prevVp    = gpu.viewport();
+    const rhi::FramebufferHandle prevFbo   = gpu.boundFramebuffer();
+    const rhi::TextureHandle     prevTex0  = gpu.boundTexture(0);
+    const rhi::ProgramHandle     prevProg  = gpu.boundProgram();
+    const rhi::RenderState       prevState = gpu.renderState();
+
+    gpu.setScissorTest(false);
+    gpu.setBlendEnabled(false);
+    gpu.bindFramebuffer(m_captureFbo);
+
+    // 1) The sky, one face at a time, from the eye (the clouds have parallax).
+    bool complete = true;
+    gpu.setViewport(0, 0, kEnv, kEnv);
+    for (int f = 0; f < 6 && complete; ++f) {
+        rhi::FramebufferDesc fb;
+        fb.color[0] = rhi::Attachment{m_envCube, 0, f};
+        gpu.setAttachments(m_captureFbo, fb);
+        if (f == 0 && !gpu.framebufferComplete(m_captureFbo)) { complete = false; break; }
+        const glm::mat4 view = glm::translate(kViews[f], -eye);
+        drawSky(glm::inverse(kProj * view), eye);
+    }
+    gpu.setAttachments(m_captureFbo, rhi::FramebufferDesc{});
+    gpu.setDepthTest(false);
+    gpu.setCullEnabled(false);
+    gpu.setBlendEnabled(false);
+
+    if (complete) {
+        // 2) What the sky alone sends onto flat ground: one irradiance pass,
+        // whose straight-up texel the ground below is lit by.
+        gpu.generateMipmaps(m_envCube);
+        gpu.bindTexture(0, m_envCube);
+        m_irradiance.bind();
+        m_irradiance.setInt("uEnv", 0);
+        m_irradiance.setFloat("uLod", 2.0f);
+        m_irradiance.setFloat("uStep", 0.1f);
+        m_irradiance.setMat4("uProj", kProj);
+        complete = renderFaces(m_irradiance, m_irradMap, kIrr, 0);
+    }
+    if (complete) {
+        // 3) The ground over the lower half of the radiance cube.
+        gpu.bindTexture(1, m_irradMap);
+        m_ground.bind();
+        m_ground.setInt("uIrr", 1);
+        m_ground.setVec3("uSunIrradiance", sunIrradiance);
+        m_ground.setFloat("uAlbedo", groundAlbedo);
+        m_ground.setMat4("uProj", kProj);
+        rhi::BlendState b;
+        b.enabled  = true;
+        b.srcColor = rhi::BlendFactor::SrcAlpha;
+        b.dstColor = rhi::BlendFactor::OneMinusSrcAlpha;
+        b.srcAlpha = rhi::BlendFactor::Zero;
+        b.dstAlpha = rhi::BlendFactor::One;
+        gpu.setBlend(b);
+        gpu.setViewport(0, 0, kEnv, kEnv);
+        for (int f = 0; f < 6; ++f) {
+            m_ground.setMat4("uView", kViews[f]);
+            rhi::FramebufferDesc fb;
+            fb.color[0] = rhi::Attachment{m_envCube, 0, f};
+            gpu.setAttachments(m_captureFbo, fb);
+            renderCube();
+        }
+        gpu.setAttachments(m_captureFbo, rhi::FramebufferDesc{});
+        gpu.setBlendEnabled(false);
+        gpu.bindTexture(1, rhi::TextureHandle{});
+        gpu.generateMipmaps(m_envCube);
+        // 4) The maps the lit shader reads, from sky and ground together.
+        complete = convolve(kEnv, kPre, 2.0f, 0.1f);
+    }
+    if (complete) {
+        // 5) The straight-up irradiance to the CPU, without waiting for it:
+        // the middle texel of the +Y face, into the next slot of the ring
+        // (skipped while that slot's last copy is still on its way).
+        const bool web = gpu.caps().web;
+        const int w = m_upWrite;
+        if (!m_upBuf[w])
+            m_upBuf[w] = gpu.createBuffer(rhi::BufferKind::Readback, rhi::BufferUsage::Stream,
+                                          4 * sizeof(float));
+        if (!m_upFence[w]) {
+            rhi::FramebufferDesc fb;
+            fb.color[0] = rhi::Attachment{m_irradMap, 0, 2};
+            gpu.setAttachments(m_captureFbo, fb);
+            gpu.readPixelsToBuffer(m_captureFbo, 0, rhi::Rect{kIrr / 2, kIrr / 2, 1, 1},
+                                   web ? rhi::Format::RGBA32F : rhi::Format::RGBA16F,
+                                   m_upBuf[w], 0);
+            gpu.setAttachments(m_captureFbo, rhi::FramebufferDesc{});
+            m_upFence[w] = gpu.createFence();
+            m_upWrite = (w + 1) % kUpRing;
+        }
+    }
+
+    gpu.bindFramebuffer(prevFbo);
+    gpu.setViewport(prevVp);
+    gpu.setRenderState(prevState);
+    gpu.bindTexture(0, rhi::TextureHandle{});
+    gpu.bindTexture(0, prevTex0);
+    gpu.bindProgram(prevProg);
+    m_valid = complete;
+    return complete;
+}
+
+bool EnvironmentIBL::skyUpIrradiance(glm::vec3& out) {
+    rhi::Device& gpu = rhi::device();
+    const bool web = gpu.caps().web;
+    // Every copy that has landed, oldest first, so the newest one wins.
+    for (int k = 0; k < kUpRing; ++k) {
+        const int i = (m_upWrite + k) % kUpRing;
+        if (!m_upFence[i] || !gpu.fenceSignaled(m_upFence[i], 0)) continue;
+        gpu.destroy(m_upFence[i]);
+        m_upFence[i] = {};
+        glm::vec3 v;
+        if (web) {
+            float f[4] = {};
+            gpu.readBuffer(m_upBuf[i], 0, sizeof(f), f);
+            v = {f[0], f[1], f[2]};
+        } else {
+            std::uint16_t h[4] = {};
+            gpu.readBuffer(m_upBuf[i], 0, sizeof(h), h);
+            v = {halfBits(h[0]), halfBits(h[1]), halfBits(h[2])};
+        }
+        if (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) {
+            m_upIrr   = glm::max(v, glm::vec3(0.0f));
+            m_upKnown = true;
+        }
+    }
+    out = m_upIrr;
+    return m_upKnown;
 }
 
 void EnvironmentIBL::bindIrradiance(std::uint32_t unit) const {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -169,6 +170,12 @@ public:
     }
     // Half the full drivable section: carriageway plus the lip beside it.
     float surfaceHalf() const { return width * 0.5f + edgeReach(); }
+    // How far from the centreline the corridor grades the ground: the section,
+    // the bed and the shoulder -- and with side slopes (`batter`) as far out as
+    // the last build's earthworks reached.
+    float gradeReach() const {
+        return std::max(m_gradeReach, surfaceHalf() + bed + shoulder);
+    }
 
     // Swap the surface texture (by file name; resolved against the scanned
     // texture dirs, see refreshTextures).
@@ -437,9 +444,20 @@ public:
     void rebuildCity();
     std::function<std::vector<buildings::Palette>(const std::vector<city::Biome>&)>
         cityPalettes;
+    // Would a pier standing at `foot` (world XZ, `r` metres across) under a
+    // deck at `deckY` come down on ANOTHER road? Set by RoadSet, the only thing
+    // that sees them all: a bridge carrying a lane over the Autobahn otherwise
+    // drops its middle columns onto the carriageway. It lowers `floor` to the
+    // other road's level where the foot stands on its earthworks -- a column on
+    // the slope of a cutting reaches down into it, not to the ground that was
+    // there before. Null = nothing to keep clear but this road's own underpasses.
+    std::function<bool(glm::vec2 foot, float deckY, float r, float& floor)> pierBlocked;
     const std::vector<glm::vec3>&     collVerts()   const { return m_collVerts; }
     const std::vector<std::uint32_t>& collIndices() const { return m_collIndices; }
     const std::vector<glm::vec2>&     centerline()  const { return m_centerline; }
+    // Every texture the road holds right now (null ones left out). RoadSet keeps
+    // a new road's defaults alive while a scene's roads are made -- see load().
+    std::vector<std::shared_ptr<fitzel::Texture>> heldTextures() const;
     // Road surface height per centreline sample -- the DECK top over a bridged
     // stretch, not the ground far below. Parallel to centerline() (same length
     // once the road is built), so anything already walking the centreline by arc
@@ -569,6 +587,67 @@ public:
     // ten-centimetre stones is 0.24. Needs content/textures/setts_01_* (made by
     // tools/gen-ground-textures.py); without it the road simply has none.
     float                    setts     = 0.0f;
+    // --- Lanes, and a carriageway per direction ----------------------------
+    // A dual carriageway: `median` metres between the two directions' first
+    // lanes, the central reservation (0 = one carriageway, which every road
+    // saved before it loads as). The crown then falls ONE way on each
+    // carriageway, straight from the median to the outer edge -- an
+    // Autobahn's 2.5 % -- instead of the rounded roof; with `medianWall` a
+    // concrete step barrier stands down the middle of it.
+    //
+    // `oneway` is the other half of the same idea: one carriageway of a road
+    // whose other direction is drawn as a road of its own (a real place's
+    // motorway, which the map draws as two, each the way it is driven). Its
+    // crown falls across the whole width from the driver's left to the hard
+    // shoulder on the right, and its lanes start on the left. (The section's
+    // positive offsets are the driver's left: `side` is up x forward.)
+    float                    median     = 0.0f;
+    bool                     medianWall = true;
+    bool                     oneway     = false;
+    // Lanes per direction, for the paint (0 = the plain centre and edge lines
+    // above). With lanes the centre bit lays the lane lines -- dashed `dash`
+    // on, twice that off -- and, on a dual carriageway, the solid line along
+    // each side of the median; the edge bits lay the broad solid line where
+    // the outermost lane ends. What lies beyond it, out to `width`, is the
+    // hard shoulder.
+    int                      lanes      = 0;
+    float                    laneWidth  = 3.75f;
+    // The steepest the road may climb, in percent (0 = it follows the ground,
+    // smoothed by `grade`, as every road saved before it). With a limit the
+    // profile is a GRADE LINE: the highest line under the ground and the
+    // lowest over it that keep to the limit, averaged and rounded off -- so it
+    // cuts through a rise and is banked up across a dip, as much of one as of
+    // the other, and the corridor grading makes the cuttings and embankments.
+    float                    maxGrade   = 0.0f;
+    // Side slopes of those earthworks, as run per rise (1.5 is the 1:1.5 of a
+    // German embankment). The shoulder then widens wherever the road stands
+    // above or below the ground, so a ten-metre fill falls away at that slope
+    // instead of in a `shoulder`-wide wall. 0 = the fixed shoulder, as before.
+    float                    batter     = 0.0f;
+
+    // What kind of road this is. Picking one in the panel seeds the knobs
+    // above -- width, section, paint, grading, the terms on which it meets
+    // other roads -- the way every preset in this editor does; the road is
+    // built from the knobs, never from the kind. Custom is anything set up by
+    // hand. Saved as "kind" by index: append only.
+    enum class Kind { Custom = 0, Country, Street, Lane, Motorway, Count };
+    Kind                     kind       = Kind::Custom;
+    static const char*       kindName(Kind k);
+    // Set this road up as a `k` (see Kind). Leaves the drawing alone -- points,
+    // bridges, side objects -- and the look (surface, glow, wetness).
+    void                     applyKind(Kind k);
+    // The fall across the section at `off` metres right of the centre, as the
+    // crown's weight there (1 at the top, 0 at the low edge) and its slope
+    // factor (the normal leans by crownRise * s). One definition for the
+    // ribbon, the paint and the height query, so the three cannot disagree on
+    // where a road with a median has its ridge.
+    void                     crownAt(float off, float& w, float& s) const;
+    // How high the top of that fall stands over the low edge at full crown.
+    float                    crownTop() const;
+    // Where the outermost lane ends, measured out from the centre: the hard
+    // shoulder starts there (on a one-way carriageway it lies on the driver's
+    // right, the negative side, and this is negative). 0 without lanes.
+    float                    laneEnd() const;
     bool                     needsBuild = false; // roadPts/width/grade changed since Build
     bool                     vegDirty  = false; // road changed -> re-clear plants
     std::vector<std::string> texFiles;         // selectable diffuse textures (display names)
@@ -770,9 +849,16 @@ private:
     std::vector<glm::vec3>       m_collVerts;   // road + bridge geometry for physics
     std::vector<std::uint32_t>   m_collIndices;
     std::vector<glm::vec2>       m_centerline;  // sampled centre (for veg masking)
+    glm::vec4                    m_centerlineBox{1e30f, 1e30f, -1e30f, -1e30f}; // its min xz, max xz
     std::vector<float>           m_centerlineY; // road surface height per sample (deck over bridges)
     std::vector<float>           m_centerlineBank; // cross-fall per sample (degrees)
     std::vector<float>           m_centerlineCrown; // crown's rise at the middle per sample (m)
+    // The median's concrete barrier, made by loft() on the ribbon's own
+    // stations and appended to the concrete mesh by buildConcrete().
+    fitzel::MeshData             m_wallMd;
+    // How far out the last build graded, for releaseCorridor: with side slopes
+    // that is more than half + bed + shoulder.
+    float                        m_gradeReach = 0.0f;
     std::vector<SideBatch>       m_sideBatches; // derived side-object instances
     std::vector<DecalBatch>      m_decalBatches;// derived decal patches
     // Decal images by display name, held across a re-derive. The asset

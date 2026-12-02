@@ -22,6 +22,9 @@
 //     tracer runs out of buffer rather than looking wrong.
 //   * The wind is a pose, not noise: the same windTime twice is the same
 //     geometry, and a different one is not.
+//   * The roads' keep-out index (SandboxMath's LineIndex) is a speed-up and
+//     nothing else: it answers every "closer than this?" as the plain walk over
+//     the line does, and a tile beside a road grows the same blades with it.
 // ...and then a rendered PNG, because whether it looks like grass is a question
 // only an eye answers.
 //
@@ -33,6 +36,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +46,7 @@
 
 #include "../src/GrassTrace.hpp"
 #include "../src/PathTrace.hpp"
+#include "../src/SandboxMath.hpp"
 
 namespace {
 
@@ -202,6 +207,49 @@ int main(int argc, char** argv) {
                 inside = false;
         }
         check(inside, "a tile's blades stay in its own ground");
+    }
+
+    std::printf("Roads (LineIndex)\n");
+    {
+        // A street network as the vegetation sees it: hundreds of runs, one
+        // flat line with kLineBreak between them, the odd long straight among
+        // the short steps.
+        std::mt19937 rng(11);
+        std::uniform_real_distribution<float> u(0.0f, 1.0f);
+        std::vector<glm::vec2> line;
+        for (int r = 0; r < 400; ++r) {
+            if (!line.empty()) line.push_back(kLineBreak);
+            glm::vec2 p(u(rng) * 600.0f - 300.0f, u(rng) * 600.0f - 300.0f);
+            const int n = 2 + static_cast<int>(u(rng) * 60.0f);
+            for (int k = 0; k < n; ++k) {
+                line.push_back(p);
+                p += glm::vec2(u(rng) - 0.5f, u(rng) - 0.5f) * (u(rng) < 0.05f ? 300.0f : 4.0f);
+            }
+        }
+        const LineIndex index(line);
+        int disagree = 0;
+        for (int q = 0; q < 20000; ++q) {
+            const float x = u(rng) * 800.0f - 400.0f, z = u(rng) * 800.0f - 400.0f;
+            const float reach = q % 10 == 0 ? 0.0f : u(rng) * 30.0f;
+            const float a = roadDistanceSq(line, x, z), b = index.distanceSq(x, z, reach);
+            const float r2 = reach * reach;
+            if ((a < r2) != (b < r2) || (a < r2 && a != b)) ++disagree;
+        }
+        check(disagree == 0, "the index answers as the walk over every segment does",
+              std::to_string(disagree) + " of 20000 queries differ");
+
+        grassfield::Field walked = f;
+        walked.road      = line;
+        walked.roadClear = 4.0f;
+        grassfield::Field indexed = walked;
+        indexed.roadIndex = std::make_shared<const LineIndex>(line);
+        std::vector<float> a, b, open;
+        grassfield::generateTile(2, 1, glm::vec2(2 * 12.0f, 1 * 12.0f), 12.0f, walked, a);
+        grassfield::generateTile(2, 1, glm::vec2(2 * 12.0f, 1 * 12.0f), 12.0f, indexed, b);
+        grassfield::generateTile(2, 1, glm::vec2(2 * 12.0f, 1 * 12.0f), 12.0f, f, open);
+        check(a.size() < open.size(), "the roads mow their strips out of the tile",
+              std::to_string(open.size() / 7 - a.size() / 7) + " blades kept off");
+        check(a == b, "a tile beside the roads grows the same blades with the index");
     }
 
     std::printf("Towns (ecology::Params::town)\n");

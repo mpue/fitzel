@@ -55,20 +55,6 @@ std::uint64_t fnv(const void* data, std::size_t n, std::uint64_t h = 14695981039
     return h;
 }
 
-VkCompareOp compareOf(CompareOp c) {
-    switch (c) {
-        case CompareOp::Never:        return VK_COMPARE_OP_NEVER;
-        case CompareOp::Less:         return VK_COMPARE_OP_LESS;
-        case CompareOp::Equal:        return VK_COMPARE_OP_EQUAL;
-        case CompareOp::LessEqual:    return VK_COMPARE_OP_LESS_OR_EQUAL;
-        case CompareOp::Greater:      return VK_COMPARE_OP_GREATER;
-        case CompareOp::NotEqual:     return VK_COMPARE_OP_NOT_EQUAL;
-        case CompareOp::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
-        case CompareOp::Always:       return VK_COMPARE_OP_ALWAYS;
-    }
-    return VK_COMPARE_OP_LESS;
-}
-
 VkStencilOp stencilOf(StencilOp o) {
     switch (o) {
         case StencilOp::Keep:          return VK_STENCIL_OP_KEEP;
@@ -1140,7 +1126,11 @@ void VulkanDevice::bindDescriptors(VkProg& p, VkPipelineBindPoint point) {
     // ride on the dynamic offset) binds one set.
     thread_local std::vector<std::uint64_t> key;
     key.clear();
-    key.push_back(m_program.id);
+    // The program's serial, not its slot: a set made for a program destroyed
+    // this frame holds that program's layout and uniform range, and the next
+    // program in the slot (a shader recompiled while editing it) read its own
+    // last uniforms through that range as zero.
+    key.push_back(p.serial);
     key.push_back(reinterpret_cast<std::uint64_t>(p.uboBuffer));
     struct Img { VkTex* tex; VkSampler sampler; };
     thread_local std::vector<Img> imgs;

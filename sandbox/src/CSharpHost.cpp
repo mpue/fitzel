@@ -362,6 +362,22 @@ CsNativeApi g_native{
 };
 CsManagedApi g_managed{};
 
+#ifdef __EMSCRIPTEN__
+// In the browser .NET is not hosted: the page starts .NET's WebAssembly runtime
+// with Fitzel.dll (sandbox/dotnet/Fitzel.Web) beside the engine, and these --
+// web/fitzel-dotnet.js -- reach it through JavaScript.
+extern "C" {
+int  fitzel_dotnet_start(void* native, int version);
+int  fitzel_dotnet_load(const unsigned char* dll, int dllLen, const unsigned char* pdb, int pdbLen);
+void fitzel_dotnet_unload();
+int  fitzel_dotnet_create(int entity, const char* cls);
+void fitzel_dotnet_set_param(int h, const char* name, int type, double num, int b, const char* str,
+                             const float* vec);
+int  fitzel_dotnet_call(int h, int fn, float dt, float time);
+void fitzel_dotnet_destroy(int h);
+}
+#endif
+
 std::string keyOf(int id, const std::string& file) { return std::to_string(id) + "|" + file; }
 
 std::string classOf(const std::string& file) { return fs::path(file).stem().string(); }
@@ -448,6 +464,7 @@ fs::file_time_type CSharpScripts::assemblyTime() const {
 // rather than included: they are a stable C ABI, and declaring them here keeps the
 // build free of the .NET SDK's packs and the exe free of nethost -- a Lua game
 // must not fail to start because a C# helper library is missing.
+#ifndef __EMSCRIPTEN__
 namespace {
 #ifdef _WIN32
 using char_t = wchar_t;
@@ -576,10 +593,34 @@ void* openLib(const fs::path& p) { return dlopen(p.c_str(), RTLD_NOW | RTLD_LOCA
 void* symbol(void* lib, const char* name) { return dlsym(lib, name); }
 #endif
 } // namespace
+#endif // !__EMSCRIPTEN__
 
 bool CSharpScripts::startRuntime() {
     if (m_tried) return m_api != nullptr;
     m_tried = true;
+#ifdef __EMSCRIPTEN__
+    const int v = fitzel_dotnet_start(&g_native, kVersion);
+    if (v == 0) {
+        m_runtimeProblem = "the page started no .NET runtime (the export shipped no _framework/)";
+        return false;
+    }
+    if (v != kVersion) {
+        m_runtimeProblem = "Fitzel.dll is version " + std::to_string(v) + ", the engine speaks " +
+                           std::to_string(kVersion);
+        return false;
+    }
+    g_managed = {fitzel_dotnet_load,
+                 fitzel_dotnet_unload,
+                 fitzel_dotnet_create,
+                 fitzel_dotnet_set_param,
+                 fitzel_dotnet_call,
+                 fitzel_dotnet_destroy,
+                 // The inspector's scan is the editor's; there is none in a page.
+                 [](const char*, void*, CsParamSink) { return 0; }};
+    m_api = &g_managed;
+    std::fprintf(stderr, "[C#] .NET runtime of the page connected\n");
+    return true;
+#else
     const fs::path dir    = engineDir();
     const fs::path dll    = dir / "Fitzel.dll";
     const fs::path config = dir / "Fitzel.runtimeconfig.json";
@@ -641,6 +682,7 @@ bool CSharpScripts::startRuntime() {
     m_api = &g_managed;
     std::fprintf(stderr, "[C#] .NET runtime started (%s)\n", dll.generic_string().c_str());
     return true;
+#endif
 }
 
 bool CSharpScripts::ensureLoaded() {

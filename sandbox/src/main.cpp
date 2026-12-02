@@ -90,6 +90,7 @@
 #include "BoneAttach.hpp"
 #include "LimbIK.hpp"
 #include "SpringBones.hpp"
+#include "BonePush.hpp"
 #include "ProjectIO.hpp"
 #include "PrefabSystem.hpp"
 #include "PaintPanel.hpp"
@@ -163,6 +164,8 @@
 #include "LuaCompletion.hpp"
 #include "ThumbCache.hpp"
 #include "ScriptEditor.hpp"
+#include "ShaderEditor.hpp"
+#include "ShaderParamsUi.hpp"
 #include "CSharpProject.hpp"
 #include "CSharpEditor.hpp"
 #include "AssistantPanel.hpp"
@@ -217,6 +220,8 @@
 #include "WeatherPreset.hpp"
 #include "SkyLayers.hpp"
 #include "RaceHud.hpp"
+#include "CityGameScene.hpp"
+#include "CityGameUi.hpp"
 #include "Showroom.hpp"
 #include "Difficulty.hpp"
 #include "Leaderboard.hpp"
@@ -259,6 +264,7 @@
 #include "QrCodePanel.hpp"
 #include "CardPanel.hpp"
 #include "GridfinityPanel.hpp"
+#include "CadPanel.hpp"
 #include "CableHolderPanel.hpp"
 #include "PenHolderPanel.hpp"
 #include "SpiderWebPanel.hpp"
@@ -634,6 +640,35 @@ static int appMain(int argc, char** argv) {
         bool  iblEnabled   = false;
         bool  iblSkybox    = false;   // draw the HDRI as the sky background
         float iblIntensity = 1.0f;
+        // The sky light (Renderer::setSkyLight): the live sky, captured into a
+        // small cube every few hundred milliseconds, lights the ambient with its
+        // direction and colour wherever no HDRI and no light grid do. Scene
+        // settings; the strength scales the ambient the scene was tuned with.
+        EnvironmentIBL skyLight;
+        bool  skyLightOn       = true;
+        bool  skyLightReal     = true;    // by day as bright as the sky really is
+        float skyLightStrength = 1.0f;
+        double    skyLightAt   = -1.0;          // when it was last captured
+        glm::vec3 skyLightSun{0.0f}, skyLightEye{0.0f};
+
+        // Custom shaders (CustomShader.hpp): every .fshader of the open project,
+        // compiled -- what materials naming one are drawn with, and what the
+        // scene's post stack runs. Scanned whole when the project changes, file
+        // by file as the asset poll sees them change.
+        customshader::Library shaderLib;
+        std::string           shaderLibProject = "\x01";   // never a real path
+        // The textures their parameters name, held so the asset database's
+        // weak cache keeps them between frames.
+        std::unordered_map<AssetId, std::shared_ptr<Texture>> shaderTexCache;
+        const customshader::TextureLoader shaderTexture = [&](AssetId id) {
+            auto& t = shaderTexCache[id];
+            if (!t) t = assetDb.loadTexture(id);
+            return t;
+        };
+        // The scene's post stack: custom post shaders run in this order, each
+        // with its own values. Scene data ("postShaders" in the settings).
+        using PostShaderEntry = customshader::PostEntry;
+        std::vector<PostShaderEntry> postShaders;
         // The panorama at the brightness its file says, instead of normalised
         // to a common one (EnvironmentIBL, normalizeEquirect): a sky that is
         // MEANT to be dim or bright -- a World from Blender, which the exporter
@@ -685,7 +720,11 @@ static int appMain(int argc, char** argv) {
         // of the ring mesh's edge (OceanRenderer.cpp), past it the far terrain
         // draws its own flat ones.
         constexpr float kOceanReach = 2500.0f;
-        RenderTarget reflectRT(640, 360);
+        // Both HDR, like the frame they are mirrored into: drawn linear (tonemap
+        // off) into eight bits, every highlight clipped at 1 -- the sun's glint
+        // in the lake came out a flat white patch no brighter than a cloud --
+        // and the dark half of the picture banded.
+        RenderTarget reflectRT(640, 360, RenderTarget::Format::RGBA16F);
         // Whether the lake drew a pixel lately: its reflection and refraction
         // are rendered only then (see OcclusionGate.hpp).
         OcclusionGate waterGate;
@@ -699,7 +738,7 @@ static int appMain(int argc, char** argv) {
         const bool occlusionAudit = std::getenv("FITZEL_OCCLUSION_AUDIT") != nullptr;
         long long auditFrames = 0, auditHidden = 0, auditWrong = 0, auditFrustum = 0, auditDrawn = 0;
         renderer.setOcclusionAudit(occlusionAudit);
-        RenderTarget refractRT(640, 360, RenderTarget::Format::RGBA8, /*depthTex=*/true);
+        RenderTarget refractRT(640, 360, RenderTarget::Format::RGBA16F, /*depthTex=*/true);
 
 #ifndef FITZEL_PLAYER
         // The animation graph editor's fade preview (GraphPanel.hpp).
@@ -1260,6 +1299,131 @@ static int appMain(int argc, char** argv) {
         // at the doors, out again a few stops on (TramRiders).
         TramRiders tramRiders;
         TownLamps townLamps;         // the towns' street lamps, from their prefabs
+        // --- The city game (CityGameScene.hpp) --------------------------------
+        // A scene with a City game component is a town to run in Play: its real
+        // place's towns taken over, the HUD and the tools over the view. Begun
+        // once the towns are derived (see "The city game" in the frame); the
+        // ground its streets grade is put back at Stop from `cityGround`.
+        citygame::Scene cityGame;
+        citygame::Ui    cityUi;
+        bool            cityGamePending = false;
+        TerrainEditField cityGround;
+        glm::vec2       cityEditMin(1e30f), cityEditMax(-1e30f);   // where the streets graded
+        int             cityClearRev = -1, cityBareRev = -1;
+        double          cityClearAt = -1e9;
+        // FITZEL_CITY="look=x:z:dist:yaw;speed=3;zone=W:x:z:r;street=x:z:x:z;days=30;mark=a;..."
+        // -- the city game played without hands, for a test run: each step once
+        // the one before is done (days= waits for game days, wait= for seconds;
+        // mark= logs "[Fitzel] FITZEL_CITY mark <name>" to take a picture on).
+        // Also: unzone=x:z:r, demolish=x:z, select=x:z, tool=<W|W+|G|I|street|
+        // info|unzone|demolish|none>, cursor=x:z (the pointer held there),
+        // brush=r, zoneview=0|1, budget=0|1, log, save.
+        struct CityScript {
+            std::vector<std::string> steps;
+            std::size_t at = 0;
+            double waitUntil = -1.0;
+            int    dayUntil  = -1;
+        } cityScript;
+        if (const char* spec = std::getenv("FITZEL_CITY")) {
+            std::string rest = spec;
+            while (!rest.empty()) {
+                const std::size_t semi = rest.find(';');
+                if (const std::string step = rest.substr(0, semi); !step.empty()) cityScript.steps.push_back(step);
+                rest = semi == std::string::npos ? std::string() : rest.substr(semi + 1);
+            }
+        }
+        glm::vec3 cityFakePointer(0.0f);
+        bool      cityFakeOn = false;
+        std::string cityShot;   // shot=<name>: the finished frame, HUD and all, to <name>.png
+        cityGame.groundAt = [&streamer](float x, float z) { return streamer.heightAt(x, z); };
+        cityGame.isWater  = [&](float x, float z) {
+            float surf = 0.0f;
+            return rivers.sample(glm::vec2(x, z), surf) || streamer.heightAt(x, z) < waterLevel;
+        };
+        // The railways: the world generator's tracks (and anyone's).
+        cityGame.rails = [&splines] {
+            std::vector<std::vector<glm::vec2>> out;
+            for (int i = 0; i < static_cast<int>(splines.paths.size()); ++i) {
+                const SplineSystem::Path& p = splines.paths[static_cast<std::size_t>(i)];
+                if (!p.enabled || p.kind != splinegen::Kind::Rail) continue;
+                std::vector<glm::vec2> line;
+                for (const glm::vec3& q : splines.line(i)) line.push_back({q.x, q.z});
+                if (line.size() >= 2) out.push_back(std::move(line));
+            }
+            return out;
+        };
+        cityGame.loadTexture = [&assetDb](const fitzel::AssetId& id) { return assetDb.loadTexture(id); };
+        // A street the player laid: graded and lofted with the roads it meets,
+        // the rest of the scene's left as they are (RoadSet::buildNear).
+        cityGame.buildRoads = [&](const std::vector<int>& ids) {
+            using clk = std::chrono::steady_clock;
+            auto ms = [](clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); };
+            const auto t0 = clk::now();
+            glm::vec2 mn, mx;
+            std::vector<RoadSystem*> rebuilt;
+            double tBuild = 0.0, tPublish = 0.0, tSide = 0.0;
+            if (roads.buildNear(ids, sculptWork, mn, mx, &rebuilt)) {
+                tBuild = ms(t0);
+                const auto t1 = clk::now();
+                publishSculpt();
+                streamer.editsChanged(mn, mx);
+                tPublish = ms(t1);
+                cityEditMin = glm::min(cityEditMin, mn);
+                cityEditMax = glm::max(cityEditMax, mx);
+                const auto t2 = clk::now();
+                for (RoadSystem* r : rebuilt) {
+                    r->rebuildSideObjects();
+                    r->rebuildCity();
+                }
+                tSide = ms(t2);
+                // Only the tracks through the ground that moved follow it (a
+                // tram in the street, a line the street crosses): re-making every
+                // railway in the valley for one street is a second of nothing.
+                for (int i = 0; i < static_cast<int>(splines.paths.size()); ++i)
+                    for (const glm::vec2& q : splines.paths[static_cast<std::size_t>(i)].points)
+                        if (q.x >= mn.x - 50.0f && q.x <= mx.x + 50.0f && q.y >= mn.y - 50.0f && q.y <= mx.y + 50.0f) {
+                            splines.touch(i);
+                            break;
+                        }
+            }
+            std::fprintf(stderr, "[Fitzel] city game: %zu street(s) built with %zu road(s) in %.0f ms "
+                         "(grade %.0f, publish %.0f, side %.0f)\n",
+                         ids.size(), rebuilt.size(), ms(t0), tBuild, tPublish, tSide);
+        };
+        // What the ground and the roads are, for a test run to compare before
+        // and after a game: the graded cells, their sum, the living roads.
+        auto cityFingerprint = [&] {
+            double sum = 0.0;
+            for (const auto& [k, v] : sculptWork.deltas) sum += v;
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "%zu ground cells (sum %.3f), %d roads", sculptWork.deltas.size(), sum,
+                          roads.count());
+            return std::string(buf);
+        };
+        // Leave the game: its save written, the towns and roads as they were,
+        // and the ground its streets graded put back.
+        auto endCityGame = [&] {
+            cityGamePending = false;
+            cityUi.reset();
+            if (!cityGame.active()) return;
+            const bool laid = cityGame.laidStreets();
+            cityGame.end();
+            if (laid) {
+                sculptWork = std::move(cityGround);
+                publishSculpt();
+                if (cityEditMin.x <= cityEditMax.x) streamer.editsChanged(cityEditMin, cityEditMax);
+                roads.rebuildMeshes();
+                roads.rebuildSideObjects();
+                splines.touch();
+            }
+            cityGround = TerrainEditField{};
+            cityGround.cell = sculptWork.cell;
+            if (std::getenv("FITZEL_CITY")) std::fprintf(stderr, "[Fitzel] FITZEL_CITY after the game: %s\n",
+                                                         cityFingerprint().c_str());
+            cityEditMin = glm::vec2(1e30f);
+            cityEditMax = glm::vec2(-1e30f);
+            cityClearRev = cityBareRev = -1;
+        };
         SkidSystem skids(lit);       // tyre skid marks laid while wheels slip in Play
         TrailSystem trails(lit);     // vapour contrails streaming behind the racers
         // Lock-on missiles for the flown glider. Owns its own targeting, flight,
@@ -1985,6 +2149,7 @@ static int appMain(int argc, char** argv) {
         bool showWebs        = false;
         bool showStencils    = false;
         bool showTerrainModel = false;
+        bool showCad         = false; // the parametric designer
         bool showTreeGen     = false;
         bool showRetarget    = false; // motions of other skeletons onto a character
         bool showHoldPose    = false; // first-person arms put on a weapon by hand
@@ -3195,6 +3360,9 @@ static int appMain(int argc, char** argv) {
                 return true;
             }});
 
+        // --- Parametric designs: Fusion-style parts (CadPanel.hpp) --------------
+        cadui::CadTool cadTool({document, history, sel, entityCounter, spawnPoint, exportStatus});
+
         // --- The tree generator (see TreeGenPanel.hpp: owns its actions) --------
         treeui::TreeGenTool treeGen({currentProject, exportStatus,
                                      [&](const std::string& file, const std::string& name, float h) {
@@ -3430,8 +3598,58 @@ static int appMain(int argc, char** argv) {
         // Either window has the keyboard: Space, Del, S, the arrows are the
         // song's or the film's then, not the scene's.
         auto songOwnsKeys = [&] { return songPanel.hasKeyboard() || filmPanel.hasKeyboard(); };
+        // The Shader Editor (ShaderEditor.hpp): custom shaders for materials and
+        // the post stack, as code or as node graphs. Its keys are its own while
+        // it has the focus (Ctrl+Z undoes the shader, not the scene).
+        bool showShaderEditor = false;
+        ShaderEditor shaderEditor({shaderLib, assetDb,
+            [&] {
+                return currentProject.empty()
+                           ? std::string()
+                           : std::filesystem::path(currentProject).parent_path().generic_string();
+            },
+            shaderTexture, [&] { return gui.monoFont(); },
+            // "Use on selection": the selected objects get the material that
+            // wears the shader, as one undo step.
+            [&](AssetId shader) {
+                const customshader::Library::Entry* e = shaderLib.find(shader);
+                if (!e) return 0;
+                std::vector<int> ids;
+                for (int id : sel.ids()) {
+                    const int i = document.indexOf(id);
+                    if (i >= 0 && entities[static_cast<std::size_t>(i)].components.get<MaterialComponent>())
+                        ids.push_back(id);
+                }
+                if (ids.empty()) return 0;
+                const int mi = shaderui::materialFor(document, *e);
+                std::vector<Entity> before = editorCtx.snapshot(ids);
+                for (int id : ids)
+                    entities[static_cast<std::size_t>(document.indexOf(id))]
+                        .components.get<MaterialComponent>()->material =
+                        materials[static_cast<std::size_t>(mi)].assetId;
+                editorCtx.commitEdit(std::move(before), ids, "Shader material");
+                matSel = mi;
+                return static_cast<int>(ids.size());
+            }});
+        auto shaderOwnsKeys = [&] { return shaderEditor.ownsKeys(); };
+        std::string shaderUsePending;   // FITZEL_SHADER_EDIT's "|use=" object
+        const std::function<void(AssetId)> editShaderFn = [&](AssetId id) {
+            showShaderEditor = true;
+            shaderEditor.open(id);
+        };
+        // A new shader for a material (the Materials panel) or for the post
+        // stack (the Post panel), from the plain template, opened for editing.
+        const std::function<AssetId(const std::string&)> newMaterialShaderFn =
+            [&](const std::string& name) {
+                return shaderEditor.create(customshader::Kind::Surface, name + " shader", 0, false);
+            };
+        const std::function<AssetId(const std::string&)> newPostShaderFn =
+            [&](const std::string& name) {
+                return shaderEditor.create(customshader::Kind::Post, name, 0, false);
+            };
 #else
         auto songOwnsKeys = [] { return false; };
+        auto shaderOwnsKeys = [] { return false; };
 #endif
         // The Synth components' players. After `audio`, like every voice.
         SynthSystem synths;
@@ -3501,6 +3719,13 @@ static int appMain(int argc, char** argv) {
             if (camera.orthographic()) camera.setOrthoHalfHeight(r * 1.3f);
         };
 #ifndef FITZEL_PLAYER
+        // A parametric part placed (or its Frame button) is framed: millimetres
+        // in a scene of metres are a speck otherwise. Never closer than the
+        // near plane allows, which would cut a part a few centimetres across open.
+        cadTool.setFrame([&](const glm::vec3& c, float r) {
+            const float fov = glm::radians(glm::max(camera.fov(), 1.0f));
+            frameSphere(c, std::max(r, camera.nearPlane() * 2.5f * std::tan(fov * 0.5f) / 1.3f));
+        });
         // The viewport's other two ways of moving: the axis-aligned standard
         // views (numpad, Blender's layout) and middle-mouse panning. See
         // ViewportNav.hpp -- both are editor-only, the player has no viewport to
@@ -4071,6 +4296,30 @@ static int appMain(int argc, char** argv) {
         addS("hdri", hdriLoaded);
         addB("ibl", iblEnabled);               addB("iblSkybox", iblSkybox);
         addF("iblIntensity", iblIntensity);    addB("iblAbsolute", iblAbsolute);
+        addB("skyLight", skyLightOn);          addF("skyLightStrength", skyLightStrength);
+        addB("skyLightReal", skyLightReal);
+        // The custom post stack, as a list: shader GUID, on/off, values.
+        tunables.push_back({"postShaders",
+            [&](nlohmann::json& j) {
+                nlohmann::json a = nlohmann::json::array();
+                for (const PostShaderEntry& e : postShaders)
+                    a.push_back({{"shader", e.shader.toString()}, {"enabled", e.enabled},
+                                 {"values", customshader::valuesJson(e.values)}});
+                j["postShaders"] = a;
+            },
+            [&](const nlohmann::json& j) {
+                postShaders.clear();
+                const auto it = j.find("postShaders");
+                if (it == j.end() || !it->is_array()) return;
+                for (const auto& o : *it) {
+                    if (!o.is_object()) continue;
+                    PostShaderEntry e;
+                    e.shader  = AssetId::fromString(o.value("shader", std::string()));
+                    e.enabled = o.value("enabled", true);
+                    if (o.contains("values")) e.values = customshader::valuesFromJson(o["values"]);
+                    if (e.shader.valid()) postShaders.push_back(std::move(e));
+                }
+            }});
         // Volumetric fog. Every knob of it is scene data: where the bank stands,
         // how thick it is and how its noise moves are things the world's author
         // decided, so they travel with the world -- only `volFogSteps` and
@@ -4107,6 +4356,32 @@ static int appMain(int argc, char** argv) {
         addB("volFogSelfShadow", volFogSet.medium.selfShadow);
         addI("volFogSteps", volFogSet.medium.steps);
         addI("volFogRes", volFogSet.resScale);
+        // The baked light's box (Render panel, "Only inside a box"): six numbers,
+        // or nothing for the whole scene. A scene without the key bakes the whole
+        // scene, not the last scene's box. Editor-only, as the bake and the
+        // Render panel holding the setting are: the player loads the grid baked.
+#ifndef FITZEL_PLAYER
+        tunables.push_back({"lightGridBox",
+            [&](nlohmann::json& j) {
+                const auto& g = pathRender.gridSettings;
+                if (g.useBox)
+                    j["lightGridBox"] = {g.boxLo.x, g.boxLo.y, g.boxLo.z, g.boxHi.x, g.boxHi.y, g.boxHi.z};
+            },
+            [&](const nlohmann::json& j) {
+                auto& g = pathRender.gridSettings;
+                g.useBox = false;
+                const auto it = j.find("lightGridBox");
+                if (it == j.end() || !it->is_array() || it->size() != 6) return;
+                float v[6];
+                for (int i = 0; i < 6; ++i) {
+                    if (!(*it)[static_cast<std::size_t>(i)].is_number()) return;
+                    v[i] = (*it)[static_cast<std::size_t>(i)].get<float>();
+                }
+                g.useBox = true;
+                g.boxLo  = glm::vec3(v[0], v[1], v[2]);
+                g.boxHi  = glm::vec3(v[3], v[4], v[5]);
+            }});
+#endif
         addF("exposure", postLook.exposure);            addF("bloom", postLook.bloomIntensity);
         addF("rays", postLook.rayIntensity);            addF("ssao", postLook.ssaoStrength);
         addF("ssaoRadius", postLook.ssaoRadius);        addF("ssaoBias", postLook.ssaoBias);
@@ -4141,6 +4416,9 @@ static int appMain(int argc, char** argv) {
         addF("comicStrength", postLook.comicStrength);  addF("comicLevels", postLook.comicLevels);
         addF("comicLine", postLook.comicLine);          addF("comicDetail", postLook.comicDetail);
         addF("comicHalftone", postLook.comicHalftone);
+        addF("tiltBlur", postLook.tiltBlur);            addF("tiltCenter", postLook.tiltCenter);
+        addF("tiltAngle", postLook.tiltAngle);          addF("tiltWidth", postLook.tiltWidth);
+        addF("tiltFalloff", postLook.tiltFalloff);      addF("tiltColour", postLook.tiltColour);
         // Off when the scene says nothing: the look is not carried over from
         // whichever scene was open before.
         tunables.push_back({"postComic",
@@ -4148,6 +4426,12 @@ static int appMain(int argc, char** argv) {
             [&](const nlohmann::json& j){
                 const auto it = j.find("postComic");
                 postLook.comicOn = it != j.end() && it->is_boolean() && it->get<bool>();
+            }});
+        tunables.push_back({"postTiltShift",
+            [&](nlohmann::json& j){ j["postTiltShift"] = postLook.tiltOn; },
+            [&](const nlohmann::json& j){
+                const auto it = j.find("postTiltShift");
+                postLook.tiltOn = it != j.end() && it->is_boolean() && it->get<bool>();
             }});
         // The post sections' switches. By hand, like startMode below: a scene
         // saved before they existed has to come up with the section ON, not with
@@ -6267,19 +6551,15 @@ static int appMain(int argc, char** argv) {
                         const int k = roads.add(rd.name);
                         RoadSystem& r = roads.at(k);
                         r.name      = rd.name;
+                        // A Landstrasse -- roof profile, edge lines, the centre
+                        // line dashed 6 m on, 12 off, flatter than the ground and
+                        // blended well into it -- or an Autobahn.
+                        r.applyKind(rd.motorway ? RoadSystem::Kind::Motorway : RoadSystem::Kind::Country);
                         r.width     = rd.width;
-                        r.grade     = 0.7f;    // a country road: flatter than the ground
-                        r.shoulder  = 6.0f;    // ...and blended well into it
-                        r.edgeWidth = 0.0f;
-                        r.bed       = 0.0f;
-                        // A Landstrasse: roof profile, edge lines and the
-                        // centre line dashed 6 m on, 12 off.
-                        r.crown     = 2.5f;
-                        r.lines     = RoadSystem::kLineCentre | RoadSystem::kLineEdges;
-                        r.dash      = 6.0f;
                         RoadSystem::Shape sh;
                         sh.points = rd.points;
-                        sh.lifts.assign(rd.points.size(), 0.0f);
+                        sh.lifts  = rd.lifts;
+                        sh.lifts.resize(rd.points.size(), 0.0f);
                         sh.banks.assign(rd.points.size(), 0.0f);
                         for (const worldgen::Span& b : rd.bridges) sh.bridges.push_back({b.a, b.b});
                         sh.closed = false;
@@ -6424,6 +6704,12 @@ static int appMain(int argc, char** argv) {
                     root.localCenter = root.center = glm::vec3(0.0f);
                     rootId = root.id;
                     add.push_back(std::move(root));
+                } else {
+                    // The world kept its root: it takes the new region's name,
+                    // unless someone named it themselves.
+                    for (Entity& e : entities)
+                        if (e.id == rootId && e.name.rfind("Generated world (", 0) == 0)
+                            e.name = std::string("Generated world (") + worldgen::regionName(worldApplying.region) + ")";
                 }
                 if (st.farms && !pl.farms.empty()) {
                     int no = 0;
@@ -6630,7 +6916,7 @@ static int appMain(int argc, char** argv) {
                         camera.setYaw(-90.0f);
                         camera.setPitch(worldEnvView == 1 ? -22.0f : -30.0f);
                     }
-                } else if (worldEnvView >= 2 && worldEnvView != 5 && village) {
+                } else if (worldEnvView >= 2 && worldEnvView <= 8 && worldEnvView != 5 && village) {
                     // Over the first village (2), or down in its main street (3).
                     const glm::vec2 c = village->center;
                     const float a = glm::radians(village->rotation);
@@ -6704,6 +6990,126 @@ static int appMain(int argc, char** argv) {
                     camera.setPosition({e.x, streamer.heightAt(e.x, e.y) + 1.25f, e.y});
                     camera.setYaw(glm::degrees(std::atan2(d.y, d.x)));
                     camera.setPitch(-3.0f);
+                } else if ((worldEnvView == 9 || worldEnvView == 10) && !pl.towns.empty()) {
+                    // The biggest place: 9 from the air off its south edge, its
+                    // suburbs and the country round it in view; 10 at eye height
+                    // in the street through its middle.
+                    const worldgen::Town& big = pl.towns.front();
+                    const float R = big.radius();
+                    if (worldEnvView == 9) {
+                        const glm::vec2 e = big.center + glm::vec2(0.0f, 1.25f * R + 250.0f);
+                        camera.setPosition({e.x, streamer.heightAt(e.x, e.y) + 0.55f * R + 140.0f, e.y});
+                        camera.setYaw(-90.0f);
+                        camera.setPitch(-26.0f);
+                    } else {
+                        cityplan::Rule cr;
+                        cityplan::applyPreset(cr, big.preset);
+                        cr.seed = cr.grid.seed = big.seed;
+                        cr.grid.center = big.center;
+                        cr.grid.sizeX = big.sizeX; cr.grid.sizeZ = big.sizeZ;
+                        cr.grid.rotation = big.rotation;
+                        const cityplan::Layout CL = cityplan::layout(cr, cr.grid);
+                        float bestD = 1e30f;
+                        glm::vec2 e = big.center, d(1.0f, 0.0f);
+                        for (const cityplan::Street& st : CL.streets)
+                            for (std::size_t j = 1; j < st.pts.size(); ++j) {
+                                const glm::vec2 m = 0.5f * (st.pts[j - 1] + st.pts[j]);
+                                const float dd = glm::length(m - big.center);
+                                if (dd < bestD && glm::length(st.pts[j] - st.pts[j - 1]) > 1.0f) {
+                                    bestD = dd;
+                                    d = glm::normalize(st.pts[j] - st.pts[j - 1]);
+                                    e = st.pts[j - 1] + glm::vec2(-d.y, d.x) * (0.25f * st.width);
+                                }
+                            }
+                        camera.setPosition({e.x, streamer.heightAt(e.x, e.y) + 1.7f, e.y});
+                        camera.setYaw(glm::degrees(std::atan2(d.y, d.x)));
+                        camera.setPitch(-3.0f);
+                    }
+                } else if (worldEnvView >= 13 && worldEnvView <= 16 &&
+                           std::any_of(pl.roads.begin(), pl.roads.end(), [](const worldgen::Road& r) { return r.motorway; })) {
+                    // The Autobahn: 13 at a driver's eye in its right-hand lane a
+                    // third of the way along; 14 from beside and above where a
+                    // country road crosses it; 15 from the side of its longest
+                    // viaduct; 16 from the air over its middle, looking along it.
+                    const worldgen::Road& A = *std::find_if(pl.roads.begin(), pl.roads.end(),
+                                                            [](const worldgen::Road& r) { return r.motorway; });
+                    // ...and the Roads panel on it.
+                    for (int ri = 0; ri < roads.count(); ++ri)
+                        if (roads.at(ri).kind == RoadSystem::Kind::Motorway) { roads.select(ri); break; }
+                    const std::vector<glm::vec2> L = sampleSpline(A.points, false, nullptr);
+                    auto dirAt = [&](std::size_t k) {
+                        return glm::normalize(L[std::min(k + 1, L.size() - 1)] - L[k > 0 ? k - 1 : 0] + glm::vec2(1e-5f));
+                    };
+                    auto lookAt = [&](glm::vec3 eye, glm::vec3 at) {
+                        camera.setPosition(eye);
+                        const glm::vec3 d = at - eye;
+                        camera.setYaw(glm::degrees(std::atan2(d.z, d.x)));
+                        camera.setPitch(glm::degrees(std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z))));
+                    };
+                    float roadY = 0.0f;
+                    auto surface = [&](glm::vec2 q) {
+                        return roads.surfaceHeightAt(q, roadY, 1.0e9f) ? roadY : streamer.heightAt(q.x, q.y);
+                    };
+                    glm::vec2 focus = L[L.size() / 2];
+                    if (worldEnvView == 14) {
+                        // The country road's span nearest the Autobahn, or the
+                        // Autobahn's own over a road.
+                        float best = 1e30f;
+                        for (const worldgen::Road& r : pl.roads)
+                            for (const worldgen::Span& b : r.bridges) {
+                                const glm::vec2 m = 0.5f * (r.points[static_cast<std::size_t>(b.a)] + r.points[static_cast<std::size_t>(b.b)]);
+                                float dm = 1e30f;
+                                for (const glm::vec2& q : L) dm = std::min(dm, glm::length(q - m));
+                                const float len = glm::length(r.points[static_cast<std::size_t>(b.b)] - r.points[static_cast<std::size_t>(b.a)]);
+                                if (!r.motorway && dm < 15.0f && dm < best) { best = dm; focus = m; }
+                                if (r.motorway && len < 130.0f && best > 1e29f) focus = m;
+                            }
+                    } else if (worldEnvView == 15) {
+                        float bestLen = 0.0f;
+                        for (const worldgen::Span& b : A.bridges) {
+                            const float len = glm::length(A.points[static_cast<std::size_t>(b.b)] - A.points[static_cast<std::size_t>(b.a)]);
+                            if (len > bestLen) {
+                                bestLen = len;
+                                focus = A.points[static_cast<std::size_t>((b.a + b.b) / 2)];
+                            }
+                        }
+                    } else if (worldEnvView == 13) {
+                        focus = L[L.size() / 3];
+                    }
+                    std::size_t k = 0;
+                    for (std::size_t q = 0; q < L.size(); ++q)
+                        if (glm::length(L[q] - focus) < glm::length(L[k] - focus)) k = q;
+                    // RoadSystem's positive side is the driver's left (up x forward).
+                    const glm::vec2 d = dirAt(k), right(-d.y, d.x);
+                    const glm::vec2 c = L[k];
+                    const float cy = surface(c);
+                    if (worldEnvView == 13) {
+                        // The carriageway driven the way the road is drawn: its right lane.
+                        const glm::vec2 e = c + right * (0.5f * 3.5f + 3.75f * 0.5f) - d * 60.0f;
+                        const float ey = surface(e) + 1.2f;
+                        lookAt({e.x, ey, e.y}, {e.x + d.x * 100.0f, ey - 0.6f, e.y + d.y * 100.0f});
+                    } else if (worldEnvView == 14) {
+                        // For the harness: what crosses here, and how high.
+                        for (int ri = 0; ri < roads.count(); ++ri) {
+                            const RoadSystem& rr = roads.at(ri);
+                            float y = 0.0f;
+                            if (rr.surfaceHeightAt(c, rr.surfaceHalf(), y))
+                                std::printf("[Fitzel] FITZEL_WORLDGEN view 14: %s at %.0f,%.0f: surface %.2f m, ground %.2f m\n",
+                                            rr.name.c_str(), c.x, c.y, y, streamer.heightAt(c.x, c.y));
+                        }
+                        // Down on the Autobahn (the trees beside it are taller
+                        // than any height that would clear them), on the hard
+                        // shoulder a little way off, looking up at the bridge.
+                        const glm::vec2 e = c + right * 11.0f - d * 90.0f;
+                        lookAt({e.x, surface(e) + 4.0f, e.y}, {c.x, cy + 5.0f, c.y});
+                    } else if (worldEnvView == 15) {
+                        // From well up the valley side, over the treetops.
+                        const glm::vec2 e = c + right * 220.0f - d * 60.0f;
+                        lookAt({e.x, std::max(streamer.heightAt(e.x, e.y) + 45.0f, cy + 10.0f), e.y}, {c.x, cy - 8.0f, c.y});
+                    } else {
+                        const glm::vec2 e = c - d * 260.0f + right * 40.0f;
+                        lookAt({e.x, cy + 90.0f, e.y}, {c.x + d.x * 200.0f, cy, c.y + d.y * 200.0f});
+                    }
                 } else if (worldEnvView == 1 && !pl.towns.empty()) {
                     const glm::vec2 t = pl.towns.front().center + glm::vec2(0.0f, 0.5f * pl.towns.front().sizeZ + 60.0f);
                     camera.setPosition({t.x, streamer.heightAt(t.x, t.y) + 4.0f, t.y});
@@ -6725,6 +7131,11 @@ static int appMain(int argc, char** argv) {
                           " (" + worldgen::regionName(worldApplying.region) + ").  Map data (c) OpenStreetMap contributors."
                     : std::string("Generated world: ") + worldgen::regionName(worldApplying.region) +
                           ", seed " + std::to_string(worldApplying.seed) + ".";
+                // For a harness waiting on FITZEL_WORLDGEN: built, and what of.
+                std::printf("[Fitzel] %s %d cities, %d suburbs, %d towns, %d villages, %d roads\n",
+                            exportStatus.c_str(), pl.report.cities, pl.report.suburbs, pl.report.towns,
+                            pl.report.villages, pl.report.roads);
+                std::fflush(stdout);
                 worldStep = -1;
                 worldProgress = 1.0f;
                 break;
@@ -6874,6 +7285,17 @@ static int appMain(int argc, char** argv) {
         float     scriptFocusNear = 0.0f, scriptFocusFar = 0.0f;
         // game.setComic: 1 on, 0 off, -1 the scene's own look.
         int       scriptComic = -1;
+        // game.setTiltShift: the same, and where the band sits (< 0 the scene's).
+        int       scriptTilt = -1;
+        float     scriptTiltCenter = -1.0f;
+        // game.postShader: per shader of the scene's stack (by its name, lower
+        // case), the values a script gave its parameters and its own switch
+        // (-1 the scene's), for this Play.
+        struct ScriptPost {
+            std::map<std::string, glm::vec4> num;
+            int enabled = -1;
+        };
+        std::map<std::string, ScriptPost> scriptPost;
         // A script placed the camera this Play (game.setCameraPos): it owns the
         // eye, and the walking player leaves it alone until Play ends.
         bool      scriptOwnsEye = false;
@@ -6883,6 +7305,39 @@ static int appMain(int argc, char** argv) {
         // An orbit camera (CameraComponent::orbitMouse) locked the cursor, and
         // unlocks it again when it stops being the view.
         bool      orbitHeldCursor = false;
+        // An RTS camera as the view freed the cursor the walking player held, and
+        // hands it back when it stops being the view. The middle-mouse turn is
+        // latched by where it went down: a press over another panel is not a turn.
+        bool      rtsFreedCursor = false;
+        bool      rtsTurning     = false;
+        bool      rtsMiddleWas   = false;
+        // FITZEL_RTS_KEYS="W:1:3,E:3:4,PAGE_UP:4:5" -- RTS keys held over stretches
+        // of seconds since the RTS view came up, for a recorded test run (--record)
+        // where nobody is at the keyboard. Logs the view once a second while set.
+        struct RtsHeld { int key; double from, to; };
+        const std::vector<RtsHeld> rtsHeld = [] {
+            std::vector<RtsHeld> v;
+            const char* spec = std::getenv("FITZEL_RTS_KEYS");
+            if (!spec) return v;
+            static const std::pair<const char*, int> kNames[] = {
+                {"W", GLFW_KEY_W}, {"A", GLFW_KEY_A}, {"S", GLFW_KEY_S}, {"D", GLFW_KEY_D},
+                {"Q", GLFW_KEY_Q}, {"E", GLFW_KEY_E}, {"UP", GLFW_KEY_UP}, {"DOWN", GLFW_KEY_DOWN},
+                {"LEFT", GLFW_KEY_LEFT}, {"RIGHT", GLFW_KEY_RIGHT}, {"SHIFT", GLFW_KEY_LEFT_SHIFT},
+                {"PAGE_UP", GLFW_KEY_PAGE_UP}, {"PAGE_DOWN", GLFW_KEY_PAGE_DOWN}, {"HOME", GLFW_KEY_HOME}};
+            std::string rest = spec;
+            while (!rest.empty()) {
+                const std::size_t comma = rest.find(',');
+                const std::string item = rest.substr(0, comma);
+                rest = comma == std::string::npos ? std::string() : rest.substr(comma + 1);
+                char name[32] = {};
+                double a = 0.0, b = 0.0;
+                if (std::sscanf(item.c_str(), "%31[^:]:%lf:%lf", name, &a, &b) != 3) continue;
+                for (const auto& [n, k] : kNames)
+                    if (std::string(n) == name) v.push_back({k, a, b});
+            }
+            return v;
+        }();
+        double rtsHeldFrom = -1.0, rtsLogNext = 0.0;
         bool      playPrevEdit = false;
         int       activeCam = -1; // entity id of the active Camera in Play (-1 = player)
 #ifndef FITZEL_PLAYER
@@ -6958,6 +7413,11 @@ static int appMain(int argc, char** argv) {
                         terrainModelTool.aimAtView();
                         terrainModelTool.placeAt(t.at, t.parentId);
                         showTerrainModel = true;
+                        return;
+                    }
+                    if (sp == S::CadPart) {
+                        cadTool.placeAt(t.at, t.parentId);
+                        showCad = true;
                         return;
                     }
                 }
@@ -7424,6 +7884,9 @@ static int appMain(int argc, char** argv) {
         // ...and what hangs on them swinging after them (the Spring Bones
         // component). SpringBones.hpp.
         springbones::System springBones;
+        // Limbs a script shoved (game.push), swinging back to the pose.
+        // BonePush.hpp. Emptied at Play start and stop.
+        bonepush::System bonePush;
         // Figures of the same animated model, each in its own pose (the skinning
         // pass below; SceneSubmit draws the copies).
         SkinCopies skinCopies;
@@ -7477,6 +7940,33 @@ static int appMain(int argc, char** argv) {
             if (bones.empty()) scriptPoses.erase(id);
             else scriptPoses[id] = bones;
             return true;
+        };
+        // game.push / game.pushAngle: a limb shoved, met on the next pose.
+        host.push = [&](int id, const std::string& bone, glm::vec3 at, glm::vec3 vel,
+                        const std::string& joints, float frequency, float damping, float maxAngle,
+                        float lag) -> bool {
+            if (!playMode) return false;
+            const Entity* e = document.find(id);
+            const auto* mc = e ? e->components.get<ModelComponent>() : nullptr;
+            LoadedModel* lm = mc ? models.byId(mc->modelId) : nullptr;
+            if (!lm || !lm->animated || !lm->animData) return false;
+            bonepush::Settings ps;
+            ps.frequency = frequency;
+            ps.damping   = damping;
+            ps.maxAngle  = maxAngle;
+            ps.lag       = lag;
+            return bonePush.push(id, *lm->animData, bone, at, vel, joints, ps);
+        };
+        host.pushAngle = [&](int id, const std::string& bone) -> float {
+            if (bone.empty()) return bonePush.angleOf(id);
+            const Entity* e = document.find(id);
+            const auto* mc = e ? e->components.get<ModelComponent>() : nullptr;
+            LoadedModel* lm = mc ? models.byId(mc->modelId) : nullptr;
+            if (!lm || !lm->animData) return 0.0f;
+            const auto& skel = lm->animData->skeleton;
+            for (std::size_t k = 0; k < skel.size(); ++k)
+                if (skel[k].name == bone) return bonePush.angleOf(id, static_cast<int>(k));
+            return 0.0f;
         };
         // game.sever: what hangs on a bone comes off as a falling piece, and the
         // bone (with all under it) is gone from the figure, as boneScale 0.
@@ -7865,6 +8355,27 @@ static int appMain(int argc, char** argv) {
             scriptFocusNear = std::max(0.0f, nearM);
         };
         host.setComic = [&](int mode) { scriptComic = mode; };
+        host.postShader = [&](const std::string& name, const std::map<std::string, glm::vec4>& values,
+                              int enabled) {
+            auto lower = [](std::string x) {
+                for (char& c : x) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return x;
+            };
+            const std::string want = lower(name);
+            for (const PostShaderEntry& e : postShaders) {
+                const customshader::Library::Entry* en = shaderLib.find(e.shader);
+                if (!en || lower(en->asset.name) != want) continue;
+                ScriptPost& sp = scriptPost[want];
+                for (const auto& [k, v] : values) sp.num[k] = v;
+                if (enabled >= 0) sp.enabled = enabled;
+                return true;
+            }
+            return false;
+        };
+        host.setTiltShift = [&](int mode, float center) {
+            scriptTilt       = mode;
+            scriptTiltCenter = center;
+        };
         host.lensSplash = [&](const ScriptHost::LensSplash& s) {
             LensSplash l;
             l.pos = {s.x, s.y};
@@ -8054,6 +8565,15 @@ static int appMain(int argc, char** argv) {
             outY = drawn;
             return true;
         };
+        // The ground a mist layer sits on, under (x, z) seen from height y: what
+        // is drawn there (terrain, a floor, a garden) -- never the height the
+        // terrain WOULD have, which a scene without terrain keeps in its settings
+        // all the same and which may be anywhere. Nothing below at all: 0.
+        auto mistGround = [&](float x, float y, float z) {
+            float g = 0.0f;
+            if (host.groundHeight(glm::vec3(x, y + 0.5f, z), 1000.0f, g)) return g;
+            return terrainOn ? streamer.heightAt(x, z) : 0.0f;
+        };
         // The towns as somewhere to go (TownNav.hpp): the pavements joined at
         // their crossings and every named place, derived anew the first time a
         // script asks after a town was.
@@ -8185,6 +8705,30 @@ static int appMain(int argc, char** argv) {
             camerasys::CameraSystem::OrbitFrame f;
             f.weight = w; f.dist = dist; f.side = side; f.up = up; f.fov = fov;
             cams.frameOrbit(f);
+        };
+        // The strategy view, for a script: only while an RTS camera IS the view.
+        // The heading goes out in the camera's degrees (0 = +X, 90 = +Z) rather
+        // than the camera system's eye angle, which looks the other way.
+        const auto rtsViewCam = [&]() -> int {
+            const Entity* ce = (playMode && activeCam >= 0) ? document.find(activeCam) : nullptr;
+            const auto* cc = ce ? ce->components.get<CameraComponent>() : nullptr;
+            return (cc && ce->activeInHierarchy && cc->mode == CameraComponent::Rts) ? activeCam : -1;
+        };
+        host.rtsCamera = [&, rtsViewCam](glm::vec3& focus, float& dist, float& yaw,
+                                         float& pitch) {
+            camerasys::CameraSystem::RtsView v;
+            if (!cams.rtsView(rtsViewCam(), v)) return false;
+            focus = v.focus;
+            dist  = v.dist;
+            yaw   = glm::degrees(std::atan2(-std::cos(v.yaw), -std::sin(v.yaw)));
+            pitch = glm::degrees(v.pitch);
+            return true;
+        };
+        host.rtsFocus = [&, rtsViewCam](float x, float z, float dist, float yaw) {
+            const int id = rtsViewCam();
+            if (id < 0) return false;
+            const float r = glm::radians(yaw);   // NaN stays NaN: keep the heading
+            return cams.rtsFocus(id, x, z, dist, std::atan2(-std::cos(r), -std::sin(r)));
         };
         host.emit = [&](int id) { particles.restart(id); };
         host.exhaustLook = [&](const std::vector<ScriptField>& fields) {
@@ -8482,6 +9026,10 @@ static int appMain(int argc, char** argv) {
                     const int gi = animgraph::findGraph(animGraphs, ag->graph);
                     if (gi >= 0) animgraph::start(animGraphs[gi], ag->runtime);
                 }
+            // Every camera stands up fresh (CameraSystem::reset: a take starts at
+            // the top) -- an RTS camera on the shot it is placed for, not on one
+            // it stood up while the scene was still loading in.
+            cams.reset();
             // Start from the camera marked active-on-start, else the player view.
             activeCam = -1;
             for (const Entity& e : entities)
@@ -8512,6 +9060,9 @@ static int appMain(int argc, char** argv) {
             scriptCamFov   = 0.0f;
             scriptFocusFar = 0.0f;
             scriptComic    = -1;
+            scriptTilt     = -1;
+            scriptPost.clear();
+            scriptTiltCenter = -1.0f;
             scriptOwnsEye  = false;
             scriptCursorFree = false;
             // game.saveData keeps a game's saves under its project's name.
@@ -8519,6 +9070,15 @@ static int appMain(int argc, char** argv) {
                 ? std::string()
                 : std::filesystem::path(currentProject).parent_path().filename().string();
             host.scriptsDir = scriptsDir();
+            // A city game: begun in the frame once the towns are derived, the
+            // ground kept for Stop (the game's streets grade it).
+            cityGamePending = false;
+            for (const Entity& e : entities)
+                if (e.activeInHierarchy && e.components.get<CityGameComponent>()) cityGamePending = true;
+            cityUi.reset();
+            if (cityGamePending) cityGround = sculptWork;
+            if (cityGamePending && std::getenv("FITZEL_CITY"))
+                std::fprintf(stderr, "[Fitzel] FITZEL_CITY before the game: %s\n", cityFingerprint().c_str());
             pendingSpawns.clear();
             pendingSpawnVel.clear();
             pendingDestroy.clear();
@@ -8602,7 +9162,21 @@ static int appMain(int argc, char** argv) {
             // finished looks exactly like a setting that does not work. The marker
             // is the COMPONENT -- an entity merely NAMED "playerStart" is a box
             // with a name, which is the easy mistake this line exists to catch.
-            if (startAs == game::StartMode::Fps && !havePlayerStart)
+            //
+            // Unless the Main Camera is an RTS camera: a strategy game has nobody
+            // on foot, so the camera IS the player (see the start modes below)
+            // and a scene without a marker is exactly what it should be.
+            const auto rtsCamera = [&](int id) -> const Entity* {
+                for (const Entity& e : entities)
+                    if (e.id == id) {
+                        const auto* cc = e.components.get<CameraComponent>();
+                        return (cc && e.activeInHierarchy && cc->mode == CameraComponent::Rts)
+                                   ? &e : nullptr;
+                    }
+                return nullptr;
+            };
+            const Entity* rtsMain = rtsCamera(activeCam);
+            if (startAs == game::StartMode::Fps && !havePlayerStart && !rtsMain)
                 host.hud = "No Player Start in this scene -- spawning at the "
                            "editor camera. Select the marker and use "
                            "Add Component > Player Start.";
@@ -8632,6 +9206,7 @@ static int appMain(int argc, char** argv) {
             scriptPoses.clear();
             woundBook.clear();
             springBones.clear();
+            bonePush.clear();
             decalSys.clearThrown();  // no holes yet
             shatterSys.clear();      // and no glass broken
             severSys.clear();        // and nothing cut off (its bodies were in the old world)
@@ -8642,8 +9217,10 @@ static int appMain(int argc, char** argv) {
             // watching camera is placed relative to the view, not to a marker the
             // scene may also carry) -- and it follows the focus from there.
             terrainCollId = 0;
+            // An RTS Main Camera opens where it stands, not at the marker.
             const glm::vec2 groundCenter =
-                (startAs == game::StartMode::Fps && havePlayerStart)
+                rtsMain ? glm::vec2(rtsMain->center.x, rtsMain->center.z)
+                : (startAs == game::StartMode::Fps && havePlayerStart)
                     ? glm::vec2(startPos.x, startPos.z)
                     : glm::vec2(camera.position().x, camera.position().z);
             refitTerrainCollision(groundCenter);
@@ -8789,6 +9366,13 @@ static int appMain(int argc, char** argv) {
             default:
                 break;   // the walking player, already standing up
             }
+            // A strategy game is played THROUGH its camera: an RTS camera as the
+            // view stands the walking player aside and frees the pointer, on foot
+            // or "watching" alike -- the keys move the map, not a capsule.
+            if (fpsMode && rtsCamera(activeCam)) {
+                fpsMode = false;
+                input.setCursorLocked(false);
+            }
 
             // ...and say so when the mode found nothing to be. Every case above
             // falls back to the walking player, which is the right behaviour and
@@ -8863,6 +9447,7 @@ static int appMain(int argc, char** argv) {
 #endif
             csharp.stop();          // OnDestroy while the world they knew is still there
             townTraffic.endPlay();
+            endCityGame();
             // Hand the craft and the camera back before the snapshot restore.
             showroomUi.end(entities, camera);
             lens.clear();           // the editor's view has no lens to wipe
@@ -8893,7 +9478,7 @@ static int appMain(int argc, char** argv) {
             decalDissolve = 0.0f;
             if (playWeatherSaved) {
                 const glm::vec3 eye = camera.position();
-                weather::apply(playWeatherBackup, liveWeather(), streamer.heightAt(eye.x, eye.z));
+                weather::apply(playWeatherBackup, liveWeather(), mistGround(eye.x, eye.y, eye.z));
                 volFogSet.center = playMistCenter;
                 playWeatherSaved = false;
             }
@@ -8906,6 +9491,7 @@ static int appMain(int argc, char** argv) {
             scriptPoses.clear();
             woundBook.clear();
             springBones.clear();
+            bonePush.clear();
             decalSys.clearThrown();   // the holes were the game's
             shatterSys.clear();       // and so was the broken glass
             severSys.clear();         // and the limbs (their bodies died with the world)
@@ -8947,6 +9533,7 @@ static int appMain(int argc, char** argv) {
             // with nothing on screen to say what had taken it.
             seqRunner.reset();
             activeCam = -1;
+            cams.reset();   // ...and Look through shows the placed shot again, not the run's
             input.setCursorLocked(false);
             camera.setPosition(playCamPos);
             camera.setYaw(playCamYaw);
@@ -8956,6 +9543,9 @@ static int appMain(int argc, char** argv) {
             scriptCamFov     = 0.0f;
             scriptFocusFar   = 0.0f;
             scriptComic      = -1;
+            scriptTilt       = -1;
+            scriptPost.clear();
+            scriptTiltCenter = -1.0f;
             scriptOwnsEye    = false;
             scriptCursorFree = false;
             entityEditMode = playPrevEdit;
@@ -9117,6 +9707,7 @@ static int appMain(int argc, char** argv) {
             {"World",    "Post processing",    nullptr, &showPost},
             {"World",    "Shadows & reflections", nullptr, &showShadows},
             {"World",    "Environment",        nullptr, &showEnv},
+            {"World",    "Shader Editor",      nullptr, &showShaderEditor},
             {"World",    "Advanced nature",    nullptr, &showNature},
             {"Planting", "Vegetation",         nullptr, &showVegetation},
             {"Planting", "Scatter",            nullptr, &showScatter},
@@ -9143,6 +9734,7 @@ static int appMain(int argc, char** argv) {
             {"3D Print", "Spider web",         nullptr, &showWebs},
             {"3D Print", "Winter stencil",     nullptr, &showStencils},
             {"3D Print", "Terrain model",      nullptr, &showTerrainModel},
+            {"3D Print", "Parametric design",  nullptr, &showCad},
             // Shaping and placing the things in the scene. The 3D cursor sits
             // here rather than under "Inspect", where it had been sitting alone:
             // it is the anchor the grid is drawn on and objects are placed at,
@@ -9218,6 +9810,7 @@ static int appMain(int argc, char** argv) {
             {"World",    "Post processing",    "Post processing",    &showPost},
             {"World",    "Shadows & reflections", "Shadows & reflections", &showShadows},
             {"World",    "Environment",        "Environment",        &showEnv},
+            {"World",    "Shader Editor",      "Shader Editor###ShaderEditor", &showShaderEditor},
             {"World",    "Advanced nature",    "Advanced nature",    &showNature},
             {"Planting", "Vegetation",         "Vegetation",         &showVegetation},
             {"Planting", "Scatter",            "Scatter",            &showScatter},
@@ -9241,6 +9834,7 @@ static int appMain(int argc, char** argv) {
             {"3D Print", "Spider web",         "Spider web",         &showWebs},
             {"3D Print", "Winter stencil",     "Winter stencil",     &showStencils},
             {"3D Print", "Terrain model",      "Terrain model",      &showTerrainModel},
+            {"3D Print", "Parametric design",  "Parametric design",  &showCad},
             {"Objects",  "Mesh paint",         "Mesh Paint",         &showMeshPaint},
             {"Objects",  "UV editor",          "UV editor###UV",     &showUv},
             {"Objects",  "Procedural",         "Procedural",         &showProcedural},
@@ -9344,7 +9938,7 @@ static int appMain(int argc, char** argv) {
                 const int i = weather::indexOf(ps, name);
                 if (i < 0) return false;
                 const glm::vec3 eye = camera.position();
-                weather::apply(ps[static_cast<std::size_t>(i)], liveWeather(), streamer.heightAt(eye.x, eye.z));
+                weather::apply(ps[static_cast<std::size_t>(i)], liveWeather(), mistGround(eye.x, eye.y, eye.z));
                 weatherCurrent = ps[static_cast<std::size_t>(i)].name;
                 return true;
             };
@@ -9893,6 +10487,73 @@ static int appMain(int argc, char** argv) {
             // again -- a 43-part house was 43 reads of 1.2 s each.
             if (!sceneLoad.active) models.releasePixels();
 
+#ifndef FITZEL_PLAYER
+            // FITZEL_SHADER_EDIT's "|use=<object>": waited for by name -- the
+            // editor's own start-up scene is in before the project's, and has
+            // objects of its own.
+            if (!shaderUsePending.empty()) {
+                static const double since = glfwGetTime();
+                const Entity* target = nullptr;
+                for (const Entity& en : entities)
+                    if (en.name == shaderUsePending) { target = &en; break; }
+                if (target) {
+                    sel.select(target->id);
+                    std::printf("[Fitzel] FITZEL_SHADER_EDIT use: %d object(s)\n",
+                                shaderEditor.useOnSelection());
+                    shaderUsePending.clear();
+                } else if (glfwGetTime() - since > 60.0) {
+                    std::printf("[Fitzel] FITZEL_SHADER_EDIT use: no object '%s'\n", shaderUsePending.c_str());
+                    shaderUsePending.clear();
+                }
+            }
+#endif
+            // The custom shaders of a project just opened (the player's too):
+            // compiled before its first frame draws a material that names one.
+            if (shaderLibProject != currentProject) {
+                shaderLib.scan(assetDb);
+                shaderLibProject = currentProject;
+#ifndef FITZEL_PLAYER
+                // FITZEL_SHADER_EDIT="<shader name>[|code][|full][|materials][|post][|use=<object>]":
+                // the Shader Editor open on that shader once the project is in --
+                // for screenshots and harnesses, which cannot click their way
+                // there. "|code" shows a graph shader's generated code instead of
+                // its canvas, "|full" puts it where the 3D view was, "|materials"
+                // and "|post" open those panels on it too, "|use=" puts it on
+                // that object as "Use on selection" does.
+                if (const char* want = std::getenv("FITZEL_SHADER_EDIT")) {
+                    const std::string spec = want;
+                    const std::string name = spec.substr(0, spec.find('|'));
+                    for (customshader::Kind k : {customshader::Kind::Surface, customshader::Kind::Post})
+                        for (const customshader::Library::Entry* e : shaderLib.list(k))
+                            if (e->asset.name == name) {
+                                editShaderFn(e->asset.id);
+                                shaderEditor.showCode(spec.find("|code") != std::string::npos);
+                                // "|full": in the 3D view's area, at its size.
+                                if (spec.find("|full") != std::string::npos)
+                                    areas::showInstead("Shader Editor###ShaderEditor", "Scene");
+                                // "|materials": the Materials panel on the first
+                                // material wearing it; "|post": the Post panel.
+                                if (spec.find("|materials") != std::string::npos) {
+                                    showMaterials = true;
+                                    for (std::size_t mi = 0; mi < materials.size(); ++mi)
+                                        if (materials[mi].shaderId == e->asset.id) {
+                                            matSel = static_cast<int>(mi);
+                                            break;
+                                        }
+                                }
+                                if (spec.find("|post") != std::string::npos) showPost = true;
+                                // "|use=<object>": that object selected and the
+                                // shader put on it, as "Use on selection" does --
+                                // once the scene's objects are in (it loads after
+                                // the project).
+                                if (const auto u = spec.find("|use="); u != std::string::npos)
+                                    shaderUsePending = spec.substr(u + 5, spec.find('|', u + 5) - (u + 5));
+                                std::printf("[Fitzel] FITZEL_SHADER_EDIT: %s\n", name.c_str());
+                            }
+                }
+#endif
+            }
+
             // Hot reload: pick up on-disk asset edits ~twice a second. Textures
             // and models reload in place (existing handles update automatically);
             // edited/added/removed materials refresh the project's library.
@@ -9915,8 +10576,15 @@ static int appMain(int argc, char** argv) {
                 nextAssetPoll = now + 0.5;
                 const std::vector<AssetChange> changes = assetDb.pollChanges();
                 bool materialsChanged = false;
-                for (const AssetChange& ch : changes)
+                for (const AssetChange& ch : changes) {
                     if (ch.type == AssetType::Material) materialsChanged = true;
+                    // A shader file written (by the editor's Save, or from
+                    // outside): compiled again, its materials pick it up.
+                    if (ch.type == AssetType::Shader) {
+                        if (ch.kind == AssetChange::Kind::Removed) shaderLib.remove(ch.id);
+                        else shaderLib.reload(assetDb, ch.id);
+                    }
+                }
                 if (materialsChanged && !currentProject.empty())
                     loadProjectMaterials(
                         std::filesystem::path(currentProject).parent_path()
@@ -10384,9 +11052,13 @@ static int appMain(int argc, char** argv) {
             // before the player leaves.
             const bool escIsScripts =
                 playMode && (scripts.inputCaptured() || scripts.escapeHeld());
+            // ...and the city game's while a tool or a card is open: Esc puts the
+            // tool down, a second one leaves Play.
+            const bool escIsCity = playMode && cityGame.active() && cityUi.wantsEscape();
+            if (escDown && !prevEsc && escIsCity && !escIsMenuKey && !gfxUi.open()) cityUi.escape();
             if (!escDown)                                      escTakenByHost = false;
             else if (!prevEsc && (escIsMenuKey || gfxUi.open())) escTakenByHost = true;
-            if (escDown && !prevEsc && !escIsMenuKey && !gfxUi.open() && !escIsScripts) {
+            if (escDown && !prevEsc && !escIsMenuKey && !gfxUi.open() && !escIsScripts && !escIsCity) {
 #ifdef __EMSCRIPTEN__
                 // A tab is not closed from inside: in the browser Esc only
                 // gives the pointer back, and ending the loop would leave a
@@ -10441,7 +11113,7 @@ static int appMain(int argc, char** argv) {
 
             // Undo / redo: Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z. Suppressed while a
             // text field has focus (so typing a name doesn't undo the scene).
-            if (!playMode && !ImGui::GetIO().WantTextInput && !songOwnsKeys()) {
+            if (!playMode && !ImGui::GetIO().WantTextInput && !songOwnsKeys() && !shaderOwnsKeys()) {
                 const bool ctrl  = input.isKeyDown(GLFW_KEY_LEFT_CONTROL) ||
                                    input.isKeyDown(GLFW_KEY_RIGHT_CONTROL);
                 const bool shift = input.isKeyDown(GLFW_KEY_LEFT_SHIFT) ||
@@ -10605,6 +11277,22 @@ static int appMain(int argc, char** argv) {
                 orbitHeldCursor = false;
                 if (!fpsMode) input.setCursorLocked(false);
             }
+            // An RTS camera as the view owns the keys, the wheel and the screen's
+            // edge (its branch below), and leaves the pointer free for the game.
+            // When it stops being the view, a walking player gets its look back.
+            const CameraComponent* rtsCam = !playMode ? nullptr : [&]() -> const CameraComponent* {
+                const Entity* ce = activeCam >= 0 ? document.find(activeCam) : nullptr;
+                const auto* cc = ce ? ce->components.get<CameraComponent>() : nullptr;
+                return (cc && ce->activeInHierarchy && cc->mode == CameraComponent::Rts)
+                           ? cc : nullptr;
+            }();
+            const bool rtsView = rtsCam != nullptr;
+            if (!rtsView && rtsFreedCursor) {
+                rtsFreedCursor = false;
+                rtsTurning = false;
+                if (fpsMode && !scriptCursorFree) input.setCursorLocked(true);
+            }
+            if (!rtsView) rtsHeldFrom = -1.0;
 
             // The head's tilt and springs are the walker's: any other eye is level,
             // and walking again starts from rest.
@@ -10940,6 +11628,100 @@ static int appMain(int argc, char** argv) {
                                    -input.gamepadStick(GLFW_GAMEPAD_AXIS_RIGHT_Y) * look);
                 }
                 cams.steer(activeCam, d);
+            } else if (rtsView && scripts.inputCaptured()) {
+                // A script's menu has the keys (game.captureInput): the strategy
+                // view holds still, or typing a name would scroll the map.
+                rtsMiddleWas = rtsTurning = false;
+            } else if (rtsView) {
+                // An RTS camera is the view: the keys, the wheel and the screen's
+                // edge steer the point it looks at (CameraSystem::rts). The
+                // walking player stands aside, as it does for the orbit camera,
+                // and the pointer is FREE -- the buttons are the game's (select,
+                // order; game.mouseRay finds the ground). Esc still leaves Play.
+                if (input.isCursorLocked()) input.setCursorLocked(false);
+                rtsFreedCursor = true;
+                const bool overView = viewportHovered || presentMode;
+                const bool typing   = gui.wantsKeyboard();
+                if (rtsHeldFrom < 0.0) rtsHeldFrom = now;
+                const double heldT = now - rtsHeldFrom;
+                const auto key = [&](int k) {
+                    for (const RtsHeld& h : rtsHeld)
+                        if (h.key == k && heldT >= h.from && heldT < h.to) return true;
+                    return !typing && input.isKeyDown(k);
+                };
+                if (!rtsHeld.empty() && now >= rtsLogNext) {
+                    rtsLogNext = now + 1.0;
+                    camerasys::CameraSystem::RtsView v;
+                    if (cams.rtsView(activeCam, v))
+                        std::fprintf(stderr, "[Fitzel] RTS t=%.1f focus %.1f %.1f %.1f dist %.1f "
+                                     "yaw %.1f pitch %.1f eye %.1f %.1f %.1f cursor %s walker %s\n",
+                                     heldT, v.focus.x, v.focus.y, v.focus.z, v.dist,
+                                     glm::degrees(v.yaw), glm::degrees(v.pitch),
+                                     camera.position().x, camera.position().y, camera.position().z,
+                                     input.isCursorLocked() ? "locked" : "free",
+                                     fpsMode ? "on" : "off");
+                }
+                camerasys::CameraSystem::RtsInput in;
+                glm::vec2 push(0.0f);
+                if (key(GLFW_KEY_W) || key(GLFW_KEY_UP))    push.y += 1.0f;
+                if (key(GLFW_KEY_S) || key(GLFW_KEY_DOWN))  push.y -= 1.0f;
+                if (key(GLFW_KEY_D) || key(GLFW_KEY_RIGHT)) push.x += 1.0f;
+                if (key(GLFW_KEY_A) || key(GLFW_KEY_LEFT))  push.x -= 1.0f;
+                // The screen's edge: the deeper into the band the pointer is, the
+                // faster -- full speed where a fullscreen pointer stops, at the
+                // very edge. Only while this window has the pointer and the focus:
+                // a pointer parked on another monitor is not scrolling.
+                GLFWwindow* const win = window.nativeHandle();
+                if (rtsCam->rtsEdgeScroll && overView && !input.isMouseButtonDown(GLFW_MOUSE_BUTTON_MIDDLE) &&
+                    glfwGetWindowAttrib(win, GLFW_FOCUSED) && glfwGetWindowAttrib(win, GLFW_HOVERED)) {
+                    glm::vec2 vmin, vsize;
+                    ImVec2    m;
+                    if (scriptView(vmin, vsize) && scriptMouse(m)) {
+                        const glm::vec2 q = glm::vec2(m.x, m.y) - vmin;   // y down
+                        const float band = glm::max(rtsCam->rtsEdgeMargin, 1.0f);
+                        const auto deep = [&](float fromEdge) {
+                            return glm::clamp(1.0f - fromEdge / band, 0.0f, 1.0f);
+                        };
+                        if (q.x >= 0.0f && q.y >= 0.0f && q.x < vsize.x && q.y < vsize.y) {
+                            push.x += deep(vsize.x - 1.0f - q.x) - deep(q.x);
+                            push.y += deep(q.y) - deep(vsize.y - 1.0f - q.y);
+                        }
+                    }
+                }
+                float turn = 0.0f, zoomRate = 0.0f;
+                if (key(GLFW_KEY_E)) turn += 1.0f;
+                if (key(GLFW_KEY_Q)) turn -= 1.0f;
+                if (key(GLFW_KEY_PAGE_UP)   || key(GLFW_KEY_KP_ADD))      zoomRate += 1.0f;
+                if (key(GLFW_KEY_PAGE_DOWN) || key(GLFW_KEY_KP_SUBTRACT)) zoomRate -= 1.0f;
+                in.home = key(GLFW_KEY_HOME);
+                if (input.hasGamepad()) {
+                    push += glm::vec2( input.gamepadStick(GLFW_GAMEPAD_AXIS_LEFT_X),
+                                      -input.gamepadStick(GLFW_GAMEPAD_AXIS_LEFT_Y));
+                    turn += input.gamepadStick(GLFW_GAMEPAD_AXIS_RIGHT_X);
+                    in.tilt += input.gamepadStick(GLFW_GAMEPAD_AXIS_RIGHT_Y) *
+                               glm::radians(60.0f) * dt;
+                    zoomRate += input.gamepadTrigger(GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER) -
+                                input.gamepadTrigger(GLFW_GAMEPAD_AXIS_LEFT_TRIGGER);
+                    in.home = in.home || input.gamepadButton(GLFW_GAMEPAD_BUTTON_RIGHT_THUMB);
+                }
+                // A diagonal is no faster than straight on; Shift is.
+                if (glm::length(push) > 1.0f) push = glm::normalize(push);
+                const bool fast = key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT);
+                in.pan  = push * (fast ? 2.5f : 1.0f) * dt;
+                in.turn = glm::radians(rtsCam->rtsTurnSpeed) * turn * dt;
+                in.zoom = zoomRate * 6.0f * dt + (overView ? input.scrollDelta() : 0.0f);
+                // The middle mouse turns (left/right) and leans (up/down) the view,
+                // a quarter degree per pixel -- from a press over the view only.
+                const bool middle = input.isMouseButtonDown(GLFW_MOUSE_BUTTON_MIDDLE);
+                if (middle && !rtsMiddleWas) rtsTurning = overView;
+                if (!middle) rtsTurning = false;
+                rtsMiddleWas = middle;
+                if (rtsTurning) {
+                    const glm::vec2 d = input.mouseDelta();   // +y = up
+                    in.turn += glm::radians(0.25f) * d.x;
+                    in.tilt -= glm::radians(0.25f) * d.y;
+                }
+                cams.rtsInput(activeCam, in);
             } else if (fpsMode && scriptOwnsEye) {
                 // A script flies the eye (see host.setCamPos): the walking player
                 // stands aside rather than pull the camera back to its capsule --
@@ -11546,6 +12328,7 @@ static int appMain(int argc, char** argv) {
                 if (raumStage.diorama())
                     viewers = {raumStage.worldCentre(), camera.position()};
                 if (haveView2) viewers.push_back(camera2.position());
+                FZ_ZONE("terrain stream");
                 streamer.update(viewers);
             }
             // ...and the ground past it, framing exactly the square the chunks
@@ -11555,7 +12338,26 @@ static int appMain(int argc, char** argv) {
                 const float     cs = streamer.settings().chunkSize;
                 const glm::vec3 ep = camera.position();
                 const glm::vec2 cc(std::floor(ep.x / cs), std::floor(ep.z / cs));
-                const float     r  = static_cast<float>(streamer.radius());
+                // Only the square of chunks that are actually THERE: the far
+                // ground sinks under what can replace it, and no further. An eye
+                // that jumps -- an RTS view sent across the map, a teleport --
+                // otherwise looked through a black hole the shape of the ring for
+                // the seconds its chunks took to stream in. (Where both draw, the
+                // near pass is on top: the depth is cleared between them.)
+                const glm::ivec2 ci(cc);
+                int loadedRing = -1;
+                for (int k = 0; k <= streamer.radius(); ++k) {
+                    bool full = true;
+                    for (int dz = -k; dz <= k && full; ++dz)
+                        for (int dx = -k; dx <= k && full; ++dx)
+                            if (std::max(std::abs(dx), std::abs(dz)) == k &&
+                                !streamer.isLoaded(ci + glm::ivec2(dx, dz)))
+                                full = false;
+                    if (!full) break;
+                    loadedRing = k;
+                }
+                // -1: not even the eye's own chunk -- an empty square, no hole.
+                const float     r  = static_cast<float>(loadedRing);
                 farTerrain.enabled    = farTerrainOn;
                 farTerrain.waterLevel = waterLevel;
                 farTerrain.grassTint  = veg.grassTint;
@@ -11627,11 +12429,18 @@ static int appMain(int argc, char** argv) {
                 const std::vector<glm::vec2> cls = roads.centerlines();
                 const float roadW = roads.maxWidth();
                 // ...nor on a town's paved plots: a forecourt is not a meadow.
-                if (towns.revision() != townBareRev) {
+                if (towns.revision() != townBareRev ||
+                    (cityGame.active() && cityGame.vegRevision() != cityBareRev)) {
                     townBareRev = towns.revision();
+                    cityBareRev = cityGame.vegRevision();
                     veg.bare.clear();
                     for (const cityplan::Bare& b : towns.bareGround())
                         veg.bare.push_back({b.c, b.u, b.hu, b.hv});
+                    // ...nor on the city game's plots being built, nor round its blocks.
+                    if (cityGame.active())
+                        for (const cityplan::Bare& b : cityGame.bare())
+                            veg.bare.push_back({b.c, b.u, b.hu, b.hv});
+                    veg.grassDirty = true;
                 }
                 // Past the pavements too: a blade taller than a kerb shows through.
                 if (veg.updateGrass(camXZ, cls, std::max(roadW * 0.5f + 1.5f, towns.kerbReach()),
@@ -11645,7 +12454,12 @@ static int appMain(int argc, char** argv) {
                 // knowing the scene exists. Taken while editing (and once when a
                 // game starts straight into Play): in Play things move, and every
                 // move would regrow the field.
-                if (!playMode || veg.treeClearings.empty()) {
+                // The city game builds in Play: its new plots clear the trees as
+                // they are taken -- the field re-planned, every couple of seconds
+                // at most.
+                const bool cityCleared = cityGame.active() && cityGame.vegRevision() != cityClearRev &&
+                                         now - cityClearAt > 2.0;
+                if (!playMode || veg.treeClearings.empty() || cityCleared) {
                     std::vector<glm::vec3> clear;
                     for (const Entity& e : entities) {
                         if (!e.activeInHierarchy) continue;
@@ -11666,6 +12480,13 @@ static int appMain(int argc, char** argv) {
                     // ...and every building a town put up.
                     const std::vector<glm::vec3> townClear = towns.clearings();
                     clear.insert(clear.end(), townClear.begin(), townClear.end());
+                    if (cityGame.active()) {
+                        const std::vector<glm::vec3> cityClear = cityGame.clearings();
+                        clear.insert(clear.end(), cityClear.begin(), cityClear.end());
+                        if (cityCleared) veg.treeCenter = glm::vec2(1e9f);   // re-plan now
+                        cityClearRev = cityGame.vegRevision();
+                        cityClearAt  = now;
+                    }
                     veg.treeClearings = std::move(clear);
                 }
                 // Felled and burning trees fall and burn in Play and are gone with it.
@@ -11677,7 +12498,7 @@ static int appMain(int argc, char** argv) {
             // --- Weather: a script's blend into a preset (game.weather) -------
             if (playMode && wxBlend.active) {
                 const glm::vec3 eye = camera.position();
-                wxBlend.step(dt, liveWeather(), streamer.heightAt(eye.x, eye.z));
+                wxBlend.step(dt, liveWeather(), mistGround(eye.x, eye.y, eye.z));
             }
             // --- Weather: drift (auto) and derive storm parameters ----------
             if (autoWeather) {
@@ -11990,6 +12811,26 @@ static int appMain(int argc, char** argv) {
             // Lightning flash lights the scene briefly.
             light.color   += glm::vec3(0.8f, 0.85f, 1.0f) * (flash * 6.0f);
             light.ambient += glm::vec3(0.5f, 0.55f, 0.7f) * flash;
+            // The sky light's brightness. The ambient above is tuned by hand and
+            // runs about five times darker than a clear sky really is next to
+            // this sun (0.14 against the 0.7 a captured noon sky sends onto
+            // flat ground): everything the sun did not reach went near black.
+            // With the sky light on, by day the ambient is lifted to what the
+            // sky above actually sends -- read back from its capture, a capture
+            // or two late -- and never lowered: at night the hand-tuned
+            // moonlit fill is the brighter one and stays. Done here, on the one
+            // colour every shader takes, so grass, trees and water brighten in
+            // step with the surfaces the lit shader draws.
+            if (skyLightOn && !(iblEnabled && environment.valid())) {
+                const auto lum = [](const glm::vec3& c) {
+                    return glm::dot(c, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+                };
+                glm::vec3 skyUp;
+                const float amb = lum(light.ambient);
+                if (skyLightReal && skyLight.skyUpIrradiance(skyUp) && amb > 1e-6f)
+                    light.ambient *= std::max(1.0f, lum(skyUp) / amb);
+                light.ambient *= std::max(skyLightStrength, 0.0f);
+            }
             // Times what auto exposure applied a couple of frames ago: the
             // renderer's exposure is what the path tracer's capture reads, and a
             // render has to come out as bright as the viewport it was taken from.
@@ -12986,8 +13827,15 @@ static int appMain(int argc, char** argv) {
                             e.localCenter   = d->home + d->offset * d->t;
                             e.localRotation = d->homeRot;
                         } else {
-                            e.localCenter   = d->home;
                             e.localRotation = d->homeRot + glm::vec3(0.0f, d->angle * d->t, 0.0f);
+                            e.localCenter   = d->home;
+                            if (d->hinge != glm::vec3(0.0f)) {
+                                // About the hinge: it stays where the shut door had it,
+                                // and the middle swings round it.
+                                const glm::quat q0(glm::radians(d->homeRot));
+                                const glm::quat q1(glm::radians(e.localRotation));
+                                e.localCenter = d->home + q0 * d->hinge - q1 * d->hinge;
+                            }
                         }
                         if (physics) {
                             const glm::quat q = glm::quat(glm::radians(e.localRotation));
@@ -14467,13 +15315,13 @@ static int appMain(int argc, char** argv) {
                     // clears what is selected in the picture. And never while a
                     // field (an Inspector value, a name) is being edited: there
                     // Del deletes a character.
-                    if (sel.valid() && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() &&
+                    if (sel.valid() && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() && !shaderOwnsKeys() &&
                         !imageEditor.hasKeyboard() && !waveEditor.hasKeyboard() &&
                         !ImGui::GetIO().WantTextInput &&
                         !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete))
                         deleteSelection();
                     // Ctrl+J: the selected meshes become one (Blender's Join).
-                    if (sel.count() >= 2 && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() &&
+                    if (sel.count() >= 2 && !modelling && !procPanel.ownsKeys() && !behaviourPanel.ownsKeys() && !sequi::ownsKeys() && !songOwnsKeys() && !shaderOwnsKeys() &&
                         !imageEditor.hasKeyboard() && !waveEditor.hasKeyboard() &&
                         !ImGui::GetIO().WantTextInput &&
                         !ImGui::IsAnyItemActive() && ImGui::GetIO().KeyCtrl &&
@@ -14618,19 +15466,20 @@ static int appMain(int argc, char** argv) {
                                       weatherSavesMist, wxFolder,
                                       weatherNameBuf, sizeof(weatherNameBuf),
                                       rainIntensity, roadWetness,
-                                      streamer.heightAt(wxEye.x, wxEye.z),
+                                      mistGround(wxEye.x, wxEye.y, wxEye.z),
                                       mix.master.mute, mix.master.level,
                                       audio.ok()});
             }
 
             lookui::drawSkyPanel({showSky, timeOfDay, timePaused, dayLength, skySet, volFogSet,
                                   camera.position(),
-                                  [&streamer](float x, float z) {
-                                      return streamer.heightAt(x, z);
+                                  [&](float x, float z) {
+                                      return mistGround(x, camera.position().y, z);
                                   }});
 
             lookui::drawPostPanel({showPost, postLook, postFx, playMode,
-                                   post.autoExposureScale()});
+                                   post.autoExposureScale(),
+                                   &postShaders, &shaderLib, &assetDb, editShaderFn, newPostShaderFn});
             lookui::drawShadowsPanel({showShadows, postLook, renderer});
 
             lookui::drawWaterPanel({showWater, waterLevel, oceanSet, waveChoppy, whitecaps,
@@ -14715,6 +15564,10 @@ static int appMain(int argc, char** argv) {
             if (showWebs) webTool.panel(showWebs);
             if (showStencils) stencilTool.panel(showStencils);
             if (showTerrainModel) terrainModelTool.panel(showTerrainModel);
+            // Rebuilt parts go into the scene whether the window is open or
+            // not: the Inspector's card edits them too.
+            cadTool.update();
+            if (showCad) cadTool.panel(showCad);
             if (showTreeGen) treeGen.panel(showTreeGen);
             if (showRetarget) retargetTool.panel(showRetarget);
             if (showHoldPose) holdPoseTool.panel(showHoldPose);
@@ -14722,6 +15575,7 @@ static int appMain(int argc, char** argv) {
             if (showWaveEditor) waveEditor.panel(showWaveEditor);
             procPanel.draw(showProcedural);
             behaviourPanel.draw(showBehaviour);
+            shaderEditor.draw(showShaderEditor);
 
             if (showHouses) {
                 houseui::drawPanel({
@@ -14970,10 +15824,14 @@ static int appMain(int argc, char** argv) {
             // the panel open, as soon as the scene has loaded: how a generated
             // world is looked at (a screenshot of the editor) with no hand on the
             // mouse. View 1 stands the camera at the first town instead of over
-            // the whole map, 2 over the first village, 3 down in its main street;
+            // the whole map, 2 over the first village, 3 down in its main street,
+            // 9 over the biggest place from the air, 10 in its middle street;
             // for a real place 11 at its first railway bridge, 12 beside its
-            // longest track.
+            // longest track; 13 in the Autobahn's right-hand lane, 14 over
+            // where a country road crosses it, 15 beside its longest viaduct,
+            // 16 over it from the air.
             // Region -1: the recipe the scene was saved with, as is.
+            // FITZEL_WORLDGEN_URBAN=<0..1> sets the region's urbanity.
             {
                 static int worldEnvWait = 0;
                 if (worldEnvWait >= 0 && !sceneLoad.active && ++worldEnvWait > 20) {
@@ -14991,6 +15849,8 @@ static int appMain(int argc, char** argv) {
                             worldParams.region = static_cast<worldgen::Region>(
                                 std::min(region, static_cast<int>(worldgen::Region::Count) - 1));
                             worldParams.look = worldgen::character(worldParams.region);
+                            if (const char* u = std::getenv("FITZEL_WORLDGEN_URBAN"))
+                                worldParams.look.urbanity = static_cast<float>(std::atof(u));
                             worldParams.seed = std::max(seed, 1u);
                             worldParams.size = size;
                             if (centre.y < 1e29f) worldParams.center = centre;
@@ -15082,7 +15942,8 @@ static int appMain(int argc, char** argv) {
             // FITZEL_GRIDFINITY="<bin|plate> <X>x<Y>[x<Z>] [words]" places a
             // Gridfinity bin or baseplate once the scene has loaded, in front of
             // the camera with the panel open on it. Words: lip / nolip, magnets,
-            // screws, label, scoop, comp=<X>x<Y> (a bin), floor=<mm> (a plate's
+            // screws, label, scoop, solid (a bin's base not hollow), comp=<X>x<Y>
+            // (a bin), floor=<mm> (a plate's
             // floor), drawer=<W>x<D> (a plate filling a drawer).
             // FITZEL_GRIDFINITY_THEN=<the same> then changes the placed one as
             // the panel's "Update placed" does. Before FITZEL_EXPORT_3MF below,
@@ -15102,6 +15963,7 @@ static int appMain(int argc, char** argv) {
                             else if (w == "lip") gp.lip = true;
                             else if (w == "nolip") gp.lip = false;
                             else if (w == "magnets") gp.magnets = gp.plateMagnets = true;
+                            else if (w == "solid") gp.hollowBase = false;
                             else if (w == "screws") gp.screws = gp.plateScrews = true;
                             else if (w == "label") gp.label = true;
                             else if (w == "scoop") gp.scoop = true;
@@ -15142,6 +16004,62 @@ static int appMain(int argc, char** argv) {
                         }
                         std::fflush(stdout);
                     }
+                }
+            }
+            // FITZEL_CAD="<starter|demo|file.json> [sketch=<n>] [quality=<0..2>]"
+            // places a parametric design once the scene has loaded, in front of
+            // the camera with the window open on it: the starter block, the demo
+            // bracket or a design saved as JSON. sketch=<n> opens its n-th sketch
+            // in the sketch editor. Prints "[Fitzel] FITZEL_CAD: ..." when placed
+            // and "[Fitzel] FITZEL_CAD built" once its meshing has finished.
+            {
+                static int cadEnvWait = 0;
+                static bool cadWaitBuilt = false;
+                if (cadEnvWait >= 0 && !sceneLoad.active && ++cadEnvWait > 20) {
+                    cadEnvWait = -1;
+                    if (const char* spec = std::getenv("FITZEL_CAD")) {
+                        std::string what, word;
+                        int sketchN = 0, quality = -1;
+                        for (const char* ch = spec;; ++ch) {
+                            if (*ch == ' ' || *ch == '\0') {
+                                if (!word.empty()) {
+                                    if (std::sscanf(word.c_str(), "sketch=%d", &sketchN) == 1) {}
+                                    else if (std::sscanf(word.c_str(), "quality=%d", &quality) == 1) {}
+                                    else what = word;
+                                }
+                                word.clear();
+                                if (*ch == '\0') break;
+                            } else {
+                                word += *ch;
+                            }
+                        }
+                        cad::Design d = what == "demo" ? cad::demo() : cad::starter();
+                        if (what != "demo" && what != "starter" && !what.empty()) {
+                            std::ifstream in(what);
+                            nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+                            if (!j.is_discarded()) cad::load(j, d);
+                        }
+                        if (quality >= 0) d.quality = std::clamp(quality, 0, 2);
+                        cadTool.setDesign(d);
+                        cadTool.placeAt(spawnPoint(0.3f));
+                        showCad = true;
+                        if (sketchN > 0) {
+                            int n = 0;
+                            for (const cad::Feature& f : cadTool.design().features)
+                                if (f.kind == cad::FeatureKind::Sketch && ++n == sketchN) {
+                                    cadTool.openSketch(f.id);
+                                    break;
+                                }
+                        }
+                        cadWaitBuilt = true;
+                        std::printf("[Fitzel] FITZEL_CAD: %s\n", exportStatus.c_str());
+                        std::fflush(stdout);
+                    }
+                }
+                if (cadWaitBuilt && cadTool.idle()) {
+                    cadWaitBuilt = false;
+                    std::printf("[Fitzel] FITZEL_CAD built\n");
+                    std::fflush(stdout);
                 }
             }
             // FITZEL_CABLE="<comb|clip|tray|hook|winder> [key=value ...]" places a
@@ -15839,13 +16757,16 @@ static int appMain(int argc, char** argv) {
                                         showSongs = true;
                                         songPanel.open(name, songHost());
                                     },
-                                    &showBehaviour});
+                                    &showBehaviour,
+                                    &shaderLib,
+                                    [&](int id) { cadTool.card(id, showCad); }});
 
             // Material library: create/edit reusable surface materials. Solids are
             // assigned one via the Inspector; edits here update every mesh using it.
             materialsui::drawPanel({showMaterials, materials, document, entities,
                                     matSel, matFilter, sizeof(matFilter),
-                                    assetDb, videos, texSwatch});
+                                    assetDb, videos, texSwatch,
+                                    &shaderLib, editShaderFn, newMaterialShaderFn});
 
             // Model import: list glTF/GLB files under models/ and drop one into
             // the scene in front of the camera as a Model entity.
@@ -15911,7 +16832,8 @@ static int appMain(int argc, char** argv) {
                                  [&](const std::string& file) {
                                      showWaveEditor = true;
                                      waveEditor.open(file);
-                                 }});
+                                 },
+                                 editShaderFn});
             }
 
 
@@ -15944,7 +16866,8 @@ static int appMain(int argc, char** argv) {
 
             // HDRI environment lighting (image-based lighting).
             lookui::drawEnvironmentPanel({showEnv, environment, assetDb, hdriLoaded, hdriAbsPath,
-                                          iblEnabled, iblSkybox, iblIntensity, iblAbsolute});
+                                          iblEnabled, iblSkybox, iblIntensity, iblAbsolute,
+                                          skyLightOn, skyLightReal, skyLightStrength});
 
             // The Vehicle and Glider windows live with their tools (VehicleTool.cpp,
             // GliderTool.cpp); the drive and flight themselves are main's.
@@ -16023,11 +16946,16 @@ static int appMain(int argc, char** argv) {
                           .set("uGrassTop", look.snowLevel - 1.5f);
                 // The forest floor under the ecology's woods (ecology.glsl).
                 // The meadow's moisture from the horizon's finest ring, on a unit
-                // of its own (30: nothing else binds it).
+                // of its own (13: left over since the point shadows became one
+                // array on 12). Not 30: that is the light grid's reach, a
+                // sampler3D -- and since every object shares this one program
+                // and the unit leaks into their draws (docs/invariants.md), a
+                // sampler2D beside it made GL refuse every lit draw, the
+                // terrain first.
                 const rhi::TextureHandle moistTex =
                     farTerrain.ready() ? farTerrain.fineTexture() : rhi::TextureHandle{};
-                rhi::device().bindTexture(30, moistTex);
-                terrainMat.set("uMoistTex", 30)
+                rhi::device().bindTexture(13, moistTex);
+                terrainMat.set("uMoistTex", 13)
                           .set("uMoistRect", moistTex ? farTerrain.fineRect() : glm::vec4(0.0f))
                           .set("uGrassDry", veg.grassDryGrowth);
                 terrainMat.set("uForestLayer", veg.eco.enabled ? forestFloorLayer : -1)
@@ -16551,6 +17479,15 @@ static int appMain(int argc, char** argv) {
                         limbIk.apply(e.id, ikc ? &fo : nullptr, *lm->animData, toWorld,
                                      e.center.y - e.half.y, palette, ikGround, dt);
                     }
+                    // Limbs a script shoved (game.push), giving way and swinging
+                    // back -- before the spring bones, so what hangs on them swings.
+                    if (bonePush.active(e.id)) {
+                        const glm::vec3 sz = glm::max(lm->size(), glm::vec3(1e-4f));
+                        const glm::mat4 toWorld =
+                            scenegraph::compose(e.center, e.rotation, (e.half * 2.0f) / sz) *
+                            glm::translate(glm::mat4(1.0f), -lm->center());
+                        bonePush.apply(e.id, *lm->animData, toWorld, palette, dt);
+                    }
                     // What hangs on the figure, swinging after it -- on the pose
                     // the limbs were just bent into.
                     if (const auto* sbc = e.components.get<SpringBonesComponent>()) {
@@ -16731,6 +17668,174 @@ static int appMain(int argc, char** argv) {
                 buildRoad();
             }
             towns.update(materials);
+            // --- The city game (CityGameScene.hpp) ---------------------------------
+            // Begun once every town is derived: what it takes over is the towns as
+            // they stand. Then its clock and what follows from it, every frame.
+            if (playMode && cityGamePending && !cityGame.active()) {
+                const CityGameComponent* cg = nullptr;
+                for (const Entity& e : entities)
+                    if (e.activeInHierarchy && !cg) cg = e.components.get<CityGameComponent>();
+                if (!cg) {
+                    cityGamePending = false;
+                } else {
+                    cityGame.tuning.startMoney = cg->startMoney;
+                    cityGame.tuning.startYear  = cg->startYear;
+                    const std::string scene = std::filesystem::path(currentProject).stem().string();
+                    const std::string slot  = cg->slot.empty() ? "city-" + scene : cg->slot;
+                    std::string why;
+                    if (cityGame.begin(towns, roads, materials, host.saveGame.empty() ? std::string("fitzel") : host.saveGame,
+                                       slot, &why)) {
+                        cityGamePending = false;
+                    } else if (!why.empty()) {
+                        cityGamePending = false;
+                        std::fprintf(stderr, "[Fitzel] city game: %s\n", why.c_str());
+                        host.hud = why;
+                    }
+                }
+            }
+            if (cityGame.active()) {
+                FZ_ZONE("city game");
+                cityGame.update(dt, materials);
+                if (cityUi.takeRestart()) cityGame.restart(materials);
+            }
+            // A test run (FITZEL_CITY) says which frames hitched while the game ran,
+            // and the profiler zone that took longest in the frame before.
+            if (cityGame.active() && !cityScript.steps.empty()) {
+                static double cityLastNow = 0.0;
+                const double gap = now - cityLastNow;
+                if (cityLastNow > 0.0 && gap > 0.034) {
+                    const prof::ZoneStat* worst = nullptr;
+                    for (const prof::ZoneStat& z : prof::zones())
+                        if (!worst || z.last > worst->last) worst = &z;
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY slow frame %.0f ms (%s %.0f ms) on %s\n", gap * 1000.0,
+                                 worst ? worst->name : "?", worst ? worst->last : 0.0,
+                                 citygame::dateText(cityGame.city.day, cityGame.city.startYear).c_str());
+                }
+                cityLastNow = now;
+            }
+            // FITZEL_CITY_PLAY: the editor goes into Play by itself once the scene
+            // is up (the steps can then `stop` it, as the Stop button would).
+            {
+                static bool autoPlay = std::getenv("FITZEL_CITY_PLAY") != nullptr;
+                if (autoPlay && !playMode && !sceneLoad.active && !currentProject.empty() && towns.count() > 0 &&
+                    towns.shown(0)) {
+                    autoPlay = false;
+                    startPlay();
+                }
+            }
+            // The test hook's steps (FITZEL_CITY), each once the one before is done.
+            while (cityGame.active() && cityScript.at < cityScript.steps.size()) {
+                if (now < cityScript.waitUntil || cityGame.city.day < cityScript.dayUntil) break;
+                const std::string& step = cityScript.steps[cityScript.at++];
+                const std::size_t eq = step.find('=');
+                const std::string cmd = step.substr(0, eq);
+                std::vector<std::string> a;
+                for (std::string r = eq == std::string::npos ? std::string() : step.substr(eq + 1); !r.empty();) {
+                    const std::size_t c = r.find(':');
+                    a.push_back(r.substr(0, c));
+                    r = c == std::string::npos ? std::string() : r.substr(c + 1);
+                }
+                auto num = [&](std::size_t i, float d = 0.0f) {
+                    return i < a.size() ? std::strtof(a[i].c_str(), nullptr) : d;
+                };
+                auto zoneOf = [](const std::string& z) {
+                    return z == "W" ? citygame::Zone::Low : z == "W+" ? citygame::Zone::High
+                         : z == "G" ? citygame::Zone::Commercial : z == "I" ? citygame::Zone::Industrial
+                         : citygame::Zone::None;
+                };
+                citygame::City& cc = cityGame.city;
+                if (cmd == "look" && !a.empty() && a[0] == "site") {
+                    // The newest building site, from `dist` metres.
+                    const citygame::Plot* site = nullptr;
+                    for (const citygame::Plot& p : cc.plots)
+                        if (p.state == citygame::State::Site && (!site || p.since >= site->since)) site = &p;
+                    if (site && host.rtsFocus)
+                        host.rtsFocus(site->lot.pos.x, site->lot.pos.y, num(1, 60.0f), a.size() > 2 ? num(2) : NAN);
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY look at site %d\n", site ? site->id : -1);
+                } else if (cmd == "look") {
+                    if (host.rtsFocus) host.rtsFocus(num(0), num(1), num(2, -1.0f), a.size() > 3 ? num(3) : NAN);
+                } else if (cmd == "speed") {
+                    cc.speed = glm::clamp(static_cast<int>(num(0)), 0, 3);
+                } else if (cmd == "zone" && !a.empty()) {
+                    citygame::CandidateStats why;
+                    cityGame.index.sync(cc, cityGame.world);
+                    citygame::candidates(cc, cityGame.world, cityGame.index, {num(1), num(2)}, num(3, 40.0f),
+                                         zoneOf(a[0]), &why);
+                    const int n = cityGame.zoneAt({num(1), num(2)}, num(3, 40.0f), zoneOf(a[0]));
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY zone %s: %d plots (of %d: bend %d road %d water %d "
+                                 "rail %d slope %d height %d taken %d)\n", a[0].c_str(), n, why.tried, why.bend,
+                                 why.road, why.water, why.rail, why.slope, why.height, why.taken);
+                } else if (cmd == "unzone") {
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY unzone: %d plots\n",
+                                 citygame::unzone(cc, {num(0), num(1)}, num(2, 40.0f)));
+                } else if (cmd == "street") {
+                    std::vector<glm::vec2> pts;
+                    for (std::size_t i = 0; i + 1 < a.size(); i += 2) pts.push_back({num(i), num(i + 1)});
+                    std::string why;
+                    const int sid = cityGame.layStreet(pts, &why);
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY street: %s\n",
+                                 sid > 0 ? cc.streets.back().name.c_str() : why.c_str());
+                } else if (cmd == "demolish" || cmd == "select") {
+                    cityGame.index.sync(cc, cityGame.world);
+                    const int id = citygame::plotAt(cc, cityGame.index, {num(0), num(1)});
+                    if (cmd == "select") cityUi.select(id);
+                    else std::fprintf(stderr, "[Fitzel] FITZEL_CITY demolish %d: %s\n", id,
+                                      id > 0 && cityGame.demolish(id) ? "done" : "refused");
+                } else if (cmd == "tool" && !a.empty()) {
+                    using T = citygame::Ui::Tool;
+                    const citygame::Zone z = zoneOf(a[0]);
+                    if (z != citygame::Zone::None) cityUi.setTool(T::Zone, z);
+                    else cityUi.setTool(a[0] == "street" ? T::Street : a[0] == "info" ? T::Info
+                                        : a[0] == "unzone" ? T::Unzone : a[0] == "demolish" ? T::Demolish : T::None);
+                    if (a[0] == "street" && a.size() >= 3) {
+                        std::vector<glm::vec2> pts;
+                        for (std::size_t i = 1; i + 1 < a.size(); i += 2) pts.push_back({num(i), num(i + 1)});
+                        cityUi.setStreetPoints(pts);
+                    }
+                } else if (cmd == "cursor") {
+                    cityFakeOn = !a.empty();
+                    cityFakePointer = glm::vec3(num(0), streamer.heightAt(num(0), num(1)), num(1));
+                } else if (cmd == "brush") {
+                    cityUi.setBrush(num(0, 40.0f));
+                } else if (cmd == "zoneview") {
+                    cityUi.setZoneView(num(0) != 0.0f);
+                } else if (cmd == "budget") {
+                    cityUi.setBudget(num(0) != 0.0f);
+                } else if (cmd == "days") {
+                    cityScript.dayUntil = cc.day + static_cast<int>(num(0));
+                } else if (cmd == "wait") {
+                    cityScript.waitUntil = now + num(0);
+                } else if (cmd == "save") {
+                    cityGame.save();
+                } else if (cmd == "stop") {
+                    stopPlay();
+                    break;
+                } else if (cmd == "restart") {
+                    cityGame.restart(materials);
+                } else if (cmd == "shot" && !a.empty()) {
+                    const char* dir = std::getenv("FITZEL_CITY_OUT");
+                    cityShot = (dir ? std::string(dir) + "/" : std::string()) + a[0] + ".png";
+                    cityScript.waitUntil = now + 0.3;   // the frame that takes it, and a breath
+                } else if (cmd == "log" || cmd == "mark") {
+                    if (host.rtsCamera) {
+                        glm::vec3 f;
+                        float d = 0.0f, yw = 0.0f, pt = 0.0f;
+                        if (host.rtsCamera(f, d, yw, pt))
+                            std::fprintf(stderr, "[Fitzel] FITZEL_CITY camera focus %.0f %.0f %.0f dist %.0f eye %.0f %.0f %.0f\n",
+                                         f.x, f.y, f.z, d, camera.position().x, camera.position().y, camera.position().z);
+                        else
+                            std::fprintf(stderr, "[Fitzel] FITZEL_CITY camera: no RTS view (eye %.0f %.0f %.0f)\n",
+                                         camera.position().x, camera.position().y, camera.position().z);
+                    }
+                    const citygame::Stats& st = cc.stats;
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY %s %s: %s, %d people, %d jobs, %.0f EUR, "
+                                 "demand %.2f %.2f %.2f, %d sites, %d zoned, %zu plots\n",
+                                 cmd.c_str(), a.empty() ? "" : a[0].c_str(),
+                                 citygame::dateText(cc.day, cc.startYear).c_str(), st.residents,
+                                 st.jobsC + st.jobsI + st.jobsS, cc.money, cc.demand.r, cc.demand.c, cc.demand.i,
+                                 st.sites, st.zoned, cc.plots.size());
+                }
+            }
             {
                 const long long fzTraffic = prof::mark();
                 townTraffic.setView(camera.position(), proj * camera.viewMatrix(), views == 1);
@@ -16754,14 +17859,17 @@ static int appMain(int argc, char** argv) {
             // queue points into it and is replayed several times per frame.
             // Decals: every Decal object's image cut from what is in its box,
             // again wherever the box or what is in it moved (Decals.hpp).
-            decalSys.update(entities, models,
-                            (terrainOn && host.terrainHeight)
-                                ? decals::HeightFn([&](float x, float z) { return host.terrainHeight(x, z); })
-                                : decals::HeightFn{});
+            {
+                FZ_ZONE("decals");
+                decalSys.update(entities, models,
+                                (terrainOn && host.terrainHeight)
+                                    ? decals::HeightFn([&](float x, float z) { return host.terrainHeight(x, z); })
+                                    : decals::HeightFn{});
+            }
             // The water on the panes, stepped before they are drawn.
             glassDrops.update(entities, dt, fsQuad, assetDb);
             scenesubmit::Scratch submitScratch;
-            scenesubmit::submit({entities, materials, document, models, meshCache,
+            scenesubmit::Context submitCtx{entities, materials, document, models, meshCache,
                                  lit, renderer,
                                  carCube, rampMesh, cylMesh, sphereMesh, planeMesh,
                                  composeModel, roadWetness, playMode || playerMode,
@@ -16778,8 +17886,14 @@ static int appMain(int argc, char** argv) {
                                      return it->second.first;
                                  },
                                  [&](int id) { return woundBook.of(id); },
-                                 /*lightMarkers=*/!showIcons},
-                                submitScratch);
+                                 /*lightMarkers=*/!showIcons};
+            // The drops the roads ring with, on every object with a Wet component.
+            submitCtx.rainRings   = ringWeather;
+            submitCtx.rainDensity = rainDensity;
+            submitCtx.time        = now;
+            submitCtx.shaders       = &shaderLib;
+            submitCtx.shaderTexture = shaderTexture;
+            scenesubmit::submit(submitCtx, submitScratch);
             // ...and the holes scripts threw, in the same frame's materials.
             decalSys.submitThrown(renderer, submitScratch.gpuMats, materials, document, entities,
                                   decalDissolve);
@@ -16898,14 +18012,18 @@ static int appMain(int argc, char** argv) {
             // --- Towns (see CitySystem) ------------------------------------------
             // The same merged, world-space batches as the roadside city, culled
             // by their own draw range.
-            towns.forEachDraw(camera.position(),
-                [&](const Mesh& mesh, const fitzel::AssetId& mat, bool shadow) {
+            {
+                auto drawTown = [&](const Mesh& mesh, const fitzel::AssetId& mat, bool shadow) {
                     const int mi = document.materialIndex(mat);
                     if (mi < 0 || mi >= static_cast<int>(gpuMats.size())) return;
                     renderer.submit(mesh, gpuMats[mi], glm::mat4(1.0f), shadow,
                                     isMirror(materials[mi]), materials[mi].opacity,
                                     materials[mi].alphaMode == AlphaMode::Blend, shadow);
-                });
+                };
+                towns.forEachDraw(camera.position(), drawTown);
+                // ...and the city game's: its cells and building sites.
+                cityGame.forEachDraw(camera.position(), drawTown);
+            }
             townTraffic.forEachDraw([&](const Mesh& mesh, const fitzel::AssetId& mat) {
                 const int mi = document.materialIndex(mat);
                 if (mi < 0 || mi >= static_cast<int>(gpuMats.size())) return;
@@ -17251,6 +18369,12 @@ static int appMain(int argc, char** argv) {
                 else
                     cloudShadowInfo().mtnOn = false;
                 applyCloudShadow(lit);
+                // The custom surface shaders are lit.frag too: the same frame
+                // state, and their clock.
+                shaderLib.forEachProgram(customshader::Kind::Surface, [&](Shader& s) {
+                    applyCloudShadow(s);
+                    s.setFloat("fz_Time", static_cast<float>(now));
+                });
             }
             {
                 FZ_GPU_ZONE("GPU shadows");
@@ -17419,6 +18543,39 @@ static int appMain(int argc, char** argv) {
             }
 #endif
 
+            // The sky light: the background as it is now, convolved into the
+            // ambient (EnvironmentIBL::captureSky). Recaptured when the sun has
+            // moved, the eye has travelled far (the clouds have parallax), or
+            // a few hundred milliseconds have passed (the clouds drift) -- a
+            // fraction of a millisecond each time, at 64 texels a face. Not
+            // while an HDRI lights the scene: that one is the ambient then.
+            {
+                const bool hdriLights = iblEnabled && environment.valid();
+                const bool wantSky = skyLightOn && !hdriLights;
+                if (wantSky) {
+                    const glm::vec3 eyeNow = camera.position();
+                    const bool stale = skyLightAt < 0.0 || now - skyLightAt > 0.35 ||
+                                       now < skyLightAt ||
+                                       glm::dot(light.direction, skyLightSun) < 0.99999f ||
+                                       glm::length(eyeNow - skyLightEye) > 200.0f;
+                    if (stale) {
+                        FZ_GPU_ZONE("GPU sky light");
+                        skyLight.captureSky(
+                            [&](const glm::mat4& ivp, const glm::vec3& eye) {
+                                drawBackground(ivp, eye, false);
+                            },
+                            eyeNow, light.color * std::max(light.direction.y, 0.0f));
+                        skyLightAt  = now;
+                        skyLightSun = light.direction;
+                        skyLightEye = eyeNow;
+                    }
+                }
+                // Strength and the sky's real brightness are in light.ambient
+                // already (see the day/night block), which the lit shader
+                // scales its sky to.
+                renderer.setSkyLight(&skyLight, wantSky, 1.0f);
+            }
+
             // Instanced 3D trees for a given view (used by the main pass and the
             // water reflection, so trees mirror in the water). Two-sided.
 
@@ -17444,6 +18601,15 @@ static int appMain(int argc, char** argv) {
             // that was never rendered at all. This is what makes rain and the
             // road's Wet-reflection slider cost a cubemap render; with that
             // slider at 0, or a dry road, nothing here is paid for.
+            // ...and an object whose Wet component mirrors (a pavement, a yard) does
+            // the same once it is wet.
+            if (!anyWetMirror && roadWetness > 0.02f)
+                for (const Entity& e : entities)
+                    if (const auto* w = e.components.get<WetComponent>();
+                        w && w->wetReflect > 0.001f && e.activeInHierarchy) {
+                        anyWetMirror = true;
+                        break;
+                    }
             wantProbe = (wantProbe || anyWetMirror) && postLook.envProbeEnabled;
             renderer.setEnvProbeEnabled(postLook.envProbeEnabled);
             if (wantProbe) {
@@ -17745,8 +18911,8 @@ static int appMain(int argc, char** argv) {
                         }
                     }
                     if (reflectRT.width() != reflW || reflectRT.height() != reflH) {
-                        reflectRT = RenderTarget(reflW, reflH);
-                        refractRT = RenderTarget(reflW, reflH, RenderTarget::Format::RGBA8,
+                        reflectRT = RenderTarget(reflW, reflH, RenderTarget::Format::RGBA16F);
+                        refractRT = RenderTarget(reflW, reflH, RenderTarget::Format::RGBA16F,
                                                  /*depthTex=*/true);
                     }
                 }
@@ -18213,7 +19379,7 @@ static int appMain(int argc, char** argv) {
             // Updated HERE, next to the draw, so a paused editor still shows the
             // effect it is being tuned against.
             particles.update(entities, dt, assetDb);
-            particles.draw(gctx);
+            particles.draw(gctx, &hdrRT);   // its depth, for the soft ones
 
             // --- Pollen and dust in the light, additive into HDR ---------------
             if (shadeFull && motesOn)
@@ -18351,6 +19517,17 @@ static int appMain(int argc, char** argv) {
                 if (playMode && scriptFocusFar > 0.0f) {
                     pp.dofNear = scriptFocusNear;
                     pp.dofFar  = scriptFocusFar;
+                } else if (rtsView) {
+                    // A strategy view looks at a point 20..1000 m off: a scene's
+                    // depth of field, set for someone on foot, would blur the map
+                    // it is there to show. Sharp out past the focus, softening
+                    // only toward the horizon -- the top of a steep view is about
+                    // twice as far as the focus, of a flat one much further.
+                    camerasys::CameraSystem::RtsView rv;
+                    if (cams.rtsView(activeCam, rv)) {
+                        pp.dofNear = std::max(pp.dofNear, rv.dist * 1.6f);
+                        pp.dofFar  = std::max(pp.dofFar,  rv.dist * 4.0f);
+                    }
                 }
                 pp.exposure = frameLook.exposure;
                 pp.hueShift = frameLook.hueShift; pp.saturation = frameLook.saturation;
@@ -18367,6 +19544,23 @@ static int appMain(int argc, char** argv) {
                     pp.comicLine     = frameLook.comicLine;
                     pp.comicDetail   = frameLook.comicDetail;
                     pp.comicHalftone = frameLook.comicHalftone;
+                }
+                {
+                    bool tiltOn = frameLook.tiltOn;
+                    if (playMode && scriptTilt >= 0) tiltOn = scriptTilt > 0;
+                    if (tiltOn) {
+                        pp.tiltBlur    = frameLook.tiltBlur;
+                        pp.tiltCenter  = (playMode && scriptTiltCenter >= 0.0f)
+                                             ? scriptTiltCenter : frameLook.tiltCenter;
+                        pp.tiltAngle   = frameLook.tiltAngle;
+                        pp.tiltWidth   = frameLook.tiltWidth;
+                        pp.tiltFalloff = frameLook.tiltFalloff;
+                        pp.tiltColour  = frameLook.tiltColour;
+                        // The tilted lens IS this view's depth of field: a
+                        // distance blur on top would soften the band itself
+                        // once the camera stands high enough to look like one.
+                        pp.dofMax = 0.0f;
+                    }
                 }
                 pp.frame        = taaFrame;
                 pp.autoExposure = frameLook.autoExposure;
@@ -18416,6 +19610,47 @@ static int appMain(int argc, char** argv) {
                 taaPrevVPRelv = relUnjittered.viewProj;
                 taaPrevEyev  = camPos;
                 taaHavePrevv = useTaa;
+                // The scene's own post shaders, in their order -- with the rest
+                // of the effects: a view mode or a pane with Post FX off runs
+                // none of them.
+                pp.time = static_cast<float>(now);
+                {
+                    static std::vector<std::shared_ptr<Texture>> postShaderTex;
+                    postShaderTex.clear();
+                    // The scene's values with a script's laid over them (game.postShader);
+                    // reserved up front, the passes point into it until post.run.
+                    static std::vector<customshader::Values> scriptedVals;
+                    scriptedVals.clear();
+                    scriptedVals.reserve(postShaders.size());
+                    std::vector<PostChain::UserPass> passes;
+                    const bool paneFx = shadeFull && (xt ? xPostFx : (playMode || firstPostFx));
+                    for (const PostShaderEntry& e : postShaders) {
+                        const customshader::Library::Entry* en = paneFx ? shaderLib.find(e.shader) : nullptr;
+                        const ScriptPost* sp = nullptr;
+                        if (en && playMode && !scriptPost.empty()) {
+                            std::string n = en->asset.name;
+                            for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                            if (const auto it = scriptPost.find(n); it != scriptPost.end()) sp = &it->second;
+                        }
+                        const bool on = sp && sp->enabled >= 0 ? sp->enabled > 0 : e.enabled;
+                        if (!on || !en || !en->ok() || en->asset.kind != customshader::Kind::Post) continue;
+                        PostChain::UserPass up;
+                        up.program = en->program.get();
+                        up.display = en->asset.stage == customshader::PostStage::Display;
+                        const customshader::Values* vals = &e.values;
+                        if (sp && !sp->num.empty()) {
+                            scriptedVals.push_back(e.values);
+                            for (const auto& [k, v] : sp->num) scriptedVals.back().num[k] = v;
+                            vals = &scriptedVals.back();
+                        }
+                        up.params = [&, en, vals](const Shader& s) {
+                            customshader::Library::applyToProgram(*en, *vals, s,
+                                customshader::kPostFirstTextureUnit, shaderTexture, postShaderTex);
+                        };
+                        passes.push_back(std::move(up));
+                    }
+                    post.setUserPasses(std::move(passes));
+                }
                 FZ_GPU_ZONE("GPU post (bloom/blur)");
                 post.run(hdrRT, pp, fsQuad);
                 // What the script put on the lens: stepped once a frame, over each
@@ -18455,7 +19690,12 @@ static int appMain(int argc, char** argv) {
               // the edges' aliasing).
               const bool upscaled = rw < paneW;
               const float sharp = useTaa ? postLook.taaSharpen : (upscaled ? 0.35f : 0.0f);
-              post.present(fsQuad, postLook.fxaaEnabled && !useTaa,
+              // Where TAA was asked for but cannot run (split screen, a
+              // non-textured view mode), FXAA stands in: the graphics settings
+              // switch FXAA off whenever TAA is on, and those panes were left
+              // with no anti-aliasing at all.
+              const bool fxaa = (postLook.fxaaEnabled || postLook.taaEnabled) && !useTaa;
+              post.present(fsQuad, fxaa,
                            upscaled ? std::min(1.0f, sharp + 0.25f) : sharp, upscaled); }
 #ifndef FITZEL_PLAYER
             // A further view is finished here: its grid goes on now, while its
@@ -18680,9 +19920,10 @@ static int appMain(int argc, char** argv) {
                 }
 
                 // Crosshair, sized to the view. Hidden when disabled, and always
-                // hidden while driving (you aim on foot, not from the car).
+                // hidden while driving (you aim on foot, not from the car) -- and
+                // over a strategy map, where the pointer is what aims.
                 if (showCrosshair && host.crosshair && !vehicleMode && !gliderMode &&
-                    !showroomUi.active()) {
+                    !showroomUi.active() && !rtsView) {
                     const float ch = std::max(10.0f, vsize.y * 0.018f);
                     const ImU32 white = IM_COL32(255, 255, 255, 220);
                     dl->AddLine(ImVec2(c.x - ch, c.y), ImVec2(c.x + ch, c.y), white, 2.0f);
@@ -18798,6 +20039,34 @@ static int appMain(int argc, char** argv) {
                     const ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, bm);
                     shadowText(c.x - sz.x * 0.5f, vmin.y + pad,
                                IM_COL32(130, 210, 255, 255), bm);
+                }
+                // The city game's HUD and tools (CityGameUi), over the world and
+                // under the menus. The pointer is the game's: the RTS camera
+                // leaves it free.
+                if (cityGame.active()) {
+                    const glm::vec2 v0(vmin.x, vmin.y), vs(vsize.x, vsize.y);
+                    cityUi.project = [&, v0, vs](const glm::vec3& p, glm::vec2& out) {
+                        const glm::vec4 c = mainVP * glm::vec4(p, 1.0f);
+                        if (c.w <= 1e-4f) return false;
+                        out = glm::vec2((c.x / c.w * 0.5f + 0.5f) * vs.x, (0.5f - c.y / c.w * 0.5f) * vs.y);
+                        return true;
+                    };
+                    cityUi.pick = [&, vs](glm::vec2 px, glm::vec3& hit) {
+                        const glm::vec2 ndc(2.0f * px.x / vs.x - 1.0f, 1.0f - 2.0f * px.y / vs.y);
+                        return roadPickTerrain(ndc, mainVP, hit);
+                    };
+                    citygame::Ui::Input ci;
+                    ImVec2 m;
+                    ci.hover  = (viewportHovered || presentMode) && scriptMouse(m) && !uiMenuOpen && !gfxUi.open();
+                    ci.mouse  = ci.hover ? glm::vec2(m.x - vmin.x, m.y - vmin.y) : glm::vec2(-1.0f);
+                    ci.typing = gui.wantsKeyboard();
+                    // The test hook's pointer, held on a point of the ground.
+                    if (cityFakeOn && cityUi.project) {
+                        glm::vec2 px;
+                        if (cityUi.project(cityFakePointer, px)) { ci.mouse = px; ci.hover = true; }
+                    }
+                    FZ_ZONE("city hud");
+                    cityUi.frame(dl, v0, vs, ci, cityGame, dt);
                 }
                 // The racing HUD (speed, lap + times, the field, countdown, final
                 // classification) lives in RaceHud.cpp and reads the race state
@@ -19097,6 +20366,22 @@ static int appMain(int argc, char** argv) {
             // before.
             static std::vector<unsigned char> filmShot;
             static int filmShotW = 0, filmShotH = 0;
+            // The city game's test hook asked for a picture (shot=): this frame,
+            // from the back buffer like a film's, flipped the right way up.
+            if (!cityShot.empty()) {
+                int sw = 0, sh = 0;
+                window.framebufferSize(sw, sh);
+                std::vector<unsigned char> px(static_cast<std::size_t>(sw) * sh * 4), up(px.size());
+                rhi::device().readPixels(rhi::FramebufferHandle{}, 0, rhi::Rect{0, 0, sw, sh},
+                                         rhi::Format::RGBA8, px.data());
+                const std::size_t row = static_cast<std::size_t>(sw) * 4;
+                for (int y = 0; y < sh; ++y)
+                    std::memcpy(&up[static_cast<std::size_t>(y) * row], &px[static_cast<std::size_t>(sh - 1 - y) * row], row);
+                for (std::size_t k = 3; k < up.size(); k += 4) up[k] = 255;
+                stbi_write_png(cityShot.c_str(), sw, sh, 4, up.data(), static_cast<int>(row));
+                std::fprintf(stderr, "[Fitzel] FITZEL_CITY shot %s\n", cityShot.c_str());
+                cityShot.clear();
+            }
             if (boot.filmSeconds > 0.0 && playMode) {
                 window.framebufferSize(filmShotW, filmShotH);
                 filmShot.resize(static_cast<std::size_t>(filmShotW) * filmShotH * 4);
@@ -19338,6 +20623,9 @@ static int appMain(int argc, char** argv) {
 #else
         while (window.isOpen()) frame();
 #endif
+        // A city game being played keeps where it got to (the player is quit,
+        // not stopped).
+        if (cityGame.active()) cityGame.save();
 
         // The C# scripts' OnDestroy, now, while the host and the world they call
         // into are still there. Left to ~CSharpScripts it would run after `host`

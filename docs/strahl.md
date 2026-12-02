@@ -49,7 +49,7 @@ Moment nach dem Tippen läuft das Skript erneut (in einem eigenen Thread) und ei
 | Taste / Knopf | Wirkung |
 | ------------- | ------- |
 | **New** | ein neues Skript aus der Vorlage |
-| **Open...** | Beispiele, die Skripte des Projekts, oder eine beliebige Datei |
+| **Open...** | Beispiele, die Skripte des Projekts, eine beliebige Datei — oder eine **POV-Ray-Szene** (11) |
 | **Save** / Strg+S | Skript speichern (neue Skripte und Beispiele landen in `<Projekt>/strahl/`) |
 | **Render** / Strg+Enter | volle Qualität mit den Einstellungen aus `render { }` |
 | **Preview** / F5 | Entwurf jetzt rechnen |
@@ -59,7 +59,8 @@ Moment nach dem Tippen läuft das Skript erneut (in einem eigenen Thread) und ei
 
 Ein Fehler unterstreicht die Stelle im Skript und steht rot unter dem Bild (anklicken
 springt hin); das Bild bleibt das letzte, das gebaut hat. `print()` erscheint unter
-**Output**. `sandbox --strahl datei.strahl` öffnet den Editor gleich mit einem Skript.
+**Output**. `sandbox --strahl datei.strahl` öffnet den Editor gleich mit einem Skript (auch mit einer
+`.pov`-Datei).
 
 Gerechnet wird auf allen Kernen bis auf einen (`render { threads }` ändert das), im Entwurf
 wie im vollen Bild.
@@ -118,11 +119,13 @@ gemeint: `clamp(` landet bei der Funktion, `clamp:` in `render { }` bei der Eige
 
 ```bash
 build/linux/bin/strahl szene.strahl
+build/linux/bin/strahl szene.pov
 ```
 
 | Option | |
 | ------ | --- |
 | `-o bild.png` | Ziel (sonst `render { output }` oder `szene.png` neben dem Skript) |
+| `-o szene.strahl` | bei einer `.pov`-Datei: das importierte Skript schreiben statt zu rendern (11) |
 | `-s N`, `-w N`, `-h N`, `-b N` | Samples, Breite, Höhe, Bounces überschreiben |
 | `-t N` | Render-Threads (sonst alle Kerne bis auf einen) |
 | `-D name=wert` | ein `let` auf oberster Ebene vorbelegen (ein Strahl-Ausdruck: `-D farbe=#f00`) |
@@ -137,7 +140,7 @@ build/linux/bin/strahl szene.strahl
 | `--mm N` | längste Seite des Drucks in mm (100) |
 | `--scale N` | stattdessen mm pro Szeneneinheit (1000: 1 m bleibt 1 m) |
 | `--cell N` | Gitterweite beim Vernetzen in mm auf dem Druck (0.25) |
-| `-L ordner` | weiterer Bibliotheksordner für `import` |
+| `-L ordner` | weiterer Bibliotheksordner für `import`, bei POV-Ray auch für `#include` |
 | `-q` | ohne Fortschrittsanzeige |
 
 ### 1.5 Beispiele und Bibliothek
@@ -154,6 +157,7 @@ kopiert) und öffnen sich im Editor unter **Open... > Examples**:
 | glass | ein Diamant nur aus Ebenen, gedrehtes Glas aus einem Profil, farbiges Glas über Absorption |
 | city | eine Stadt in der Dämmerung aus einer Schleife, die Fenster ein Muster des Punktes |
 | turntable | eine Animation: die Kamera einmal herum (`--frames`) |
+| temple.pov | eine POV-Ray-Szene mit eigener Include-Datei (`column.inc`), zum Importieren (11) |
 
 `strahl-lib/studio.strahl` ist Bibliothek: `import "studio"` holt Hohlkehle und Studiolicht
 (siehe 4.5).
@@ -279,10 +283,11 @@ Körper, Gruppen, Lichter, Sonne und Kamera lassen sich alle so bewegen.
 | Eigenschaft | Bedeutung |
 | ----------- | --------- |
 | `material` | das Material eines Körpers: ein `material { }`, eine Farbe (Kunststoff) oder ein Muster (Kapitel 5) |
+| `shadow` | `false`: der Körper (die Gruppe) wirft keinen Schatten |
 | `translate` | verschieben um `[x, y, z]` |
 | `rotate` | drehen um `[x°, y°, z°]` — erst um x, dann y, dann z |
 | `scale` | skalieren: `2` oder `[sx, sy, sz]` (auch ungleichmäßig) |
-| `matrix` | eine Matrix anwenden, aus `translation()`, `rotation()`, `rotation_axis()`, `scaling()` (multiplizierbar; `m * p` transformiert einen Punkt) |
+| `matrix` | eine Matrix anwenden, aus `translation()`, `rotation()`, `rotation_axis()`, `scaling()` (multiplizierbar; `m * p` transformiert einen Punkt) — oder eine Liste von 12 Zahlen wie POV-Rays `matrix <…>`: drei Zeilen des 3×3-Teils, dann die Verschiebung |
 | `transform` | dasselbe wie `matrix` |
 
 ### 3.4 Wohin Objekte gehen
@@ -301,7 +306,7 @@ Körper, Gruppen, Lichter, Sonne und Kamera lassen sich alle so bewegen.
 
 ### 4.1 Grundkörper
 
-Alle Körper nehmen `material`, `translate`, `rotate`, `scale`, `matrix` (3.3). Fett: die
+Alle Körper nehmen `material`, `shadow`, `translate`, `rotate`, `scale`, `matrix` (3.3). Fett: die
 unbenannten Parameter in ihrer Reihenfolge.
 
 | Art | Eigenschaften | |
@@ -365,6 +370,21 @@ Vorzeichenwechsel per Bisektion verfeinert. Zu kleines `max_gradient` lässt dü
 aus (Löcher), zu großes kostet Zeit. Wo die Box den Körper schneidet, schließt sie ihn
 (außer `open: true`). Isoflächen sind volle CSG-Operanden.
 
+Zwei Funktionen rechnen in einem Zug, was sonst eine lange Schleife wäre, und machen aus
+Umrissen und Punktwolken Isoflächen:
+
+| Funktion | |
+| -------- | --- |
+| `polygon(p, points)` | der Abstand eines Punktes `[x, y]` der Ebene zu einem Polygon, innen negativ: `points` sind die Ecken `[x, y]`, oder eine Liste solcher Ringe (ein Ring im Ring ist ein Loch) |
+| `metaballs(p, parts)` | die Summe von Einflusskugeln: `[center, radius, strength]`, oder `[from, to, radius, strength]` für einen Stab, dahinter eine Matrix, wenn das Teil verformt ist |
+
+```strahl
+isosurface {                       // ein Prisma: ein Umriss, 0.4 hoch
+    function: fn(p) => max(polygon(p.xz, [[0, 0], [1, 0], [0.5, 1]]), abs(p.y) - 0.2)
+    bound: 1.1
+}
+```
+
 ### 4.4 CSG
 
 | Art | Ergebnis |
@@ -373,6 +393,7 @@ aus (Löcher), zu großes kostet Zeit. Wo die Box den Körper schneidet, schlie�
 | `merge` | wie `union`, aber ohne innere Flächen — für Glas |
 | `intersection` | nur was in allen liegt |
 | `difference` | das erste Kind ohne alle anderen: `difference { a b c }` = `a` ohne `b` und ohne `c` |
+| `clip` | das erste Kind, nur wo es in allen anderen liegt — am Schnitt offen, ohne Deckel (eine Schale: `clip { sphere { } plane { } }`) |
 | `group` | Kinder nur gemeinsam bewegen und färben |
 | `object` | dasselbe wie `group` |
 
@@ -445,6 +466,11 @@ material {
 | `color` | die Farbe (sRGB) — oder ein Muster. Bei Lichtern, Sonne und Nebel: deren Farbe |
 | `roughness` | 0 ein Spiegel .. 1 matt — oder ein Muster |
 | `metallic` | 0 Kunststoff/Dielektrikum .. 1 Metall — oder ein Muster |
+| `specular` | was eine nichtmetallische Fläche senkrecht spiegelt (0.04: Kunststoff, Lack), `[senkrecht, streifend]`, oder mit einer dritten Zahl dafür, wie es ansteigt (5: wie in der Natur) — oder ein Muster |
+| `highlight` | ein Glanzlicht nur der Lampen und der Sonne, wie POV-Rays `specular`/`phong` — zu sehen (auch in Spiegeln und durch Glas), aber es beleuchtet nichts; mit `tonemap: "linear"` bis Weiß und nicht weiter: `[stärke, exponent]`, eine dritte Zahl (0..1) tönt es mit der Farbe — oder ein Muster |
+| `brilliance` | wie das Lampenlicht zum Rand hin abfällt: 1 wie überall, darüber schneller (POV-Ray) — oder ein Muster |
+| `film` | `true`: die Spiegelung ist ein klarer, scharfer Film über der Fläche und kommt zu ihr hinzu, auch wo sie durchsichtig ist (POV-Rays `reflection`) |
+| `film_color` | die Farbe, in der der Film spiegelt — oder ein Muster |
 | `glass` | `true`: ein Dielektrikum, das bricht |
 | `ior` | der Brechungsindex: Wasser 1.33, Glas 1.5, Diamant 2.42; setzt `glass`, wenn allein angegeben |
 | `absorption` | Licht, das pro Meter im Glas verloren geht, je Kanal: Farbe, die mit der Dicke satter wird |
@@ -452,9 +478,12 @@ material {
 | `emission` | die Farbe, in der die Fläche leuchtet (sRGB), oder ein Muster |
 | `strength` | der Faktor für `emission` |
 | `translucency` | der Anteil des Lichts, der auf der Rückseite austritt (Blatt, Papier) |
-| `opacity` | unter 1: teilweise durchsichtig |
+| `opacity` | unter 1: teilweise durchsichtig — oder ein Muster |
+| `through` | die Farbe, in der eine teilweise durchsichtige Fläche tönt, was durch sie scheint — oder ein Muster |
 | `bump` | eine Höhe in Metern pro Punkt — `fn(p) => …` oder `bumps()`, `dents()`, … (6.3) — die die Normale kippt |
 | `bump_strength` | der Faktor für `bump` |
+| `bump_scales` | `true`: die Höhe wächst mit, wenn der Körper skaliert wird — er bleibt gleich rau; sonst bleibt sie in Metern |
+| `bump_step` | über welche Strecke das Gefälle von `bump` gemessen wird (0,001 m): kleiner für feinere Unebenheiten |
 | `shadow` | `false`: wirft keinen Schatten |
 | `additive` | `true`: Licht wird hinzugezählt statt verdeckt (Gischt, Flammen) |
 
@@ -597,6 +626,9 @@ Lichter und Sonne lassen sich wie Körper transformieren und in Gruppen bewegen.
 | `radius` | 0.05 | die Größe der Lampe: größer = weichere Schatten, weniger Rauschen |
 | `range` | unbegrenzt | weiter weg beleuchtet es nichts mehr |
 | `visible` | `false` | `true`: die Glühbirne selbst ist im Bild zu sehen (sie wirft kein zusätzliches Licht) |
+| `falloff` | 2 | wie das Licht mit dem Abstand nachlässt: 2 wie Licht (1/d²), 0 gar nicht (POV-Rays `light_source`) |
+| `fade` | | mit `falloff`: im Abstand d ist es 2 / (1 + (d / `fade`)^`falloff`) mal so hell (POV-Rays `fade_distance`/`fade_power`) |
+| `shadow` | `true` | `false`: wirft keine Schatten |
 
 ### 7.3 spot
 
@@ -617,11 +649,12 @@ Wie `light`, dazu:
 | `zenith` | die Farbe genau oben |
 | `horizon` | die Farbe am Horizont |
 | `ground` | die Farbe unter dem Horizont |
+| `color` | der ganze Himmel als Funktion der Richtung: `fn(d) => …` — leuchtet und ist zu sehen |
 | `intensity` | wie hell (1) |
 | `hdri` | eine Panoramadatei (`.hdr`, `.exr`), die die Szene beleuchtet und den Hintergrund füllt |
 | `rotate` | das Panorama um die y-Achse drehen, in Grad |
 | `procedural` | `true`: der eigene Himmel der Engine, mit Sonne |
-| `background` | was die Kamera hinter allem sieht; das Licht kommt weiter vom Himmel |
+| `background` | was die Kamera hinter allem sieht, eine Farbe oder `fn(d) => …`; das Licht kommt weiter vom Himmel |
 
 `sky { background: farbe }` ist nichts für Glasszenen: auch Brechungsstrahlen sehen den
 Hintergrund, und ein dunkler macht Glas und Diamanten schwarz.
@@ -656,6 +689,7 @@ Birne zu sehen sein soll.
 | `direction` | | die Richtung, in die sie schaut (statt `look_at`) |
 | `up` | `[0, 1, 0]` | wo oben ist |
 | `fov` | 45 | der vertikale Bildwinkel in Grad |
+| `ortho` | | parallele Strahlen, ohne Perspektive: so viele Meter ist das Bild hoch (statt `fov`) |
 | `aperture` | 0 | der Blendenradius in Metern: Schärfentiefe; 0 = alles scharf |
 | `focus` | Abstand zu `look_at` | die scharfe Entfernung in Metern, oder `"auto"`: was die Bildmitte trifft |
 | `roll` | 0 | die Kamera um die Blickrichtung kippen, in Grad |
@@ -674,7 +708,7 @@ Birne zu sehen sein soll.
 | `threads` | 0 | Render-Threads, höchstens 64; 0 = alle Kerne bis auf einen |
 | `clamp` | 24 | Obergrenze für das, was ein einzelner indirekter Pfad beitragen darf (gegen Glühwürmchen); 0 = aus |
 | `exposure` | 1 | Belichtung als Faktor: 2 ist doppelt so hell |
-| `tonemap` | `"aces"` | `"aces"`, `"agx"` oder `"neutral"` |
+| `tonemap` | `"aces"` | `"aces"`, `"agx"`, `"neutral"` — oder `"linear"`: keine Kurve, über Weiß abgeschnitten (POV-Ray) |
 | `saturation` | 1 | Farbsättigung |
 | `contrast` | 0 | Kontrast: 0 unverändert, darüber härter, darunter weicher |
 | `warmth` | 0 | wärmer (+) oder kälter (−) |
@@ -774,6 +808,8 @@ Winkel in Grad. Alle wirken komponentenweise auf Vektoren und lassen sich pro St
 | `turbulence(p, octaves = 5)` | summiertes `\|noise\|`: scharfe Falten, 0..1; Marmoradern, Feuer |
 | `voronoi(p)` | der Abstand zum nächsten zufällig verstreuten Zellpunkt |
 | `cell_id(p)` | eine Zahl 0..1, die über jede Voronoi-Zelle gleich bleibt |
+| `crackle(p)` | wie weit der Rand der Voronoi-Zelle weg ist, 0 auf ihm: rissiger Lehm, alte Farbe |
+| `dturbulence(p, octaves = 6, omega = 0.5, lambda = 2)` | eine Verschiebung: Vektor-Rauschen über Oktaven summiert, jede `lambda`-mal feiner und `omega`-mal schwächer |
 | `hash(p)` | eine Zufallszahl 0..1 aus dem genauen Wert: gleiche Eingabe, gleiche Zahl |
 | `parity(p)` | 0 oder 1 auf einem 3D-Schachbrett aus Einheitszellen |
 | `random(seed, lo = 0, hi = 1)` | eine wiederholbare Zufallszahl zu einem Seed, ein Vektor davon zu einem Vektor-Seed |
@@ -813,6 +849,7 @@ Winkel in Grad. Alle wirken komponentenweise auf Vektoren und lassen sich pro St
 | -------- | --- |
 | `load_image(file)` | ein Bild lesen (PNG, JPG, HDR, EXR) für `texture()`, neben dem Skript oder in der Bibliothek |
 | `texture(image, uv)` | ein Bild aus `load_image()` bei uv (0..1, wiederholt) |
+| `texture_alpha(image, uv)` | sein Alpha dort: 1 deckend, 0 durchsichtig (1 bei einem Bild ohne) |
 | `print(values…)` | ins Output-Fenster schreiben (und auf die Konsole) |
 | `error(message)` | das Skript mit dieser Meldung an dieser Zeile anhalten |
 | `assert(condition, message)` | das Skript anhalten, wenn die Bedingung falsch ist |
@@ -852,6 +889,108 @@ Winkel in Grad. Alle wirken komponentenweise auf Vektoren und lassen sich pro St
 * Keine Kaustiken: Licht durch Glas wird nicht gebündelt; der Schatten eines Glaskörpers ist
   ein getönter Halbschatten.
 * Leuchtende Körper werden nicht gezielt angepeilt (siehe 7.6: lieber `light`).
-* Meshes kommen aus Listen (`mesh`, `lathe`, `heightfield`), noch nicht aus Modelldateien.
+* Meshes kommen aus Listen (`mesh`, `lathe`, `heightfield`) oder aus POV-Ray-Szenen (11), noch nicht aus Modelldateien.
   Sie haben kein Inneres und können nicht in CSG.
 * Glas mit einem Farb**muster** färbt das Durchgesehene, sein Schatten nimmt die flache Farbe.
+
+---
+
+## 11. POV-Ray importieren
+
+### 11.1 Öffnen
+
+Eine POV-Ray-Szene (`.pov`) wird mit allen Include-Dateien (`.inc`) gelesen und als Strahl-Skript
+geschrieben, das man wie jedes andere ändern, rendern und drucken kann:
+
+* im Strahl-Fenster **Open... > Import POV-Ray scene...** (oder die Beispiele und Szenen des Projekts
+  in der Liste) — das Skript steht danach ungespeichert im Editor;
+* `sandbox --strahl szene.pov`;
+* `strahl szene.pov` rendert direkt, `strahl szene.pov -o szene.strahl` schreibt das Skript.
+
+Was nicht herüberkam, steht als Kommentar oben im Skript. Die ursprüngliche Datei bleibt unberührt.
+
+**Include-Dateien** werden neben der Datei gesucht, die sie einbindet, dann neben der Szene, in den
+Ordnern aus `-L`, und dort, wo eine POV-Ray-Installation ihre eigenen hat (`colors.inc`,
+`textures.inc`, `functions.inc` …; unter Ubuntu `sudo apt install povray-includes`). Groß- und
+Kleinschreibung im Dateinamen ist egal. Fehlt eine, geht der Import ohne sie weiter: Körper und
+Makroaufrufe, die sie gebraucht hätten, bleiben weg und stehen oben im Skript. Nur wo eine Zahl oder
+eine Textur daraus fehlt, hört er auf und nennt die Datei.
+
+**Große Szenen:** lange Listen — die Ecken eines Meshes, wo zehntausend Grashalme stehen — kommen in
+eine Datei `<name>_data.strahl` neben dem Skript, die es mit `import` holt. Im Editor entsteht sie beim
+Speichern. Kopien teilen sich ihr Mesh, im Skript wie im Speicher.
+
+**MegaPOV** (0.7, auf POV-Ray 3.1): `#version unofficial MegaPov`, `$X =` und `%X =`,
+`eval_pigment()`, `reflection_type 1` und `trace()` werden verstanden, `post_process` nicht.
+
+Auch eine **`.inc`-Datei allein** lässt sich importieren. Sie wird eine Bibliothek: ihre Objekte,
+Texturen und Funktionen unter ihren Namen, zum `import` in eigenen Skripten.
+
+```bash
+build/linux/bin/strahl /usr/share/povray-3.7/include/metals.inc -o metals.strahl
+```
+
+```strahl
+import "metals"
+sphere { radius: 1, material: T_Copper_2C }
+```
+
+### 11.2 Wie das Skript aussieht
+
+* POV-Ray arbeitet `#declare`, `#macro`, `#while`, `#if` und `#include` beim Lesen ab; das tut der
+  Import auch. Im Skript steht das Ergebnis: Schleifen und Makros sind ausgeführt.
+* Was die Szene benennt **und benutzt** — Objekte, Texturen, Pigmente, Normals, Funktionen —, behält
+  seinen Namen als `let` oder `fn`.
+* Die Szene steht in einer `group { … scale: [1, 1, -1] }`: POV-Rays Achsen sind linkshändig, die
+  Gruppe spiegelt z, und alle Zahlen darin sind die der `.pov`-Datei. (Dreht die Szene ihre Kamera
+  selbst um, mit `right -x`, entfällt das.)
+* `rand()` liefert dieselben Zahlen wie POV-Ray; was mit `seed(42)` verstreut ist, liegt am selben
+  Platz. `#read` liest Dateien, `trace()` und `inside()` fragen die Körper selbst, Funktionen und Pigmente werden beim Lesen
+  so ausgerechnet wie im Bild.
+
+### 11.3 Was wird woraus
+
+| POV-Ray | Strahl |
+| ------- | ------ |
+| `sphere`, `box`, `cylinder`, `cone`, `torus`, `plane`, `disc`, `isosurface`, CSG | dasselbe, exakt; `inverse` in CSG wird umgerechnet |
+| `superellipsoid`, `blob`, `lathe`, `sor`, `prism`, `text`, `quadric`, `poly`, `cubic`, `quartic` | Isoflächen — volle CSG-Operanden; ein offener `lathe` aus Kegeln oder einem Mesh |
+| `sphere_sweep` | Kugeln und die Kegel dazwischen |
+| `mesh`, `mesh2`, `triangle`, `polygon`, `bicubic_patch`, `parametric`, `height_field` | Meshes |
+| `clipped_by` | `clip` |
+| `pigment`, `normal`, `finish`, Maps, Schichten, `warp` | Funktionen des Punktes, eine je Kanal des Materials |
+| `finish { specular / phong }` | `highlight` — nur von den Lampen, wie dort |
+| `finish { reflection }` | `film: true` mit `specular` |
+| `filter` / `transmit`, das Alpha eines `image_map` | `opacity` und `through`; mit `interior { ior }` Glas |
+| `crand` | im Mittel dunkler, ohne das Korn |
+| `light_source` | `light` / `spot` mit `falloff: 0`, weit weg oder `parallel` die `sun`; `looks_like` steht als Körper dabei |
+| `no_shadow` | `shadow: false` |
+| `camera { orthographic }` | `ortho` |
+| `sky_sphere`, `background`, `fog` | `sky`, `fog` |
+| `radiosity` | das Licht prallt hier immer ab |
+| `ambient` | ohne `radiosity` ein schwacher gleichmäßiger Himmel, im Mittel so hell wie die `ambient` der Szene; mit `radiosity` ein Leuchten (vor Version 3.7) oder nichts |
+
+Die Muster haben POV-Rays Form und Statistik (an POV-Ray 3.7 gemessen: wie stark ein Rauschen
+schwankt, wie weit `turbulence` verschiebt, wie steil ein `normal` wird), aber Strahls Rauschen: ein
+Marmor ist geädert wie dort, nicht an derselben Stelle.
+
+**Nicht übernommen:** `media`, `photons`, `rainbow`, `julia_fractal`, `ovus`, `lemon`, die Muster
+`julia`, `mandel`, `magnet`, `density_file`, `object`, `facets`, `aoi`, `tiling`, `pavement`, andere
+Kameras als die perspektivische und die orthographische, `#write`.
+
+### 11.4 Die Bibliothek
+
+Die Skripte beginnen mit `import "povray"` (`strahl-lib/povray.strahl`): POV-Rays Muster und Wellen
+(`pov_marble`, `pov_wood`, `pov_granite`, …) und die Funktionen aus `functions.inc`, die es in Strahl
+gibt. Sie sind gewöhnliche Strahl-Funktionen und in jedem Skript zu brauchen, zum Beispiel:
+
+| Funktion | |
+| -------- | --- |
+| `srgb(c)` | eine Farbe aus linearen Anteilen (POV-Rays `rgb` mit `assumed_gamma 1`) für den Tracer |
+| `pov_albedo(c)` | dasselbe für eine Fläche, auf 0..1 begrenzt |
+| `pov_warp(p, amount, octaves = 6, omega = 0.5, lambda = 2)` | POV-Rays `turbulence`: der Punkt, verschoben |
+| `pov_granite(p)` | Granit, 0..1 |
+| `pov_agate(p, turb = 1)` | Achat, 0..1 |
+| `pov_brick(p, size = [8, 3, 4.5], mortar = 0.5)` | 0 in der Fuge, 1 im Ziegel |
+| `pov_hexagon(p)` | Sechsecke in der x-z-Ebene: 0, 1 oder 2 |
+| `f_rounded_box(x, y, z, r, sx, sy, sz)` | ein gerundeter Quader als Distanzfunktion |
+| `f_torus(x, y, z, major, minor)` | ein Ring als Distanzfunktion |

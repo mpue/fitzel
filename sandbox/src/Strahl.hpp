@@ -60,6 +60,8 @@ struct Options {
     // Where `import "name"` looks when the name is not beside the script --
     // the bundled library (assets/strahl) comes first in the editor and the CLI.
     std::vector<std::filesystem::path> libraryDirs;
+    // Files `import` finds by name before it looks on disk: {name, source}.
+    std::vector<std::pair<std::string, std::string>> files;
     // The animation clock: `time` runs 0..1 over `frames` frames, `frame` counts.
     double time   = 0.0;
     int    frame  = 0;
@@ -97,6 +99,7 @@ struct Result {
         glm::dvec3  target{0.0};        // world space: its look_at, or a point ahead
         glm::dmat4  xf{1.0};            // world from the block's own values
         double      fov = 45.0;
+        double      ortho = 0.0;
         bool        focusFollows = true;   // no focus: given -- the lens focuses on the target
     } camera;
     // Every shape the scene draws (Scene::shapes->roots), in the same order:

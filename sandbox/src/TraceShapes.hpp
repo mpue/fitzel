@@ -47,6 +47,7 @@ struct ShapeNode {
     enum class Kind : std::uint8_t {
         Sphere, Box, Plane, Disc, Cylinder, Cone, Torus, Iso,
         Union, Merge, Intersection, Difference,
+        Clip,   // the first operand's surface where it lies in all the others; theirs is not drawn
     };
     Kind kind = Kind::Sphere;
 

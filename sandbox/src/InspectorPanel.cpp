@@ -4,6 +4,7 @@
 #include <cctype>
 #include <initializer_list>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -35,6 +36,8 @@
 #include "SynthSystem.hpp"
 #include "TimelinePanel.hpp"   // the key diamond, shared with the Timeline
 #include <fitzel/world/Terrain.hpp>
+#include "CustomShader.hpp"
+#include "ShaderParamsUi.hpp"
 #include "UiStyle.hpp"
 #include "VehicleTool.hpp"
 
@@ -329,7 +332,11 @@ void drawPanel(const PanelState& s) {
                                        "copies of it.");
                     if (s.unpackPrefab && ImGui::Button("Unpack Prefab")) unpackReq = be.id;
                 }
-                if (dynamic_cast<ProcMadeComponent*>(c)) {
+                if (s.cadCard && (std::strcmp(c->typeId(), "cad_design") == 0 ||
+                                  std::strcmp(c->typeId(), "cad_body") == 0)) {
+                    // A parametric part's: its parameters, set right here.
+                    s.cadCard(be.id);
+                } else if (dynamic_cast<ProcMadeComponent*>(c)) {
                     ui::hint("Placed here by the procedural graph of its parent (a\n"
                              "Prefab node). The next change to that graph puts it\n"
                              "down afresh: changes belong in the graph.");
@@ -494,6 +501,22 @@ void drawPanel(const PanelState& s) {
                                 s.matSel = i;
                             }
                             if (sel) ImGui::SetItemDefaultFocus();
+                            // A material with a shader of its own says which.
+                            if (const customshader::Library::Entry* se =
+                                    s.shaders && s.materials[i].shaderId.valid()
+                                        ? s.shaders->find(s.materials[i].shaderId) : nullptr) {
+                                ImGui::SameLine();
+                                ImGui::TextDisabled("(%s)", se->asset.name.c_str());
+                            }
+                        }
+                        // The shaders themselves: a pick gives the object a
+                        // material wearing it.
+                        if (s.shaders) {
+                            const int made = shaderui::shaderRows(s.document, *s.shaders, s.matPickFilter);
+                            if (made >= 0) {
+                                mc->material = s.materials[static_cast<std::size_t>(made)].assetId;
+                                s.matSel = made;
+                            }
                         }
                         ImGui::EndCombo();
                     }
@@ -561,6 +584,15 @@ void drawPanel(const PanelState& s) {
                                             lm->primMaterialId[pi] =
                                                 s.materials[i].assetId;
                                         if (sel) ImGui::SetItemDefaultFocus();
+                                    }
+                                    if (s.shaders) {
+                                        ImGui::PushID(pi);
+                                        const int made = shaderui::shaderRows(
+                                            s.document, *s.shaders, s.matPickFilter);
+                                        ImGui::PopID();
+                                        if (made >= 0)
+                                            lm->primMaterialId[pi] =
+                                                s.materials[static_cast<std::size_t>(made)].assetId;
                                     }
                                     ImGui::EndCombo();
                                 }
@@ -883,6 +915,12 @@ void drawPanel(const PanelState& s) {
                     // one camera can ever be the main one.)
                     for (const Property& pr : cam->props())
                         if (pr.key != "activeOnStart") animProp(s, pr, cam, c->typeId());
+                    // What the keys do is not something a field can say.
+                    if (cam->mode == CameraComponent::Rts)
+                        ImGui::TextDisabled("In Play: WASD / arrows / screen edge pan (Shift faster),\n"
+                                            "wheel zooms, Q/E or middle mouse turn and tilt,\n"
+                                            "Home goes back to where it opens. It opens\n"
+                                            "where its view meets the ground (Align to view).");
                     if (cam->activeOnStart) {
                         ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f),
                                            "* Main Camera");

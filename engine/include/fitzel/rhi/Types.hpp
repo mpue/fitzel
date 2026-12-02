@@ -85,6 +85,11 @@ enum TextureUsage : std::uint8_t {
 
 // --- Sampling ---------------------------------------------------------------------
 
+// A depth test, a stencil test, or the comparison a shadow sampler makes.
+enum class CompareOp : std::uint8_t {
+    Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always,
+};
+
 enum class Filter : std::uint8_t { Nearest, Linear };
 // Between mip levels. None samples level 0 only, whatever else the texture holds.
 enum class MipFilter : std::uint8_t { None, Nearest, Linear };
@@ -105,6 +110,15 @@ struct SamplerDesc {
     // The highest mip level sampled; mips past it are ignored.
     int       maxLevel = 1000;
     glm::vec4 borderColor{0.0f};   // for Wrap::ClampToBorder
+    // A depth texture read through a shadow sampler (sampler2DShadow,
+    // sampler2DArrayShadow): every read compares the reference the shader hands
+    // in against the stored depth with `compareOp` and returns 0 or 1 -- and
+    // with Linear filtering the hardware weighs the four texels around the
+    // point, so one tap is already a smooth 2x2 filter. While this is on, the
+    // texture must only be read through shadow samplers (GL and Vulkan leave a
+    // plain read undefined).
+    bool      compare   = false;
+    CompareOp compareOp = CompareOp::LessEqual;
 
     static SamplerDesc nearestClamp() {
         SamplerDesc s;
@@ -210,10 +224,6 @@ enum class IndexType : std::uint8_t { U16, U32 };
 // whole; the device remembers it, so it can also be asked what it is (to put it
 // back after a pass). A Vulkan backend folds it, with the program, the vertex
 // layout and the framebuffer's formats, into the pipeline it draws with.
-
-enum class CompareOp : std::uint8_t {
-    Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always,
-};
 
 enum class BlendFactor : std::uint8_t {
     Zero, One,

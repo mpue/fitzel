@@ -204,7 +204,7 @@ const std::set<std::string> kNotSimulated = {
     "streetAt", "waterAt", "boneWorld", "boneNames", "spawnVehicle", "driveVehicle", "drivenVehicle", "leaveVehicle",
     "reach", "collectibles", "collectible", "animState", "getTimeOfDay", "getDayLength", "weather", "trees",
     "fellTree", "burnTree", "getLight", "cameraPos", "cameraDir", "shatter", "teleport", "sequenceTime",
-    "currentScene", "orbitFrame", "applyImpulse", "getVelocity", "setAngularVelocity", "groundHeight",
+    "currentScene", "orbitFrame", "rtsCamera", "rtsFocus", "applyImpulse", "getVelocity", "setAngularVelocity", "groundHeight",
     "terrainHeight", "worldToHud", "hudImage"};
 
 bool lineCallsUnsimulated(const fs::path& script, int line) {

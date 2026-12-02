@@ -7,6 +7,8 @@
 //   strahl scene.strahl --check             -> build only: errors and what it made
 //   strahl scene.strahl --3mf print.3mf     -> its isosurfaces (or every solid) for a 3D printer
 //   strahl scene.strahl --pieces            -> the solids it has, numbered for --piece
+//   strahl scene.pov                        -> a POV-Ray scene, imported and rendered
+//   strahl scene.pov -o scene.strahl        -> the import, as a script
 //
 // The same build the editor's Strahl window runs (Strahl.hpp) and the same
 // tracer the Render panel drives (PathTrace.hpp); no GL, no window. Writes a
@@ -19,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -32,6 +35,7 @@
 #include <tinyexr.h>
 
 #include "../src/PathTrace.hpp"
+#include "../src/PovImport.hpp"
 #include "../src/Strahl.hpp"
 #include "../src/StrahlPrint.hpp"
 
@@ -41,14 +45,15 @@ namespace {
 
 void usage() {
     std::fprintf(stderr,
-        "usage: strahl <scene.strahl> [options]\n"
-        "  -o <file.png>     where the picture goes (default: render { output } or <scene>.png)\n"
+        "usage: strahl <scene.strahl | scene.pov> [options]\n"
+        "  -o <file.png>     where the picture goes (default: render { output } or <scene>.png);\n"
+        "                    -o <file.strahl> writes a POV-Ray scene's import instead of rendering it\n"
         "  -s <samples>      samples per pixel (overrides render { samples })\n"
         "  -w <px> -h <px>   size (overrides render { width / height })\n"
         "  -b <bounces>      bounces per path\n"
         "  -t <threads>      render threads (default: all but one)\n"
         "  -D name=value     set a top-level let before the script runs (a Strahl expression)\n"
-        "  -L <dir>          another library folder for import\n"
+        "  -L <dir>          another library folder for import (and for a .pov's include files)\n"
         "  --frames <n>      an animation: n frames, `time` running 0..1, numbered PNGs\n"
         "  --frame <k>       render only frame k of --frames\n"
         "  --exr             also write the linear image as .exr\n"
@@ -161,6 +166,7 @@ int main(int argc, char** argv) {
     pathtrace::Show show = pathtrace::Show::Full;
     strahl::Options opts;
     opts.libraryDirs = libraryDirs(argv[0]);
+    strahl::pov::ImportOptions pov;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -174,7 +180,11 @@ int main(int argc, char** argv) {
         else if (a == "-h") height = std::atoi(next());
         else if (a == "-b") bounces = std::atoi(next());
         else if (a == "-t") threads = std::atoi(next());
-        else if (a == "-L") opts.libraryDirs.insert(opts.libraryDirs.begin(), fs::path(next()));
+        else if (a == "-L") {
+            const fs::path dir = next();
+            opts.libraryDirs.insert(opts.libraryDirs.begin(), dir);
+            pov.includeDirs.push_back(dir);
+        }
         else if (a == "-D") {
             const std::string d = next();
             const auto eq = d.find('=');
@@ -213,12 +223,62 @@ int main(int argc, char** argv) {
     opts.print = [](const std::string& s) { std::printf("%s\n", s.c_str()); };
     opts.frames = frames;
 
+    // A POV-Ray scene: the script it comes to, per frame -- its clock runs
+    // while it is read.
+    const bool fromPov = strahl::pov::isPovFile(scene);
+    const bool toScript = fromPov && out.extension() == ".strahl";
+    pov.width = width;
+    pov.height = height;
+    pov.libraryDirs = opts.libraryDirs;
+    std::string data;   // what the import keeps beside a script it writes
+    const auto import = [&](double clock, std::string& script) {
+        pov.clock = clock;
+        const strahl::pov::ImportResult r = strahl::pov::importFile(scene, pov);
+        if (clock == 0.0)
+            for (const std::string& w : r.warnings) std::fprintf(stderr, "note: %s\n", w.c_str());
+        for (const strahl::Diagnostic& d : r.errors) std::fprintf(stderr, "%s\n", d.format().c_str());
+        if (r.ok && clock == 0.0 && !quiet)
+            std::printf("imported %s (%zu file%s): %d objects, %d lights, %d textures\n",
+                        scene.filename().string().c_str(), r.files.size(), r.files.size() == 1 ? "" : "s", r.objects,
+                        r.lights, r.textures);
+        script = r.strahl;
+        data = r.data;
+        return r.ok;
+    };
+    if (toScript) {
+        std::error_code ec;
+        pov.outputDir = fs::absolute(out, ec).parent_path();
+        pov.dataName = out.stem().string() + "_data";
+        std::string script;
+        if (!import(0.0, script)) return 1;
+        const auto write = [](const fs::path& p, const std::string& text) {
+            std::ofstream o(p, std::ios::binary);
+            o << text;
+            if (!o) { std::fprintf(stderr, "strahl: cannot write %s\n", p.string().c_str()); return false; }
+            std::printf("wrote %s\n", p.string().c_str());
+            return true;
+        };
+        if (!data.empty() && !write(out.parent_path() / (pov.dataName + ".strahl"), data)) return 1;
+        return write(out, script) ? 0 : 1;
+    }
+
     int failures = 0;
     for (int f = 0; f < frames; ++f) {
         if (onlyFrame >= 0 && f != onlyFrame) continue;
         opts.frame = f;
         opts.time  = frames > 1 ? static_cast<double>(f) / static_cast<double>(frames - 1) : 0.0;
-        strahl::Result r = strahl::buildFile(scene, opts);
+        strahl::Result r;
+        if (fromPov) {
+            std::string script;
+            if (!import(opts.time, script)) return 1;
+            opts.file = scene;
+            r = strahl::build(script, opts);
+            if (!r.ok)
+                std::fprintf(stderr, "strahl: the imported script does not build (strahl %s -o x.strahl writes it)\n",
+                             scene.string().c_str());
+        } else {
+            r = strahl::buildFile(scene, opts);
+        }
         for (const std::string& l : r.log)
             if (l.find(": isosurface") != std::string::npos || l.find("glass colour") != std::string::npos)
                 std::fprintf(stderr, "note: %s\n", l.c_str());

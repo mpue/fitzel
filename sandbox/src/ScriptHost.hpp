@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -105,6 +106,9 @@ struct ScriptMaterialEdit {
     std::optional<std::string> texture;
     std::optional<std::string> normalMap;
     std::optional<std::string> emissionMap;
+    // The material's custom shader parameters, by uniform name (a number fills
+    // x); the ones not named keep their values. Empty: none touched.
+    std::map<std::string, glm::vec4> shaderValues;
 };
 
 // What a script can change on a Light component (game.setLight).
@@ -285,6 +289,13 @@ struct ScriptHost {
     // game.releaseCamera: the walking player takes the eye back after game.setCameraPos
     // (a cutscene in the middle of a level) -- the view returns to its capsule.
     std::function<void()>          releaseCam;
+    // The strategy view (game.rtsCamera / game.rtsFocus): where the RTS camera
+    // that is the view looks -- the point on the ground, its distance, the
+    // view's heading in the camera's degrees (0 = +X, 90 = +Z) and how far below
+    // the horizon it looks -- and sending it to look somewhere else (dist < 0
+    // keeps the zoom, a NaN yaw the heading). False when the view is not one.
+    std::function<bool(glm::vec3& focus, float& dist, float& yaw, float& pitch)> rtsCamera;
+    std::function<bool(float x, float z, float dist, float yaw)>                 rtsFocus;
     // game.setStageWorld(x, y, z, size): the square of the world that lies on
     // raum's table while the game is a diorama in a room of the 3D desktop
     // (RaumStage.hpp) -- its middle, on the ground, and its edge in metres.
@@ -322,6 +333,15 @@ struct ScriptHost {
     std::function<void(float nearM, float farM)> setFocus;
     // The comic look for this Play: 1 on, 0 off, -1 the scene's own setting.
     std::function<void(int)>       setComic;
+    // The tilt-shift look the same way, and where its sharp band sits (0 the
+    // bottom of the picture .. 1 the top; < 0 the scene's own).
+    std::function<void(int, float)> setTiltShift;
+    // A post shader of the scene's stack (by its name), for this Play: its
+    // parameters by uniform name (a number fills x, a table x..w) and whether it
+    // runs (`enabled` -1 leaves the scene's switch). False when the scene's
+    // stack holds no shader of that name.
+    std::function<bool(const std::string& shader, const std::map<std::string, glm::vec4>& values,
+                       int enabled)> postShader;
     // Liquid on the camera lens (LensDrops): a splash stamped from an image, its
     // drops running down; clear wipes it; colour sets how the liquid absorbs
     // per channel and what it dries to.
@@ -406,6 +426,18 @@ struct ScriptHost {
     // their parents as the animation has them. Holds until the next call; an empty
     // list hands the figure back to its animation. False for an unknown object.
     std::function<bool(int figure, const std::vector<std::pair<int, ScriptBone>>& bones)> setPose;
+    // Push a limb of `figure` (game.push, BonePush.hpp): bone `bone` struck at
+    // world point `at`, that point to move at `vel` (world units / s); `joints`
+    // ("name[:weight], ...", empty = the bone and the two above it) give way and
+    // swing back on springs of `frequency` Hz and `damping`, at most `maxAngle`
+    // degrees, the named joints below the bone lagging by `lag`. False for an
+    // unknown object or bone, or when no named joint holds the bone.
+    std::function<bool(int figure, const std::string& bone, glm::vec3 at, glm::vec3 vel,
+                       const std::string& joints, float frequency, float damping, float maxAngle,
+                       float lag)> push;
+    // How far a pushed figure is turned off its pose now, degrees (game.pushAngle):
+    // one bone, or (empty) the most any of its joints is. 0 at rest.
+    std::function<float(int figure, const std::string& bone)> pushAngle;
     // Cut what hangs on a bone of `figure` off into a piece that falls on its own,
     // and take the bone away from the figure (game.sever). `at` and `normal`: the
     // cut, and which way the piece's cut face looks. False for an unknown object

@@ -30,6 +30,15 @@ float halfToFloat(std::uint16_t h) {
                                         static_cast<int>(exp) - 25);
     return sign ? -v : v;
 }
+
+// The tilt-shift band (tiltshift.glsl), for both shaders that read it.
+void setTiltBand(fitzel::Shader& s, const PostChain::Params& p) {
+    const float a = glm::radians(p.tiltAngle);
+    s.setFloat("uTiltCenter", p.tiltCenter);
+    s.setVec2("uTiltNormal", {-std::sin(a), std::cos(a)});
+    s.setFloat("uTiltWidth", std::max(p.tiltWidth, 0.0f));
+    s.setFloat("uTiltFalloff", std::max(p.tiltFalloff, 0.0f));
+}
 }
 
 bool PostChain::init() {
@@ -37,6 +46,7 @@ bool PostChain::init() {
     const Load loads[] = {
         {&m_ssao,       "assets/shaders/ssao.frag",       "ssao"},
         {&m_ssaoBlur,   "assets/shaders/ssaoblur.frag",   "ssao blur"},
+        {&m_aoApply,    "assets/shaders/aoapply.frag",    "ao apply"},
         {&m_bloomDown,  "assets/shaders/bloomdown.frag",  "bloom down"},
         {&m_bloomUp,    "assets/shaders/bloomup.frag",    "bloom up"},
         {&m_composite,  "assets/shaders/composite.frag",  "composite"},
@@ -44,6 +54,7 @@ bool PostChain::init() {
         {&m_fxaa,       "assets/shaders/fxaa.frag",       "fxaa"},
         {&m_meter,      "assets/shaders/meter.frag",      "exposure meter"},
         {&m_taa,        "assets/shaders/taa.frag",        "taa resolve"},
+        {&m_tiltShift,  "assets/shaders/tiltshift.frag",  "tilt-shift"},
     };
     for (const Load& l : loads) {
         *l.dst = fitzel::Shader::fromFiles(kVert, l.frag);
@@ -83,6 +94,7 @@ void PostChain::resize(int w, int h) {
     using RT = fitzel::RenderTarget;
     m_ssaoRT     = RT(std::max(1, w / 2), std::max(1, h / 2));
     m_ssaoBlurRT = RT(std::max(1, w / 2), std::max(1, h / 2));
+    m_aoRT       = RT(w, h, RT::Format::RGBA16F);
     m_postRT     = RT(w, h, RT::Format::RGBA8);
     m_mbRT       = RT(w, h, RT::Format::RGBA8);
     m_taaRT[0]   = RT(w, h, RT::Format::RGBA16F);
@@ -153,15 +165,76 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     gpu.setCullEnabled(false);
     gpu.setBlendEnabled(false);
 
+    // --- SSAO: occlusion from the HDR depth buffer (half-res), laid onto the
+    //     frame BEFORE the temporal resolve (aoapply.frag says why). Skipped
+    //     while it would be multiplied by nothing. -------------------------
+    const fitzel::RenderTarget* lit = &hdr;
+    if (p.ssaoStrength > 0.0f) {
+        m_ssaoRT.bind();
+        gpu.clear(rhi::ClearColor);
+        m_ssao.bind();
+        hdr.bindDepthTexture(0);
+        m_ssao.setInt("uDepth", 0);
+        m_ssao.setMat4("uProjection", p.proj);
+        m_ssao.setMat4("uInvProjection", glm::inverse(p.proj));
+        m_ssao.setFloat("uRadius", p.ssaoRadius);
+        m_ssao.setFloat("uBias", p.ssaoBias);
+        m_ssao.setFloat("uPower", p.ssaoPower);
+        // Distance fade: depth precision toward the horizon isn't worth an AO term,
+        // and the far field reads better hazy than dirty.
+        m_ssao.setFloat("uFadeStart", 60.0f);
+        m_ssao.setFloat("uFadeEnd", 160.0f);
+        // A different turn of the march each frame when TAA averages them --
+        // six directions a frame become dozens -- and a fixed one without.
+        m_ssao.setFloat("uNoiseShift",
+                        p.taa ? 5.588238f * static_cast<float>(p.frame % 64u) : 0.0f);
+        fsQuad.draw();
+
+        // --- SSAO denoise: depth-aware blur, so the dither resolves without
+        //     dragging occlusion across silhouettes ----------------------------
+        m_ssaoBlurRT.bind();
+        gpu.clear(rhi::ClearColor);
+        m_ssaoBlur.bind();
+        m_ssaoRT.bindColorTexture(0);  m_ssaoBlur.setInt("uAO", 0);
+        hdr.bindDepthTexture(1);       m_ssaoBlur.setInt("uDepth", 1);
+        m_ssaoBlur.setVec2("uTexel", {1.0f / m_ssaoRT.width(), 1.0f / m_ssaoRT.height()});
+        m_ssaoBlur.setFloat("uNear", p.nearPlane);
+        m_ssaoBlur.setFloat("uFar", p.farPlane);
+        m_ssaoBlur.setInt("uOrtho", p.ortho ? 1 : 0);
+        m_ssaoBlur.setFloat("uDepthSigma", 0.4f);
+        fsQuad.draw();
+
+        // --- ...brought up to full resolution against the depth, sun-aware,
+        //     and multiplied into the frame -------------------------------
+        m_aoRT.bind();
+        m_aoApply.bind();
+        hdr.bindColorTexture(0);           m_aoApply.setInt("uHdr", 0);
+        m_ssaoBlurRT.bindColorTexture(1);  m_aoApply.setInt("uAO", 1);
+        hdr.bindDepthTexture(2);           m_aoApply.setInt("uDepth", 2);
+        m_aoApply.setVec2("uAoSize", {static_cast<float>(m_ssaoBlurRT.width()),
+                                      static_cast<float>(m_ssaoBlurRT.height())});
+        m_aoApply.setFloat("uNear", p.nearPlane);
+        m_aoApply.setFloat("uFar", p.farPlane);
+        m_aoApply.setInt("uOrtho", p.ortho ? 1 : 0);
+        m_aoApply.setFloat("uAoStrength", p.ssaoStrength);
+        applySunShadows(m_aoApply, p.shadows, p.camPos, p.viewForward);
+        m_aoApply.setFloat("uAoSunlitShare", p.shadows ? p.aoSunlitShare : 1.0f);
+        m_aoApply.setVec3("uAoSunDir", p.sunDir);
+        m_aoApply.setMat4("uInvViewProj", glm::inverse(p.viewProj));
+        fsQuad.draw();
+        lit = &m_aoRT;
+    }
+
+
     // --- Temporal anti-aliasing: the jittered frame into the running history.
     //     Everything after reads the resolve instead of the raw frame -- bloom
     //     and the meter too, or they would flicker with the jitter. -----------
-    const fitzel::RenderTarget* scene = &hdr;
+    const fitzel::RenderTarget* scene = lit;
     if (p.taa) {
         const int next = 1 - m_taaCur;
         m_taaRT[next].bind();
         m_taa.bind();
-        hdr.bindColorTexture(0);              m_taa.setInt("uCur", 0);
+        lit->bindColorTexture(0);             m_taa.setInt("uCur", 0);
         m_taaRT[m_taaCur].bindColorTexture(1); m_taa.setInt("uHistory", 1);
         hdr.bindDepthTexture(2);              m_taa.setInt("uDepth", 2);
         gpu.bindTexture(3, m_motionTex);       m_taa.setInt("uMotion", 3);
@@ -182,40 +255,11 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     }
     m_motionThisFrame = false;
 
-    // --- SSAO: occlusion from the HDR depth buffer (half-res) ---------------
-    // Skipped while it would be multiplied by nothing: the composite mixes it in
-    // by uAoStrength, so what the target still holds is never seen.
-    if (p.ssaoStrength > 0.0f) {
-        m_ssaoRT.bind();
-        gpu.clear(rhi::ClearColor);
-        m_ssao.bind();
-        hdr.bindDepthTexture(0);
-        m_ssao.setInt("uDepth", 0);
-        m_ssao.setMat4("uProjection", p.proj);
-        m_ssao.setMat4("uInvProjection", glm::inverse(p.proj));
-        m_ssao.setFloat("uRadius", p.ssaoRadius);
-        m_ssao.setFloat("uBias", p.ssaoBias);
-        m_ssao.setFloat("uPower", p.ssaoPower);
-        // Distance fade: depth precision toward the horizon isn't worth an AO term,
-        // and the far field reads better hazy than dirty.
-        m_ssao.setFloat("uFadeStart", 60.0f);
-        m_ssao.setFloat("uFadeEnd", 160.0f);
-        fsQuad.draw();
-
-        // --- SSAO denoise: depth-aware blur, so the dither resolves without
-        //     dragging occlusion across silhouettes ----------------------------
-        m_ssaoBlurRT.bind();
-        gpu.clear(rhi::ClearColor);
-        m_ssaoBlur.bind();
-        m_ssaoRT.bindColorTexture(0);  m_ssaoBlur.setInt("uAO", 0);
-        hdr.bindDepthTexture(1);       m_ssaoBlur.setInt("uDepth", 1);
-        m_ssaoBlur.setVec2("uTexel", {1.0f / m_ssaoRT.width(), 1.0f / m_ssaoRT.height()});
-        m_ssaoBlur.setFloat("uNear", p.nearPlane);
-        m_ssaoBlur.setFloat("uFar", p.farPlane);
-        m_ssaoBlur.setInt("uOrtho", p.ortho ? 1 : 0);
-        m_ssaoBlur.setFloat("uDepthSigma", 0.4f);
-        fsQuad.draw();
-    }
+    // --- The user's own passes on the linear picture (setUserPasses). The
+    //     reflections' history is taken from before them: a pixelation or a
+    //     tint is the look of this frame, not something the scene mirrors. ---
+    const fitzel::RenderTarget* history = scene;
+    scene = runUserPasses(false, scene, hdr, p, fsQuad);
 
     // --- Bloom pyramid: threshold + downsample, then tent-upsample the levels
     //     back on top of each other (additive) -----------------------------
@@ -285,6 +329,33 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
         readBackMeter(p);
     }
 
+    // --- Tilt-shift: the picture blurred away from a sharp band, across and
+    //     then down (tiltshift.frag). Only what the composite reads is blurred:
+    //     bloom and the meter above took the sharp picture, and the history
+    //     the reflections trace through stays sharp too. ----------------------
+    const fitzel::RenderTarget* lensed = scene;
+    if (p.tiltBlur > 0.0f) {
+        if (m_tiltRT[0].width() != m_w || m_tiltRT[0].height() != m_h) {
+            using RT = fitzel::RenderTarget;
+            m_tiltRT[0] = RT(m_w, m_h, RT::Format::RGBA16F);
+            m_tiltRT[1] = RT(m_w, m_h, RT::Format::RGBA16F);
+        }
+        m_tiltShift.bind();
+        m_tiltShift.setInt("uSrc", 0);
+        m_tiltShift.setVec2("uTexel", {1.0f / m_w, 1.0f / m_h});
+        m_tiltShift.setFloat("uTiltBlur", p.tiltBlur);
+        setTiltBand(m_tiltShift, p);
+        m_tiltRT[0].bind();
+        scene->bindColorTexture(0);
+        m_tiltShift.setVec2("uDir", {1.0f, 0.0f});
+        fsQuad.draw();
+        m_tiltRT[1].bind();
+        m_tiltRT[0].bindColorTexture(0);
+        m_tiltShift.setVec2("uDir", {0.0f, 1.0f});
+        fsQuad.draw();
+        lensed = &m_tiltRT[1];
+    }
+
     // --- Composite: bloom + god rays + lens flare + tonemap -----------------
     // Project the sun to screen space for the rays/flare.
     const glm::vec4 sunClip = p.viewProj * glm::vec4(p.camPos + p.sunDir * 3000.0f, 1.0f);
@@ -304,7 +375,7 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     gpu.setDepthWrite(false);
     gpu.setCullEnabled(false);
     m_composite.bind();
-    scene->bindColorTexture(0);   m_composite.setInt("uHdr", 0);
+    lensed->bindColorTexture(0);  m_composite.setInt("uHdr", 0);
     hdr.bindDepthTexture(1);   m_composite.setInt("uDepth", 1);
     m_composite.setFloat("uNear", p.nearPlane);
     m_composite.setFloat("uFar", p.farPlane);
@@ -312,9 +383,6 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     m_composite.setFloat("uFocusNear", p.dofNear);
     m_composite.setFloat("uFocusFar", p.dofFar);
     m_composite.setFloat("uDofMax", p.dofMax);
-    m_ssaoBlurRT.bindColorTexture(2);
-    m_composite.setInt("uAO", 2);
-    m_composite.setFloat("uAoStrength", p.ssaoStrength);
     // The bloom pyramid's top level: already thresholded and blurred, so the
     // composite only samples it (for the glow and the god rays).
     if (!m_bloom.empty()) m_bloom[0].bindColorTexture(3);
@@ -335,10 +403,6 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     m_composite.setFloat("uSplit", p.split);
     m_composite.setFloat("uVibrance", p.vibrance);
     m_composite.setInt("uCurve", p.curve);
-    applySunShadows(m_composite, p.shadows, p.camPos, p.viewForward);
-    m_composite.setFloat("uAoSunlitShare", p.shadows ? p.aoSunlitShare : 1.0f);
-    m_composite.setVec3("uAoSunDir", p.sunDir);
-    m_composite.setMat4("uInvViewProj", glm::inverse(p.viewProj));
     m_composite.setFloat("uVignette", p.vignette);
     m_composite.setFloat("uGrain", p.grain);
     m_composite.setFloat("uComic", p.comic);
@@ -348,6 +412,9 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     m_composite.setFloat("uComicHalftone", p.comicHalftone);
     // The depth under the comic's ink was drawn at the jittered point.
     m_composite.setVec2("uComicJitter", p.taa ? p.jitterUV : glm::vec2(0.0f));
+    m_composite.setFloat("uTiltShift", p.tiltBlur > 0.0f ? 1.0f : 0.0f);
+    m_composite.setFloat("uTiltColour", p.tiltColour);
+    setTiltBand(m_composite, p);
     // The shader hashes it as an integer (pcg3d), so any count will do.
     m_composite.setInt("uFrame", static_cast<int>(p.frame & 0x7fffffffu));
     m_adapt[m_adaptCur].bindColorTexture(4);
@@ -382,7 +449,47 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
         m_result = &m_mbRT;
     }
 
-    keepHistory(hdr, scene);
+    // --- The user's own passes on the finished picture --------------------
+    m_result = runUserPasses(true, m_result, hdr, p, fsQuad);
+
+    keepHistory(hdr, history);
+}
+
+const fitzel::RenderTarget* PostChain::runUserPasses(bool display, const fitzel::RenderTarget* src,
+                                                     const fitzel::RenderTarget& hdr,
+                                                     const Params& p, fitzel::Mesh& fsQuad) {
+    rhi::Device& gpu = rhi::device();
+    fitzel::RenderTarget* rt = display ? m_userLdr : m_userRT;
+    const auto fmt = display ? fitzel::RenderTarget::Format::RGBA8 : fitzel::RenderTarget::Format::RGBA16F;
+    int next = 0;
+    for (const UserPass& pass : m_userPasses) {
+        if (pass.display != display || !pass.program || !pass.program->isValid()) continue;
+        fitzel::RenderTarget& dst = rt[next];
+        if (dst.width() != m_w || dst.height() != m_h) dst = fitzel::RenderTarget(m_w, m_h, fmt);
+        dst.bind();
+        gpu.setDepthTest(false);
+        gpu.setDepthWrite(false);
+        gpu.setCullEnabled(false);
+        gpu.setBlendEnabled(false);
+        const fitzel::Shader& s = *pass.program;
+        s.bind();
+        src->bindColorTexture(0);  s.setInt("fz_Scene", 0);
+        hdr.bindDepthTexture(1);   s.setInt("fz_Depth", 1);
+        s.setVec2("fz_Resolution", {static_cast<float>(m_w), static_cast<float>(m_h)});
+        s.setVec2("fz_Texel", {1.0f / m_w, 1.0f / m_h});
+        s.setFloat("fz_Near", p.nearPlane);
+        s.setFloat("fz_Far", p.farPlane);
+        s.setInt("fz_Ortho", p.ortho ? 1 : 0);
+        s.setMat4("fz_InvViewProj", glm::inverse(p.viewProj));
+        s.setVec3("fz_CameraPos", p.camPos);
+        s.setInt("fz_Display", display ? 1 : 0);
+        s.setFloat("fz_Time", p.time);
+        if (pass.params) pass.params(s);
+        fsQuad.draw();
+        src = &dst;
+        next = 1 - next;
+    }
+    return src;
 }
 
 // Keep this frame for the next one's reflections: its depth (always a copy --

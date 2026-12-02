@@ -12,7 +12,7 @@ uniform float uEcoWater;
 uniform float uEcoSolitary;
 uniform float uEcoSlopeLove;
 uniform int   uEcoTowns;       // towns' open land: discs (x, z, radius), see Ecology.hpp
-uniform vec4  uEcoTown[8];
+uniform vec4  uEcoTown[32];
 // A real place's woods (ecology::Mask): R forest, G settled, B field, A covered.
 // uEcoMaskRect = x0, z0 (texel 0's centre), cell, texels per side; w = 0: none.
 uniform sampler2D uEcoMask;
@@ -64,7 +64,7 @@ float ecoSettledDiscs(vec2 xz) {
     if (uEcoTowns <= 0) return 0.0;
     float s   = 0.0;
     float rag = ecoNoise(xz / 23.0, 0x7e11u) - 0.5;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 32; ++i) {
         if (i >= uEcoTowns) break;
         vec4 t = uEcoTown[i];
         if (t.z <= 1.0) continue;

@@ -426,3 +426,10 @@ target_include_directories(imgui PUBLIC
     ${imcolortextedit_SOURCE_DIR}
 )
 target_link_libraries(imgui PUBLIC glfw)
+# WebGL has no glDrawElementsBaseVertex, so the OpenGL3 backend cannot split a draw list
+# past 64K vertices there (ImGuiBackendFlags_RendererHasVtxOffset is desktop GL only):
+# with 16-bit indices a heavy HUD -- a game's LED signs, thousands of discs -- wraps round
+# and draws streaks and nothing after them. WebGL 2 takes 32-bit indices as they are.
+if(EMSCRIPTEN)
+    target_compile_definitions(imgui PUBLIC "ImDrawIdx=unsigned int")
+endif()

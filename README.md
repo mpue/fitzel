@@ -9,6 +9,88 @@ as a standalone game that no longer contains the editor.
 
 ![A race through a generated city at sunset, running in the player](images/race-city.png)
 
+With Fitzel you can:
+
+- model a teapot with CSG in Strahl, then print it as a 3MF
+- build a game in Lua or C#, side by side on the same object
+- export it for Windows, Linux or the browser, with an installer if you like
+- draw what an object does as an event graph instead of writing code
+- generate a whole landscape from a region and a seed: rivers, towns, villages, farms, roads and forests
+- set the sun to exactly where it stands over Frankfurt at 13:27 on 21 June
+- sculpt mountains, wash them down with rain erosion and paint them with four PBR layers
+- run rivers and waterfalls along splines
+- sail a ship through a storm on an FFT ocean and walk around on its deck
+- swim, dive, and watch the surf break on the beach
+- grow trees in the tree generator, then knock them over or burn them down to stumps
+- fill the countryside with herds, birds, fish, birdsong and pollen drifting through the sunlight
+- turn the weather with one slider, from a clear sky to a thunderstorm
+- build a town with shops, a cinema, traffic lights, house numbers and street signs lettered in DIN 1451
+- let a village grow along its crooked lanes like a real one
+- ride the tram through town and get off at the next stop
+- fill the town with people who think for themselves (a local LLM) and chat with them
+- tell the town to make it evening and watch the street lamps come on
+- lay roads with junctions, bridges, tunnels and loopings
+- string up fences, walls, railway tracks and suspension bridges along splines
+- design a staircase that follows the step rule and walk up it
+- build skyscrapers, town houses and arch bridges from a procedural node graph, Houdini-style
+- build a space station from that graph, with sliders and expressions
+- furnish a house automatically, room by room
+- make boulders with weathered, lichen-covered rock textures
+- model like in Blender: extrude, bevel, loop cut, modifiers, UV unwrap along seams
+- keyframe any field on the timeline and blend clips in an animation state machine
+- retarget Mixamo, Daz or Character Creator animations onto your own character
+- let a ponytail swing with spring bones and put the feet on the stairs with IK
+- shove a character's arms and legs with the mouse and watch them swing back
+- hang flags, curtains and sails in the wind
+- walk up to a car, open the door, get in and drive away
+- race against AI opponents with checkpoints, boost pads, a leaderboard and a showroom start screen
+- generate a whole race track scene from a seed
+- fly a glider and leave contrails behind
+- play split-screen with up to four gamepads
+- fire lock-on missiles, shoot a pistol over the shoulder and pick up an inventory
+- shatter windows and leave bullet holes as decals
+- shoot real holes into figures and cut limbs off with a chainsaw
+- set Newton's cradle swinging without writing a script
+- ride moving platforms, ferries, turntables and seesaws
+- get a figure soaking wet under the shower
+- splash blood or mud onto the camera lens and wipe it off again
+- dissolve the world cube by cube
+- play DARKNESS, a modern Doom clone, all the way down to the underground station and the ENDSTATION
+- command robot armies in STEELWARS over the network, or let two LLMs fight it out
+- fight stickmen in FIGHT CLUB or skate with them in GRIND CLUB
+- break bricks in ARKANUM, or play Tetris, Sokoban, pinball, Invaders or a rhythm game
+- play chess against an engine
+- explore a human brain in CEREBRUM
+- walk through S.T.A.L.K.E.R. levels with their stalkers, anomalies and sounds
+- launch a heavy-lift rocket in a volumetric cloud of exhaust
+- render with OpenGL or Vulkan, in up to four viewports side by side
+- grade the picture with AgX or ACES, bloom, god rays, a comic-book or a tilt-shift look
+- bake a light grid and put a camera's live picture on a monitor or a mirror
+- render a still with the path tracer, 100,000 trees included
+- make music in the Song Sequencer, with a MIDI keyboard and VST3 instruments
+- patch sounds together on the modular synth
+- mix the game's sound on a DAW-style mixer with VST3 effects and reverb zones
+- find seamless loop points in the wave editor
+- direct cutscenes in the Sequencer with camera shots, animations and sound
+- shoot dolly zooms and fly-bys with the Multishot camera
+- record a Play run and watch it again
+- cut a trailer in the Video Sequencer and play videos on billboards in the game
+- film your game frame by frame, with motion blur
+- paint textures in a Photoshop-like image editor, or have ComfyUI paint them from a prompt
+- turn a stack of layers into a PBR material
+- light a scene the same way in Blender and Fitzel, and pull edits back in from Blender
+- bring in Unity FBX models and crowd packs
+- share prefabs between projects as a zip
+- write code in a built-in C# editor that works like VS Code
+- ask the local AI assistant to write a script or build the scene for you
+- 3D-print Gridfinity bins, cable holders, pen holders, QR codes and cards
+- design your own parts the way Fusion 360 does: sketches with constraints, a feature
+  timeline, every number an expression over named parameters
+- print your terrain as a coloured relief
+- print a spider web
+- cut a winter stencil to hang in the window
+- put your game on a table in a room in raum, the 3D desktop
+
 It is not tied to one kind of game. Most of the work has gone into the world itself:
 streamed procedural terrain that is sculpted and eroded, rivers, forests out to the
 horizon, roads laid as splines with bridges, tunnels, loops, kerbs and guard rails
@@ -318,9 +400,10 @@ whose "Graph 1" is some other machine, it brings its own under a new name.
   small crown close up, short-lived dimples beyond, and far off a matt, blurred mirror
   with drifting shower bands (`rainwater.glsl`).
 - **Post processing** lives in one panel -- exposure and tonemap, colour, bloom and sun,
-  ambient occlusion, depth of field, lens, motion blur, anti-aliasing and a **comic
-  look** (ink lines from the depth, cel bands, a dot screen in the dark) -- every section
-  with its own switch, saved with the scene. The player's graphics settings (F9) apply in
+  ambient occlusion, depth of field, lens, motion blur, anti-aliasing, a **comic
+  look** (ink lines from the depth, cel bands, a dot screen in the dark) and a
+  **tilt-shift** miniature look (a sharp band, the rest blurred, toy colours) -- every
+  section with its own switch, saved with the scene. The player's graphics settings (F9) apply in
   Play only; the editor shows the scene as it was authored.
 - **Many lamps**: past 16 point lights the renderer draws the ones that matter for the
   camera, faded in and out. Eight cast shadows from a cache -- what stands still a lamp
@@ -941,7 +1024,12 @@ Add menu. Bins for the open Gridfinity storage system: so many 42 mm grid units 
 front to back, so many 7 mm units high, split into compartments, with a label shelf along
 each compartment's back wall (its underside at 36 degrees, so it prints without support), a
 scoop that rounds the front wall into the floor, the stacking lip, and holes under the feet
-for 6 x 2 mm magnets and M3 screws. Baseplates to drop them into: an open 5 mm frame or one
+for 6 x 2 mm magnets and M3 screws. The base is hollow by default, as the usual bins
+have it: under every compartment each foot is a well down to 0.8 mm above the bed (3 mm
+over magnets), its walls 1.2 mm inside the foot's slopes, the floor above only bridging
+the gaps between the feet -- a 2x1x6 bin takes about half the plastic of the standard's
+solid base and holds more; where a divider crosses a foot it carries on down into the
+well. Off (and with screw holes), the solid base with its floor at 7 mm. Baseplates to drop them into: an open 5 mm frame or one
 with a floor (magnet holes under each bin corner, a countersunk screw hole per cell), and
 "Fill a drawer" takes the drawer's inside and adds a solid margin round as many cells as
 fit. The panel draws the part from above and cut front to back while it is set up, says
@@ -1118,6 +1206,86 @@ heightmap image -- and checks every part closed with sections that never cross, 
 relief's ground at every sample as high as the land, the terraces' top over a point the
 top of its slab, north and east kept, the slabs stacked without a gap, and one closed
 part a slab through the 3MF export.
+
+### Parametric design
+
+**View > 3D Print > Parametric design**, or **Parametric part** in the Add menu: parts made
+the way Fusion 360 makes them, in millimetres. Every button in the window is a picture with
+its name and what it does in the tooltip (Fusion's pictures where Fusion has one, the
+constraint glyphs in the sketch too); words are left for numbers and names. Across the top
+the tools that add the next feature, under them the timeline -- every feature in the order
+it is built, its picture in its colour, a rollback marker to drag, the right-click menu to
+suppress, move or delete it: **Sketch**, **Extrude**, **Revolve**, **Box**, **Cylinder**, **Sphere**, **Torus**,
+**Hole** (plain, counterbored or countersunk, at every lone point of a sketch, through or
+blind with a drill point), **Shell**, **Pattern** (a row, a grid or round an axis) and
+**Mirror**, of features or of a whole body. Each makes a new body or joins, cuts or
+intersects one. Left the part, drawn in the window and turned with buttons; a click on a
+face picks it to sketch on, to leave open in a shell, to mirror across. Right what the
+selected feature is made of, the parameter table, the variants and the bodies with their
+volume and weight in the chosen filament. Docked narrow, the view stacks over the
+properties instead.
+
+A part is a scene object like any other. The window edits whichever part is selected --
+click one in the viewport or the Hierarchy, no "edit" step. The first click picks the whole
+part (its root is as big as it: the gizmo moves and turns all of it), a second click on the
+same spot its body. The Inspector shows the part's variant and parameters on the root and
+on every body, with buttons that open the window on it and frame it in the viewport, so a
+part placed from a prefab is made wider or switched to its M4 variant without opening the
+window. A new part is framed when it is placed (millimetres in a scene of metres).
+
+A sketch opens flat over the part as it stood before it, cut by the sketch's plane. Lines,
+rectangles, centre rectangles, circles, arcs, points and fillets are drawn with the mouse
+(keys L R C A P F D); a line within a few degrees of level comes out horizontal, a click on
+a point joins it, a click on a curve puts the new point on it. Constraints come from the
+selection with one click -- coincident, horizontal, vertical, parallel, perpendicular,
+tangent, equal, midpoint, symmetric, concentric, on curve, fix -- and are refused when
+they contradict the sketch or hold already. Points still free are drawn blue, the rest
+white, and the window counts the degrees of freedom left. Dimensions are expressions:
+typing `Wall = 2.4` into one makes the parameter and the dimension reading it.
+
+Every field takes an expression with units: `Width / 2 + 3 mm`, `1 in`, `atan(H / W)`, `N >
+3 ? 2 mm : 1 mm`. Change a parameter, a dimension or the active variant (an M3 and an M4
+version of the same bracket, a small and a large one) and the whole timeline is built
+again.
+
+What it does differently from the original:
+
+- **Nothing fails to compute.** The solids are signed distance fields
+  (`sandbox/src/CadSdf.hpp`): a cut, a shell or a fillet where a boss meets a plate is
+  arithmetic that holds for every shape, so no parameter value makes a feature give up.
+  A feature that *is* wrong -- a sketch without a closed region, a name nobody defined --
+  says so on its own row in red, and everything after it still builds.
+- **No topological naming problem.** A face is named by what made it ("the end cap of
+  Extrude 1", "the side swept from line 17", "copy 3 of that"), and those names survive
+  every change of every number: a sketch on a face stays on it when the part grows.
+- **Rounding where the edge comes from.** An extrusion rounds its own start and end
+  edges; a feature that joins or cuts says how its seam with the body is filleted or
+  chamfered. A sketch fillet keeps the corner it rounds as construction lines, so the
+  dimensions measured to the sharp corner still hold.
+- **Variants** belong to the design, and "Write every variant" puts a 3MF of each next to
+  each other.
+
+The part is meshed for the scene and the slicer on a worker thread: a draft at once, then
+the chosen quality; when it lands, the placed part is rebuilt in place as one undo step
+(an undo in the scene is followed by the window). In place means the same objects: their
+place in the hierarchy, a material picked for a body in the Inspector, a collider made
+dynamic, a script, the objects hung on the part all stay, and the design's origin stays
+where it stands in the scene when the part grows. The mesher (`sandbox/src/CadMesh.hpp`) samples
+only the blocks of space the surface runs through, puts the creases back where two faces
+meet, draws every flat face again from its outline, and simplifies the curved ones within
+0.01 to 0.05 mm, so a box is a dozen triangles and every body is a closed manifold.
+`cadcheck` builds blocks, pockets in faces that must follow the face when the block grows,
+plain and counterbored and countersunk holes, revolutions, shells, patterns, fillets by
+Pappus' rule, drafts, mirrors, intersections and the demo bracket in its three variants,
+and compares every volume with one worked out by hand; it also checks expressions and
+units, the sketch solver's degrees of freedom and its refusals, and regions of crossing
+and nested curves. `cadpanelcheck` drives the window with the mouse: a face picked, a
+sketch drawn on it, a dimension typed as a new parameter, a fillet, a drag, the sketch cut
+through the block, undo in the scene; then the part as a scene object (picked before its
+body, rebuilt in place keeping material, collider, children and origin, the window and the
+Inspector card following the selection) and pictures of the window wide, narrow and with
+the card. `FITZEL_CAD="demo [sketch=<n>]"` places the demo
+bracket (or a design saved as JSON) when a scene opens.
 
 ### Offline render (path tracer)
 
@@ -1304,12 +1472,25 @@ difference {
   corner bisected onto the real surface; creases (a cut, a nut's edges) are put back from
   the exact normals by splitting the edges that cross them.
 
+- **POV-Ray scenes** (`PovImport.hpp`). *Open... > Import POV-Ray scene...* or `strahl
+  scene.pov` reads a `.pov` with its `.inc` files -- the standard ones of a POV-Ray
+  installation too -- and writes the scene as a Strahl script. POV-Ray does its work while
+  it parses (`#declare`, `#macro`, `#while`, includes spliced in anywhere), so the import
+  runs the directives the same way, down to `rand()`'s numbers and `trace()` asking the
+  objects themselves. Every object type becomes an exact shape, an isosurface or a mesh;
+  pigments, normals, finishes, layered textures and warps become functions of the point,
+  with POV-Ray's patterns, waves and `f_*` functions rebuilt in `strahl/povray.strahl` and
+  their statistics measured against POV-Ray 3.7. Lamps keep their brightness over distance
+  and the picture its gamma, so it comes out looking like POV-Ray's -- with light that
+  bounces. An `.inc` on its own becomes a library to `import`. What has no counterpart
+  (media, photons, fractals) is said at the top of the script.
+
 ![Twelve procedural materials: marble, wood, granite, hammered gold, brushed steel, patina, nested checker, lava, frosted glass, car paint, tiles, ceramic](images/strahl-materials.jpg)
 
 Not covered: the GPU tracer never sees Strahl's exact shapes or pattern functions, light
 through glass is not focused into caustics, and emissive objects light the scene only by
-being bounced into (a `light` with a radius is the low-noise lamp). Seven examples live in
-`sandbox/strahl/examples/`, and `strahlcheck` below holds the language to known answers.
+being bounced into (a `light` with a radius is the low-noise lamp). Eight examples live in
+`sandbox/strahl/examples/`, one of them a POV-Ray scene with its include, and `strahlcheck` below holds the language to known answers.
 
 ### S.T.A.L.K.E.R. levels
 
@@ -1362,6 +1543,20 @@ between neighbouring probes for free. Packing all twelve into one volume would b
 across coefficient boundaries. Probes that landed inside solid geometry are detected (most
 of their rays leave through the back of a surface) and filled from their neighbours,
 because an unfilled one is a black spot that smears into every surface near it.
+
+**Light stays on its side of a wall.** The hardware blends the eight probes round a point
+whatever stands between them, and a probe over a ceiling sees the open sky: upstairs in a
+house that ran down the top of every wall as a bright band. So each probe also records
+how far it sees along each axis (five rays a direction, the farthest counts, so a railing
+post is not a wall), in a fourth volume; `lit.frag` drops the probes that stop short of the
+point and lets the others share their weight -- where all eight see it, which is most of
+the world, it is the hardware's blend as before. The same reach keeps the bake's
+smoothing (two passes over the six neighbours, against the noise of rooms lit through a
+window or a strip of emissive light) from reaching through walls. The probe budget
+(200,000) grows the cells alike on every axis, so a dense grid never ends up tall-celled.
+Grids baked before this (`FGRID1`) still load, as probes that see everything: lit exactly
+as before until baked again. `lightgridcheck` checks the layout, the reach, a closed room
+staying dark and the file.
 
 ### Offline checks
 
@@ -1432,8 +1627,8 @@ one thing.
 | `trafficcheck` | Does the town's traffic behave for five simulated minutes -- moving, never rear-ending, never through a red, buses calling at the stops, people on the pavements -- and do crashes and wrecks do what they should? `trafficcheck model.glb clip` shows how a real walk clip is cut into stride pairs. Exits non-zero. |
 | `modifiercheck` | Is every modifier's result what it must be whatever it looks like -- closed, wound outward, paint and face materials carried -- and do the hand-worked numbers hold (a Catmull-Clark cube corner on 5/18, a hollow box of volume 1 - 0.8³)? The stack saves, loads, copies, and evaluates again only when it changed. `modifiercheck --entities out.json` writes demo objects to look at. Exits non-zero. |
 | `pathcheck [out]` | Does the offline path tracer compute light correctly? Renders scenes whose answer is known in advance -- a white furnace that must come back at radiance 1, a shadow whose position is arithmetic, the same frame twice from one seed, and noise that must fall as 1/sqrt(n). Also pins the light-probe bake against answers a spherical harmonic gets exactly: a uniform sky reconstructs at 1 in every direction, a hemisphere at 1 / 0.5 / 0, and moving the sun must change nothing at all. A renderer is the worst thing to judge by eye: every wrong answer still produces a picture. Exits non-zero. |
-| `strahlcheck [out]` | Does a Strahl script mean what it says, and does the picture match the script? Small scripts with known values (precedence, closures, defaults, where objects end up); every prelude pattern and a set of functions using every construct, run by the interpreter and by the compiled bytecode at hundreds of points -- they must agree; random rays against every primitive and CSG combination, checked against the shape's own inside test (a crossing must change inside to outside, its normal must point out, a ray that misses must not pass through the solid); a white furnace around an exact sphere at radiance 1; errors on the right line; what completion offers at a few dozen carets (a sphere's block, after `material:`, a call's named arguments and signature, nothing in comments and strings), and documentation for every kind, property and built-in; the camera written back into a script in each form a camera can take, and built where it was written; meshes for printing come out closed, wound outward, with the formula's volume, every corner on the surface and a box's edges sharp, and wear their materials' colours; every bundled example builds. With `out`, small renders of the examples. Exits non-zero. |
-| `strahl <scene> [-o out.png] [-s n] [-D k=v] [--frames n]` | Not a check: the command-line renderer for Strahl scenes (docs/strahl.md); `--3mf out.3mf [--mm n] [--cell mm]` meshes the scene's solids for a 3D printer instead. |
+| `strahlcheck [out]` | Does a Strahl script mean what it says, and does the picture match the script? Small scripts with known values (precedence, closures, defaults, where objects end up); every prelude pattern and a set of functions using every construct, run by the interpreter and by the compiled bytecode at hundreds of points -- they must agree; random rays against every primitive and CSG combination, checked against the shape's own inside test (a crossing must change inside to outside, its normal must point out, a ray that misses must not pass through the solid); a white furnace around an exact sphere at radiance 1; errors on the right line; what completion offers at a few dozen carets (a sphere's block, after `material:`, a call's named arguments and signature, nothing in comments and strings), and documentation for every kind, property and built-in; the camera written back into a script in each form a camera can take, and built where it was written; meshes for printing come out closed, wound outward, with the formula's volume, every corner on the surface and a box's edges sharp, and wear their materials' colours; what POV-Ray's language means (values POV-Ray 3.7 printed for the same lines), where an imported scene's shapes and colours are, a scene of every object type and a texture of every pattern built, errors named in the include they are in; every bundled example builds. With `out`, small renders of the examples. Exits non-zero. |
+| `strahl <scene> [-o out.png] [-s n] [-D k=v] [--frames n]` | Not a check: the command-line renderer for Strahl and POV-Ray scenes (docs/strahl.md); `-o scene.strahl` writes a `.pov` as the script it becomes; `--3mf out.3mf [--mm n] [--cell mm]` meshes the scene's solids for a 3D printer instead. |
 | `capturecheck [out] [panorama]` | Is the tracer handed the scene that was actually drawn? Builds a scene through the real engine types, submits it to a real `Renderer` and harvests it exactly as the Render panel does -- then checks where vertices landed, which way normals point under a non-uniform scale, what came back out of a texture, that a texture's alpha channel alone does not make an opaque material transparent, and that each terrain layer coloured the ground its band claims. Given a panorama as well, it writes that HDRI out twice -- straight from the buffer and through the tracer's own direction lookup -- which is the only way to settle "the sky is the wrong colour", since a map is otherwise only ever visible through the tonemap, the grade and whatever the light did on the way. Exits non-zero. |
 | `iconcheck [png] [exe]` | Will Windows really use the icon "Export Game" wrote into the exe? Exits non-zero. |
 | `proccheck [--scene dir]` | Is every procedural node kind closed where it must be, wound outward, with the face count worked out by hand -- and do the graph's rules hold (no loops, deleting a step closes the chain), the file round trip and every preset cooked whole? Exits non-zero. |

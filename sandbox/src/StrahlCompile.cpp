@@ -84,7 +84,7 @@ constexpr VmFn kVm[] = {
     {"smoothstep", Op::Smoothstep, Shape::Ternary},
     {"noise", Op::Noise, Shape::Width1}, {"voronoi", Op::Voronoi, Shape::Width1},
     {"cell_id", Op::VoronoiId, Shape::Width1}, {"hash", Op::Hash, Shape::Width1},
-    {"parity", Op::Checker, Shape::Width1},
+    {"parity", Op::Checker, Shape::Width1}, {"crackle", Op::Crackle, Shape::Width1},
     {"fbm", Op::Fbm, Shape::WidthOct}, {"turbulence", Op::Turbulence, Shape::WidthOct},
     // Special: argument handling of their own.
     {"min", Op::Min, Shape::Special}, {"max", Op::Max, Shape::Special},
@@ -97,7 +97,10 @@ constexpr VmFn kVm[] = {
     {"radians", Op::Mul, Shape::Special}, {"degrees", Op::Mul, Shape::Special},
     {"log2", Op::Log, Shape::Special}, {"log10", Op::Log, Shape::Special},
     {"ramp", Op::Ramp, Shape::Special}, {"texture", Op::Texture, Shape::Special},
+    {"texture_alpha", Op::TextureAlpha, Shape::Special},
     {"random", Op::Hash, Shape::Special}, {"at", Op::Mov, Shape::Special},
+    {"dturbulence", Op::DTurbulence, Shape::Special}, {"polygon", Op::Polygon, Shape::Special},
+    {"metaballs", Op::Metaballs, Shape::Special},
 };
 
 const VmFn* vmFn(const std::string& name) {
@@ -146,6 +149,8 @@ private:
     std::vector<glm::vec3> m_consts;
     std::vector<pathtrace::Ramp> m_ramps;
     std::vector<std::shared_ptr<const pathtrace::Image>> m_images;
+    std::vector<std::vector<glm::vec4>>      m_polygons;
+    std::vector<std::vector<pathtrace::Ball>> m_balls;
     std::vector<Frame>   m_frames;
     int                  m_temps  = 0;
     int                  m_params = 0;
@@ -210,10 +215,50 @@ private:
     std::shared_ptr<const pathtrace::Func> finish(int resultReg, int resultWidth) {
         auto f = std::make_shared<pathtrace::Func>();
         const int C = static_cast<int>(m_consts.size());
-        const auto map = [C](int r) { return r < 0 ? -r - 1 : C + r; };
+        // Every expression was given a register of its own; most of them are
+        // read once and never again. The code only jumps forwards, so a
+        // register is needed from the first instruction that touches it to the
+        // last, and after that its place can hold another: a texture of a
+        // thousand steps gets by with a few dozen.
+        const int none = static_cast<int>(m_code.size());
+        std::vector<int> first(static_cast<std::size_t>(m_temps), none), last(static_cast<std::size_t>(m_temps), -1),
+                         slot(static_cast<std::size_t>(m_temps), -1);
+        const auto touch = [&](int r, int pc) {
+            if (r < 0 || r >= m_temps) return;
+            first[static_cast<std::size_t>(r)] = std::min(first[static_cast<std::size_t>(r)], pc);
+            last[static_cast<std::size_t>(r)]  = std::max(last[static_cast<std::size_t>(r)], pc);
+        };
+        for (int pc = 0; pc < none; ++pc) {
+            const RawIns& r = m_code[static_cast<std::size_t>(pc)];
+            touch(r.dst, pc); touch(r.a, pc); touch(r.b, pc); touch(r.c, pc);
+        }
+        touch(resultReg, none);
+        std::vector<int> order;
+        for (int r = 0; r < m_temps; ++r) {
+            if (r < m_params) slot[static_cast<std::size_t>(r)] = r;   // where the caller puts them
+            else if (last[static_cast<std::size_t>(r)] >= 0) order.push_back(r);
+        }
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return first[static_cast<std::size_t>(a)] < first[static_cast<std::size_t>(b)];
+        });
+        std::vector<int> freeAt;   // slot - params -> the instruction it is in use until
+        int slots = m_params;
+        for (int r : order) {
+            const std::size_t ri = static_cast<std::size_t>(r);
+            std::size_t k = 0;
+            while (k < freeAt.size() && freeAt[k] >= first[ri]) ++k;
+            if (k == freeAt.size()) freeAt.push_back(0);
+            freeAt[k] = last[ri];
+            slot[ri] = m_params + static_cast<int>(k);
+            slots = std::max(slots, slot[ri] + 1);
+        }
+        const auto map = [&](int r) {
+            if (r < 0) return -r - 1;
+            return C + std::max(0, r < m_temps ? slot[static_cast<std::size_t>(r)] : 0);
+        };
         f->consts = m_consts;
         f->params = m_params;
-        f->registers = C + m_temps;
+        f->registers = C + std::max(slots, 1);
         if (f->registers > pathtrace::Func::kMaxRegisters)
             throw Error(m_loc, "this function is too big to compile (" + std::to_string(f->registers) +
                                    " registers; the limit is " +
@@ -231,6 +276,8 @@ private:
         }
         f->result = map(resultReg);
         f->resultWidth = resultWidth;
+        f->polygons = std::move(m_polygons);
+        f->balls    = std::move(m_balls);
         f->ramps  = std::move(m_ramps);
         f->images = std::move(m_images);
         ++m_in.compiled;
@@ -543,14 +590,16 @@ private:
             const int rt = regOf(t, loc);
             return regOperand(emit(Op::Ramp, rt, 0, 0, static_cast<int>(m_ramps.size() - 1)), 3);
         }
-        if (name == "texture") {
+        if (name == "texture" || name == "texture_alpha") {
             const Operand& img = A(0, "image");
             Operand uv = A(1, "uv");
             if (!img.known || img.val.t != T::Image)
-                throw Error(loc, "texture() wants an image from load_image()");
+                throw Error(loc, name + "() wants an image from load_image()");
             m_images.push_back(std::static_pointer_cast<const pathtrace::Image>(img.val.p));
             const int ru = regOf(uv, loc);
-            return regOperand(emit(Op::Texture, ru, 0, 0, static_cast<int>(m_images.size() - 1)), 3);
+            const bool alpha = name == "texture_alpha";
+            return regOperand(emit(alpha ? Op::TextureAlpha : Op::Texture, ru, 0, 0, static_cast<int>(m_images.size() - 1)),
+                              alpha ? 1 : 3);
         }
         if (name == "random") {
             // As the interpreter's random(): the hash of the seed, nudged.
@@ -569,6 +618,36 @@ private:
             Operand l = lo ? *lo : knownOf(Value::num(0.0));
             Operand u = hi ? *hi : knownOf(Value::num(1.0));
             return regOperand(emit(Op::Mix, regOf(l, loc), regOf(u, loc), h), 1);
+        }
+        if (name == "polygon") {
+            Operand q = A(0, "p");
+            const Operand& pts = A(1, "points");
+            if (!pts.known) throw Error(loc, "polygon(): the corners must be known before the render");
+            m_polygons.push_back(polygonEdges(pts.val, loc));
+            const int r = regOf(q, loc);
+            return regOperand(emit(Op::Polygon, r, 0, 0, static_cast<int>(m_polygons.size() - 1)), 1);
+        }
+        if (name == "metaballs") {
+            Operand p = A(0, "p");
+            const Operand& parts = A(1, "parts");
+            if (!parts.known) throw Error(loc, "metaballs(): the parts must be known before the render");
+            m_balls.push_back(metaballParts(parts.val, loc));
+            const int r = regOf(p, loc);
+            return regOperand(emit(Op::Metaballs, r, 0, 0, static_cast<int>(m_balls.size() - 1)), 1);
+        }
+        if (name == "dturbulence") {
+            Operand p = A(0, "p");
+            const auto known = [&](std::size_t i, const char* n, double def) {
+                const Operand* o = argOpt(pos, named, i, n);
+                if (!o) return def;
+                if (!o->known || o->val.t != T::Num)
+                    throw Error(loc, std::string("dturbulence(): ") + n + " must be a number known before the render");
+                return o->val.v[0];
+            };
+            const glm::dvec3 k(known(1, "octaves", 6.0), known(2, "omega", 0.5), known(3, "lambda", 2.0));
+            Operand ko = knownOf(Value::vec(k));
+            const int rp = regOf(p, loc);
+            return regOperand(emit(Op::DTurbulence, rp, regOf(ko, loc), 0, p.width), 3);
         }
         if (name == "at") {
             const Operand& c = A(0, "pattern");

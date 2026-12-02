@@ -125,7 +125,9 @@ int main(int argc, char** argv) {
 
     // The compiler's own words go to stderr when a stage fails.
     const std::string vs = readFile(shDir / "sky.vert");
-    const fitzel::Shader march = fitzel::Shader::fromSource(vs, readFile(shDir / "volfog.frag"));
+    // Through the engine's reader: volfog.frag #includes cubeface.glsl.
+    const fitzel::Shader march =
+        fitzel::Shader::fromSource(vs, fitzel::Shader::readSource((shDir / "volfog.frag").generic_string()));
     if (!march.isValid()) { std::printf("[FAIL] march (sky.vert + volfog.frag)\n"); return 1; }
     const fitzel::Shader compose = fitzel::Shader::fromSource(vs, kComposeFrag);
     if (!compose.isValid()) { std::printf("[FAIL] compose\n"); return 1; }

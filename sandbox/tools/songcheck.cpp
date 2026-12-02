@@ -16,6 +16,7 @@
 //   - a song survives JSON, and its notes a MIDI file, both ways;
 //   - a bounce is as long as the song plus its tail.
 //   build/linux/bin/songcheck [--wav demo.wav]   (the demo song, bounced)
+//   build/linux/bin/songcheck --bounce song.json out.wav [project]   (a project's song)
 //   build/linux/bin/songcheck --plugin BS-1 [--wav out.wav]
 //   build/linux/bin/songcheck --bench      (what a full arrangement costs a block)
 // The second form plays a few bars through an installed VST3 instrument (by
@@ -28,6 +29,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -754,8 +756,53 @@ int playPlugin(const std::string& name, const std::string& wavOut) {
     return ok && pk > 1e-3f && finite(v) ? 0 : 1;
 }
 
+// --bounce song.json out.wav [project]: a song of a project, offline, as the
+// Song Player plays it -- its patches from <project>/content/patches, its sound
+// clips from <project>/content/sounds (the project defaults to the folder the
+// song's content/songs sits in). Prints peak and loudness.
+int bounceSong(const std::string& songPath, const std::string& wavOut, std::string project) {
+    std::ifstream f(songPath, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    Song song;
+    std::string err;
+    if (!Song::fromJson(text, song, &err)) {
+        std::printf("bounce: %s: %s\n", songPath.c_str(), err.c_str());
+        return 1;
+    }
+    if (project.empty()) project = fs::absolute(songPath).parent_path().parent_path().parent_path().string();
+    Files files;
+    files.patch = [project](const std::string& n) {
+        return fs::path(n).is_absolute() ? n : (fs::path(project) / "content" / "patches" / (n + ".json")).string();
+    };
+    files.sound = [project](const std::string& n) {
+        return fs::path(n).is_absolute() ? n : (fs::path(project) / "content" / "sounds" / n).string();
+    };
+    fitzel::SampleData out;
+    const bool ok = Engine::render(song, files, 48000.0, out, &err, 3.0);
+    if (!ok || !err.empty()) std::printf("bounce: %s\n", err.c_str());
+    double sq = 0.0;
+    float  pk = 0.0f;
+    for (float v : out.samples) {
+        sq += static_cast<double>(v) * v;
+        pk = std::max(pk, std::fabs(v));
+    }
+    const double rms = out.samples.empty() ? 0.0 : std::sqrt(sq / static_cast<double>(out.samples.size()));
+    std::printf("bounce: %.2f s, peak %.3f (%.1f dBFS), rms %.1f dBFS\n", out.seconds(), pk,
+                20.0 * std::log10(std::max(pk, 1e-9f)), 20.0 * std::log10(std::max(rms, 1e-9)));
+    std::string werr;
+    if (!fitzel::saveWav(wavOut, out, fitzel::WavFormat::Float32, &werr)) {
+        std::printf("bounce: %s\n", werr.c_str());
+        return 1;
+    }
+    std::printf("wrote %s\n", wavOut.c_str());
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     std::string wavOut, plugin;
+    for (int i = 1; i + 2 < argc; ++i)
+        if (std::string(argv[i]) == "--bounce")
+            return bounceSong(argv[i + 1], argv[i + 2], i + 3 < argc ? argv[i + 3] : "");
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--wav") wavOut = argv[i + 1];
         if (std::string(argv[i]) == "--plugin") plugin = argv[i + 1];

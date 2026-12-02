@@ -125,6 +125,16 @@ void CameraSystem::update(const std::vector<Entity>& entities, float dt) {
         }
         m_shots.erase(e.id);       // ...and the other way round
 
+        if (cc->mode == CameraComponent::Rts) {
+            // RTS: the eye hangs off a point on the ground that the keyboard
+            // moves (see rts()). It stands on its own -- a parent would be one
+            // more thing moving the shot that nobody is steering.
+            m_pose[e.id] = rts(e.id, entities, e, *cc, dt);
+            m_chase.erase(e.id);
+            continue;
+        }
+        m_rts.erase(e.id);   // switched to another mode: the next RTS opens fresh
+
         if (cc->mode == CameraComponent::Cockpit) {
             // Cockpit: BOLTED to the parent. Where the entity sits and how it is
             // turned in the parent's frame is the whole shot -- no easing, no
@@ -210,6 +220,9 @@ void CameraSystem::update(const std::vector<Entity>& entities, float dt) {
     // ...and an orbit camera that went away comes back on its authored angle.
     for (auto it = m_orbit.begin(); it != m_orbit.end();)
         it = (m_pose.count(it->first) == 0) ? m_orbit.erase(it) : std::next(it);
+    // ...and an RTS camera on its opening shot.
+    for (auto it = m_rts.begin(); it != m_rts.end();)
+        it = (m_pose.count(it->first) == 0) ? m_rts.erase(it) : std::next(it);
     // A script's framing lasts one frame: asked for again, or gone.
     m_frame = OrbitFrame{};
 }
@@ -279,6 +292,218 @@ Pose CameraSystem::orbit(int key, const Entity& target, const FollowShot& shot,
     const glm::vec3 d = pivot - eye;
     p.front = glm::length(d) > 1e-4f ? glm::normalize(d) : glm::vec3(0.0f, 0.0f, 1.0f);
     p.up    = wUp;
+    return p;
+}
+
+namespace {
+
+// The RTS view's limits, whatever the tilt and the zoom ask for: not flat along
+// the ground (the far half of the picture would be sky and fog), not past
+// straight down (the view would flip over).
+constexpr float kRtsPitchLo = 0.14f;   // ~8 degrees
+constexpr float kRtsPitchHi = 1.54f;   // ~88 degrees
+// One wheel notch brings the eye this much closer (and the other way, further).
+constexpr float kRtsZoomStep = 0.85f;
+
+// The pitch the zoom gives by itself: close in the view leans toward the
+// horizon and shows the houses' fronts, far out it looks down on the map. Over
+// the LOG of the distance, because a zoom is felt as a ratio -- 20 to 40 m is as
+// big a step as 200 to 400 m -- and a straight line in metres would do all its
+// tilting in the first few notches out.
+float rtsZoomPitch(const CameraComponent& cc, float dist) {
+    const float lo = std::log(glm::max(cc.rtsMinDist, 0.5f));
+    const float hi = std::log(glm::max(cc.rtsMaxDist, cc.rtsMinDist + 0.5f));
+    const float t  = glm::smoothstep(lo, hi, std::log(glm::max(dist, 0.5f)));
+    return glm::radians(glm::mix(cc.rtsPitchNear, cc.rtsPitchFar, t));
+}
+
+// The focus kept on the map (see CameraComponent::rtsMapSize).
+glm::vec2 rtsOnMap(const CameraComponent& cc, glm::vec2 f) {
+    if (cc.rtsMapSize <= 0.0f) return f;
+    const glm::vec2 c(cc.rtsMapX, cc.rtsMapZ);
+    const glm::vec2 h(cc.rtsMapSize * 0.5f);
+    return glm::clamp(f, c - h, c + h);
+}
+
+} // namespace
+
+void CameraSystem::rtsInput(int id, const RtsInput& in) {
+    if (id < 0) return;
+    RtsInput& p = m_rts[id].pending;
+    p.pan  += in.pan;
+    p.zoom += in.zoom;
+    p.turn += in.turn;
+    p.tilt += in.tilt;
+    p.home  = p.home || in.home;
+}
+
+bool CameraSystem::rtsView(int id, RtsView& out) const {
+    const auto it = m_rts.find(id);
+    if (it == m_rts.end() || !it->second.seeded || m_pose.count(id) == 0) return false;
+    const Rts& r = it->second;
+    out.focus = glm::vec3(r.want.focus.x, groundAt(r.want.focus.x, r.want.focus.y),
+                          r.want.focus.y);
+    out.dist  = r.want.dist;
+    out.yaw   = r.want.yaw;
+    out.pitch = r.wantPitch;
+    return true;
+}
+
+bool CameraSystem::rtsFocus(int id, float x, float z, float dist, float yaw) {
+    if (id < 0) return false;
+    Rts& r = m_rts[id];
+    r.go      = true;
+    r.goFocus = glm::vec2(x, z);
+    r.goDist  = dist;
+    r.goTurn  = !std::isnan(yaw);
+    r.goYaw   = r.goTurn ? yaw : 0.0f;
+    return true;
+}
+
+Pose CameraSystem::rts(int key, const std::vector<Entity>& entities, const Entity& e,
+                       const CameraComponent& cc, float dt) {
+    Rts& r = m_rts[key];
+    // Where the camera stands and looks, composed from its LOCAL transform here
+    // and now rather than read off the cached world values -- those are written
+    // by the scene-graph resolve, which has not run yet for a scene that is still
+    // loading in, and an opening shot taken from them sat on the world origin.
+    Pose authored;
+    poseFrom(liveWorld(entities, e), authored);
+    if (r.seeded && !r.steered &&
+        (glm::length(authored.position - r.seedPos) > 1e-3f ||
+         glm::length(authored.front - r.seedFront) > 1e-4f))
+        r.seeded = false;
+    const float minD = glm::max(cc.rtsMinDist, 0.5f);
+    const float maxD = glm::max(cc.rtsMaxDist, minD);
+    // The ground under the focus, over a footprint the size of a few percent of
+    // the view rather than at one point: a kerb, a ditch or a single grid cell
+    // must not bob the whole picture as the focus slides over it.
+    const auto footprint = [&](glm::vec2 f, float dist) {
+        const float rr = glm::max(dist * 0.08f, 1.0f);
+        return (2.0f * groundAt(f.x, f.y) + groundAt(f.x + rr, f.y) +
+                groundAt(f.x - rr, f.y) + groundAt(f.x, f.y + rr) +
+                groundAt(f.x, f.y - rr)) / 6.0f;
+    };
+
+    if (!r.seeded) {
+        // The opening shot, read off where the camera is put and how it is
+        // aimed (the static camera's reading of the transform): the focus is
+        // where its view meets the ground, the zoom the distance to there, and
+        // whatever the authored pitch has over the zoom's own becomes the tilt
+        // -- so the first frame of Play is the frame "Align to view" took.
+        const glm::vec3 eye   = authored.position;
+        const glm::vec3 front = authored.front;
+        r.seedPos   = eye;
+        r.seedFront = front;
+        r.steered   = false;
+        RtsShot s;
+        s.yaw = (front.x * front.x + front.z * front.z > 1e-8f)
+                    ? std::atan2(-front.x, -front.z) : 0.0f;
+        // March the view ray down to the ground, then halve the last step until
+        // the hit is centimetres exact. Far enough to find the ground from the
+        // furthest zoom at a shallow angle; a ray that misses (aimed at the
+        // horizon, as a camera dropped from the Add menu is) is no shot at all.
+        bool hit = false;
+        glm::vec3 at = eye;
+        if (front.y < -0.02f) {
+            const float reach = maxD * 3.0f;
+            constexpr int kSteps = 256;
+            float prev = 0.0f;
+            for (int i = 1; i <= kSteps && !hit; ++i) {
+                const float t = reach * static_cast<float>(i) / kSteps;
+                const glm::vec3 p = eye + front * t;
+                if (p.y > groundAt(p.x, p.z)) { prev = t; continue; }
+                float a = prev, b = t;
+                for (int k = 0; k < 24; ++k) {
+                    const float m = 0.5f * (a + b);
+                    const glm::vec3 pm = eye + front * m;
+                    (pm.y <= groundAt(pm.x, pm.z) ? b : a) = m;
+                }
+                at  = eye + front * b;
+                hit = true;
+            }
+        }
+        if (hit) {
+            s.focus = glm::vec2(at.x, at.z);
+            s.dist  = glm::clamp(glm::length(at - eye), minD, maxD);
+            s.tilt  = std::asin(glm::clamp(-front.y, -1.0f, 1.0f)) - rtsZoomPitch(cc, s.dist);
+        } else {
+            // ...so it opens on the ground under itself, half-way through its
+            // zoom (half-way by ratio, as the zoom is felt), at the zoom's tilt.
+            s.focus = glm::vec2(eye.x, eye.z);
+            s.dist  = std::sqrt(minD * maxD);
+            s.tilt  = 0.0f;
+        }
+        s.focus  = rtsOnMap(cc, s.focus);
+        r.want   = r.now = r.home = s;
+        r.ground = footprint(s.focus, s.dist);
+        r.seeded = true;
+    }
+
+    // A script's jump (rtsFocus) first, then the keyboard on top of it.
+    if (r.go) {
+        r.steered    = true;
+        r.want.focus = r.goFocus;
+        if (r.goDist > 0.0f) r.want.dist = r.goDist;
+        if (r.goTurn) r.want.yaw = r.goYaw;
+        r.go = false;
+    }
+    const RtsInput in = r.pending;
+    r.pending = RtsInput{};
+    if (in.pan != glm::vec2(0.0f) || in.zoom != 0.0f || in.turn != 0.0f ||
+        in.tilt != 0.0f || in.home)
+        r.steered = true;
+    if (in.home) r.want = r.home;
+    r.want.dist = glm::clamp(r.want.dist * std::pow(kRtsZoomStep, in.zoom), minD, maxD);
+    r.want.yaw  = std::remainder(r.want.yaw - in.turn, glm::two_pi<float>());
+    // The tilt is kept inside what the limits leave over the zoom's own pitch at
+    // the zoom it is going to, so leaning past the limit does not wind up a
+    // reserve the next zoom would suddenly spend.
+    const float zoomPitch = rtsZoomPitch(cc, r.want.dist);
+    r.want.tilt = glm::clamp(r.want.tilt + in.tilt, kRtsPitchLo - zoomPitch,
+                             kRtsPitchHi - zoomPitch);
+    r.wantPitch = zoomPitch + r.want.tilt;
+    // The pan, in the heading that is ON SCREEN (the eased one): forward is away
+    // from the eye along the ground, right is the picture's right. Its speed
+    // grows with the distance being SEEN, so one second of a held key crosses
+    // about the same share of the picture at any zoom.
+    {
+        const float y = r.now.yaw;
+        const glm::vec2 right(std::cos(y), -std::sin(y));
+        const glm::vec2 fwd(-std::sin(y), -std::cos(y));
+        r.want.focus += (right * in.pan.x + fwd * in.pan.y) *
+                        (glm::max(cc.rtsPanSpeed, 0.0f) * r.now.dist);
+    }
+    r.want.focus = rtsOnMap(cc, r.want.focus);
+
+    // Ease what is on screen toward where it is going -- by the same fraction
+    // per second at any frame rate (see the note on update()). The zoom eases
+    // over its log for the reason the pitch curve does; the heading the short
+    // way round.
+    const float a = 1.0f - std::exp(-glm::max(cc.rtsSmooth, 0.0f) * glm::max(dt, 0.0f));
+    r.now.focus += (r.want.focus - r.now.focus) * a;
+    r.now.dist = std::exp(glm::mix(std::log(r.now.dist), std::log(r.want.dist), a));
+    r.now.yaw  = std::remainder(
+        r.now.yaw + std::remainder(r.want.yaw - r.now.yaw, glm::two_pi<float>()) * a,
+        glm::two_pi<float>());
+    r.now.tilt += (r.want.tilt - r.now.tilt) * a;
+    r.ground   += (footprint(r.now.focus, r.now.dist) - r.ground) * a;
+
+    Pose p;
+    p.fov = cc.fov;
+    const float pitch = glm::clamp(rtsZoomPitch(cc, r.now.dist) + r.now.tilt,
+                                   kRtsPitchLo, kRtsPitchHi);
+    const glm::vec3 pivot(r.now.focus.x, r.ground, r.now.focus.y);
+    const float cp = std::cos(pitch);
+    glm::vec3 eye = pivot + r.now.dist * glm::vec3(cp * std::sin(r.now.yaw), std::sin(pitch),
+                                                   cp * std::cos(r.now.yaw));
+    // A ridge behind a low, close view must not have the eye inside it: it rises
+    // over the hill and looks down at the focus from there.
+    eye.y = glm::max(eye.y, groundAt(eye.x, eye.z) + glm::max(2.0f, 0.05f * r.now.dist));
+    p.position = eye;
+    const glm::vec3 d = pivot - eye;
+    p.front = glm::length(d) > 1e-4f ? glm::normalize(d) : glm::vec3(0.0f, -1.0f, 0.0f);
+    p.up    = glm::vec3(0.0f, 1.0f, 0.0f);
     return p;
 }
 
@@ -396,6 +621,7 @@ bool CameraSystem::pose(int id, Pose& out) const {
 void CameraSystem::reset() {
     m_chase.clear();
     m_orbit.clear();
+    m_rts.clear();
     m_pose.clear();
     m_shots.clear();
 }

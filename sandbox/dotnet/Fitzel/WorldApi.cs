@@ -223,12 +223,50 @@ namespace Fitzel
         /// <summary>The view's own depth of field again.</summary>
         public static void ResetFocus() => Call("game", "setFocus");
 
+        /// <summary>The tilt-shift miniature look on or off for this Play.</summary>
+        public static void SetTiltShift(bool on) => Call("game", "setTiltShift", on);
+
+        /// <summary>The tilt-shift look with its sharp band at `position` (0 bottom .. 1 top of the picture).</summary>
+        public static void SetTiltShift(bool on, float position) => Call("game", "setTiltShift", on, position);
+
+        /// <summary>The scene's own tilt-shift setting again.</summary>
+        public static void ResetTiltShift() => Call("game", "setTiltShift");
+
         /// <summary>
         /// Frame the orbit camera differently for this frame (aiming over the shoulder):
         /// weight 0..1, distance from the pivot, pivot side/up offsets, field of view (0 = keep).
         /// </summary>
         public static void OrbitFrame(float weight, float distance, float side, float up, float fov = 0f) =>
             Call("game", "orbitFrame", weight, distance, side, up, fov);
+
+        /// <summary>Where an RTS camera looks: the point on the ground, the distance to it, the heading
+        /// (degrees, 0 = +X, 90 = +Z) and the degrees below the horizon.</summary>
+        public struct RtsView
+        {
+            public Vector3 Focus;
+            public float Distance, Yaw, Pitch;
+        }
+
+        /// <summary>The strategy view while an RTS camera is the view, else null.</summary>
+        public static RtsView? Rts
+        {
+            get
+            {
+                var r = Call("game", "rtsCamera");
+                if (IsNil(r, 0)) return null;
+                return new RtsView
+                {
+                    Focus = new Vector3(Num(r, 0), Num(r, 1), Num(r, 2)),
+                    Distance = Num(r, 3), Yaw = Num(r, 4), Pitch = Num(r, 5),
+                };
+            }
+        }
+
+        /// <summary>Glide the RTS view to look at (x, z) -- the minimap click, the jump to a unit.
+        /// distance &lt; 0 keeps the zoom, no yaw keeps the heading. False when the view is not one.</summary>
+        public static bool RtsFocus(float x, float z, float distance = -1f, float? yaw = null) =>
+            yaw.HasValue ? Bool(Call("game", "rtsFocus", x, z, distance, yaw.Value), 0)
+                         : Bool(Call("game", "rtsFocus", x, z, distance), 0);
     }
 
     public static unsafe partial class Input

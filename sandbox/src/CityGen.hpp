@@ -213,6 +213,8 @@ struct Batch {
     // Drawn into the shadow maps. Off when every Extra in it said so (a
     // sign's lettering, flat on a plate that already casts the shadow).
     bool castsShadow = true;
+    // The chunk it was merged under (the key the pieces and extras carried).
+    int  chunk = 0;
 };
 
 // The generated city.

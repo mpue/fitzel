@@ -1,6 +1,7 @@
 #include "LightGrid.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -12,7 +13,10 @@
 namespace lightgrid {
 namespace {
 
-const char kMagic[6] = {'F', 'G', 'R', 'I', 'D', '1'};
+// FGRID2 adds each probe's reach. A FGRID1 file still loads, as probes that see
+// everything -- lit exactly as before reach existed, until it is baked again.
+const char kMagic[6]   = {'F', 'G', 'R', 'I', 'D', '2'};
+const char kMagicV1[6] = {'F', 'G', 'R', 'I', 'D', '1'};
 
 } // namespace
 
@@ -38,6 +42,27 @@ std::vector<float> Grid::channel(int c) const {
     return out;
 }
 
+std::vector<float> Grid::reach() const {
+    const glm::vec3 cell = (hi - lo) / glm::vec3(static_cast<float>(nx),
+                                                 static_cast<float>(ny),
+                                                 static_cast<float>(nz));
+    auto steps = [](float metres, float cellSize) {
+        return std::round(std::clamp(metres / std::max(cellSize, 1e-4f), 0.0f, 1.0f) * 31.0f);
+    };
+    std::vector<float> out(static_cast<std::size_t>(count()) * 4, 0.0f);
+    for (int i = 0; i < count(); ++i) {
+        const pathtrace::ProbeSh& p = probes[static_cast<std::size_t>(i)];
+        const std::size_t o = static_cast<std::size_t>(i) * 4;
+        for (int a = 0; a < 3; ++a)
+            out[o + a] = steps(p.reachNeg[a], cell[a]) + 32.0f * steps(p.reachPos[a], cell[a]);
+        // Buried: fillBuried has given it its neighbours' light by now, but it
+        // still stands inside a wall, and neither side of that wall is its side.
+        const glm::vec3 most = glm::max(p.reachNeg, p.reachPos);
+        out[o + 3] = std::max(most.x, std::max(most.y, most.z)) > 0.0f ? 1.0f : 0.0f;
+    }
+    return out;
+}
+
 bool save(const Grid& grid, const std::filesystem::path& file) {
     if (!grid.valid()) return false;
     std::error_code ec;
@@ -51,8 +76,10 @@ bool save(const Grid& grid, const std::filesystem::path& file) {
     out.write(reinterpret_cast<const char*>(&grid.lo), sizeof(glm::vec3));
     out.write(reinterpret_cast<const char*>(&grid.hi), sizeof(glm::vec3));
     for (const pathtrace::ProbeSh& p : grid.probes) {
-        const float v[12] = {p.sh0.x, p.sh0.y, p.sh0.z, p.shX.x, p.shX.y, p.shX.z,
-                             p.shY.x, p.shY.y, p.shY.z, p.shZ.x, p.shZ.y, p.shZ.z};
+        const float v[18] = {p.sh0.x, p.sh0.y, p.sh0.z, p.shX.x, p.shX.y, p.shX.z,
+                             p.shY.x, p.shY.y, p.shY.z, p.shZ.x, p.shZ.y, p.shZ.z,
+                             p.reachNeg.x, p.reachNeg.y, p.reachNeg.z,
+                             p.reachPos.x, p.reachPos.y, p.reachPos.z};
         out.write(reinterpret_cast<const char*>(v), sizeof(v));
     }
     return static_cast<bool>(out);
@@ -74,7 +101,8 @@ bool load(Grid& grid, const std::filesystem::path& file) {
 
     char magic[sizeof(kMagic)] = {};
     if (!take(magic, sizeof(magic))) return false;
-    if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0) return false;
+    const bool withReach = std::memcmp(magic, kMagic, sizeof(kMagic)) == 0;
+    if (!withReach && std::memcmp(magic, kMagicV1, sizeof(kMagicV1)) != 0) return false;
 
     int dims[3] = {0, 0, 0};
     if (!take(dims, sizeof(dims))) return false;
@@ -88,12 +116,16 @@ bool load(Grid& grid, const std::filesystem::path& file) {
     if (!take(&g.lo, sizeof(glm::vec3)) || !take(&g.hi, sizeof(glm::vec3))) return false;
     g.probes.resize(static_cast<std::size_t>(g.count()));
     for (pathtrace::ProbeSh& p : g.probes) {
-        float v[12] = {};
-        if (!take(v, sizeof(v))) return false;
+        float v[18] = {};
+        if (!take(v, (withReach ? 18 : 12) * sizeof(float))) return false;
         p.sh0 = {v[0], v[1], v[2]};
         p.shX = {v[3], v[4], v[5]};
         p.shY = {v[6], v[7], v[8]};
         p.shZ = {v[9], v[10], v[11]};
+        if (withReach) {
+            p.reachNeg = {v[12], v[13], v[14]};
+            p.reachPos = {v[15], v[16], v[17]};
+        }
         p.valid = true;
     }
     grid = std::move(g);
@@ -113,28 +145,31 @@ void Runtime::upload() {
     }
 #ifdef __EMSCRIPTEN__
     // The browser's lit shader has room for one volume (FITZEL_WEB): the three
-    // channels go into tex[0] one after another along z -- R, then G, then B --
-    // which, GL's texel order being x fastest and z slowest, is just the three
-    // arrays end to end.
+    // channels and the reach go into tex[0] one after another along z -- R, G,
+    // B, reach -- which, GL's texel order being x fastest and z slowest, is just
+    // the four arrays end to end.
     std::vector<float> all;
-    for (int c = 0; c < 3; ++c) {
-        const std::vector<float> ch = grid.channel(c);
+    for (int c = 0; c < 4; ++c) {
+        const std::vector<float> ch = c < 3 ? grid.channel(c) : grid.reach();
         all.insert(all.end(), ch.begin(), ch.end());
     }
-    tex[0] = fitzel::Texture3D::create(grid.nx, grid.ny, grid.nz * 3, all);
+    tex[0] = fitzel::Texture3D::create(grid.nx, grid.ny, grid.nz * 4, all);
     tex[1] = fitzel::Texture3D{};
     tex[2] = fitzel::Texture3D{};
+    tex[3] = fitzel::Texture3D{};
 #else
     for (int c = 0; c < 3; ++c)
         tex[c] = fitzel::Texture3D::create(grid.nx, grid.ny, grid.nz,
                                            grid.channel(c));
+    tex[3] = fitzel::Texture3D::create(grid.nx, grid.ny, grid.nz, grid.reach());
 #endif
 }
 
 void Runtime::apply(fitzel::Renderer& renderer) const {
     const bool on = enabled && grid.valid() && tex[0].isValid();
     renderer.setLightGrid(on ? &tex[0] : nullptr, on ? &tex[1] : nullptr,
-                          on ? &tex[2] : nullptr, grid.lo, grid.hi, intensity);
+                          on ? &tex[2] : nullptr, on ? &tex[3] : nullptr,
+                          grid.lo, grid.hi, intensity);
 }
 
 void Runtime::syncTo(const std::filesystem::path& scenePath,

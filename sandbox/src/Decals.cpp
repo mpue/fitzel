@@ -63,15 +63,31 @@ std::unordered_set<int> swinging(const std::vector<Entity>& entities) {
     return out;
 }
 
-// May this object receive a decal at all?
-bool receives(const Entity& e, const Receivers& who, const std::unordered_set<int>& moving) {
-    if (!who.objects || !e.activeInHierarchy || e.id == who.skip) return false;
-    if (who.only >= 0 ? e.id != who.only : moving.count(e.id) > 0) return false;
+// What an object is that lets it take a decal, wherever it stands.
+bool canReceive(const Entity& e) {
+    if (!e.activeInHierarchy) return false;
     if (e.type == EntityType::Sun || e.type == EntityType::Light || e.type == EntityType::Empty) return false;
     if (e.components.get<DecalComponent>()) return false;
     if (const auto* ph = e.components.get<PhysicsComponent>(); ph && ph->dynamic) return false;
     return e.components.get<MeshComponent>() || e.components.get<ModelComponent>() ||
            isSolidPrimitive(e.type);
+}
+
+// May this object receive a decal at all?
+bool receives(const Entity& e, const Receivers& who, const std::unordered_set<int>& moving) {
+    if (!who.objects || e.id == who.skip) return false;
+    if (who.only >= 0 ? e.id != who.only : moving.count(e.id) > 0) return false;
+    return canReceive(e);
+}
+
+// The objects `who` lets receive, out of all of them.
+std::vector<const Entity*> receiversOf(const std::vector<Entity>& entities, const Receivers& who) {
+    std::vector<const Entity*> out;
+    if (!who.objects) return out;
+    const std::unordered_set<int> moving = swinging(entities);
+    for (const Entity& e : entities)
+        if (receives(e, who, moving)) out.push_back(&e);
+    return out;
 }
 
 // A solid never made editable draws as its primitive: the same shape the editor
@@ -146,8 +162,12 @@ fitzel::MeshData project(const glm::mat4& boxToWorld, const std::vector<Tri>& tr
     return out;
 }
 
-void gather(const std::vector<Entity>& entities, ModelLibrary& models, const HeightFn& terrain,
-            const glm::mat4& boxToWorld, const Receivers& who, std::vector<Tri>& out) {
+namespace {
+
+// gather() and signature() over a list already sifted by receives(): the placed
+// decals share one list a frame instead of each sifting the whole scene again.
+void gatherFrom(const std::vector<const Entity*>& list, ModelLibrary& models, const HeightFn& terrain,
+                const glm::mat4& boxToWorld, const Receivers& who, std::vector<Tri>& out) {
     glm::vec3 lo, hi;
     worldBox(boxToWorld, lo, hi);
     auto inBox = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) {
@@ -166,9 +186,9 @@ void gather(const std::vector<Entity>& entities, ModelLibrary& models, const Hei
                 if (inBox(a, b, c)) out.push_back({a, b, c});
             }
     };
-    const std::unordered_set<int> moving = swinging(entities);
-    for (const Entity& e : entities) {
-        if (!receives(e, who, moving) || !overlaps(lo, hi, e.center, glm::length(e.half) * 1.01f)) continue;
+    for (const Entity* ep : list) {
+        const Entity& e = *ep;
+        if (!overlaps(lo, hi, e.center, glm::length(e.half) * 1.01f)) continue;
         // Gone as a whole (a glass sheet shot out): nothing left to receive.
         if (who.hole && !e.components.get<ModelComponent>() && who.hole(e.id, e.center)) continue;
         if (const auto* mc = e.components.get<MeshComponent>()) {
@@ -216,30 +236,52 @@ void gather(const std::vector<Entity>& entities, ModelLibrary& models, const Hei
     }
 }
 
-std::uint64_t signature(const std::vector<Entity>& entities, ModelLibrary& models, const glm::mat4& boxToWorld,
-                        const Receivers& who) {
+// One receiver's share of a signature: where it stands, how big, which mesh.
+std::uint64_t receiverSig(std::uint64_t h, const Entity& e, const ModelComponent* mdl, const LoadedModel* lm) {
+    h = mixIn(h, e.id);
+    h = mixIn(h, e.center);
+    h = mixIn(h, e.rotation);
+    h = mixIn(h, e.half);
+    h = mixIn(h, e.type);
+    if (const auto* mc = e.components.get<MeshComponent>()) h = mixIn(h, modifiers::shown(e, *mc).revision);
+    else if (mdl) {
+        h = mixIn(h, mdl->modelId);
+        h = mixIn(h, lm ? lm->meshTris.size() : std::size_t(0));
+    }
+    return h;
+}
+
+std::uint64_t signatureOf(const std::vector<const Entity*>& list, ModelLibrary& models,
+                          const glm::mat4& boxToWorld, const Receivers& who) {
     glm::vec3 lo, hi;
     worldBox(boxToWorld, lo, hi);
     std::uint64_t h = 1469598103934665603ull;
     h = mixIn(h, boxToWorld);
     h = mixIn(h, who.objects);
     h = mixIn(h, who.terrain);
-    const std::unordered_set<int> moving = swinging(entities);
-    for (const Entity& e : entities) {
-        if (!receives(e, who, moving) || !overlaps(lo, hi, e.center, glm::length(e.half) * 1.01f)) continue;
-        h = mixIn(h, e.id);
-        h = mixIn(h, e.center);
-        h = mixIn(h, e.rotation);
-        h = mixIn(h, e.half);
-        h = mixIn(h, e.type);
-        if (const auto* mc = e.components.get<MeshComponent>()) h = mixIn(h, modifiers::shown(e, *mc).revision);
-        else if (const auto* mdl = e.components.get<ModelComponent>()) {
-            h = mixIn(h, mdl->modelId);
-            const LoadedModel* lm = models.byId(mdl->modelId);
-            h = mixIn(h, lm ? lm->meshTris.size() : std::size_t(0));
-        }
+    for (const Entity* ep : list) {
+        const Entity& e = *ep;
+        if (!overlaps(lo, hi, e.center, glm::length(e.half) * 1.01f)) continue;
+        // A figure playing its animation receives nothing (gather): its walking
+        // through the box is no reason to cut again.
+        const auto* mdl = e.components.get<ModelComponent>();
+        const LoadedModel* lm = mdl ? models.byId(mdl->modelId) : nullptr;
+        if (lm && lm->animated) continue;
+        h = receiverSig(h, e, mdl, lm);
     }
     return h;
+}
+
+} // namespace
+
+void gather(const std::vector<Entity>& entities, ModelLibrary& models, const HeightFn& terrain,
+            const glm::mat4& boxToWorld, const Receivers& who, std::vector<Tri>& out) {
+    gatherFrom(receiversOf(entities, who), models, terrain, boxToWorld, who, out);
+}
+
+std::uint64_t signature(const std::vector<Entity>& entities, ModelLibrary& models, const glm::mat4& boxToWorld,
+                        const Receivers& who) {
+    return signatureOf(receiversOf(entities, who), models, boxToWorld, who);
 }
 
 glm::mat4 boxAt(const glm::vec3& pos, const glm::vec3& normal, float size, float spinDeg, float aspect) {
@@ -310,6 +352,17 @@ System::~System() = default;
 
 void System::update(const std::vector<Entity>& entities, ModelLibrary& models, const HeightFn& terrain) {
     for (auto& [id, p] : m_placed) p.seen = false;
+    // What may receive, sifted once for all of them: a decal is never among it,
+    // so no decal has to be left out of it on its own (Receivers::skip).
+    std::vector<const Entity*> still;
+    bool any = false;
+    for (const Entity& e : entities)
+        if (e.components.get<DecalComponent>() && e.activeInHierarchy) { any = true; break; }
+    if (any) {
+        Receivers all;
+        still = receiversOf(entities, all);
+    }
+    const std::vector<const Entity*> none;
     for (const Entity& e : entities) {
         const auto* dc = e.components.get<DecalComponent>();
         if (!dc || !e.activeInHierarchy) continue;
@@ -318,16 +371,58 @@ void System::update(const std::vector<Entity>& entities, ModelLibrary& models, c
         who.objects = dc->onObjects;
         who.terrain = dc->onTerrain && static_cast<bool>(terrain);
         who.skip    = e.id;
-        std::uint64_t sig = signature(entities, models, box, who);
+        const std::vector<const Entity*>& list = who.objects ? still : none;
+        std::uint64_t sig = signatureOf(list, models, box, who);
         sig = mixIn(sig, dc->lift);
         sig = mixIn(sig, dc->maxAngle);
         Placed& p = m_placed[e.id];
         p.seen = true;
         if (p.sig == sig) continue;
         p.sig = sig;
-        std::vector<Tri> tris;
-        gather(entities, models, terrain, box, who, tris);
-        const fitzel::MeshData md = project(box, tris, dc->lift, dc->maxAngle);
+        // Cut again only what changed: each receiver's piece is kept with the
+        // signature it was cut at, so a chair rocking on a floor's dust cuts the
+        // chair again, not the whole house round it.
+        std::uint64_t boxSig = mixIn(1469598103934665603ull, box);
+        boxSig = mixIn(boxSig, dc->lift);
+        boxSig = mixIn(boxSig, dc->maxAngle);
+        glm::vec3 lo, hi;
+        worldBox(box, lo, hi);
+        std::unordered_map<int, Piece> pieces;
+        auto cut = [&](int key, std::uint64_t pieceSig, const std::vector<const Entity*>& from, const Receivers& by,
+                       const HeightFn& ground) {
+            const auto old = p.pieces.find(key);
+            if (old != p.pieces.end() && old->second.sig == pieceSig) {
+                pieces.emplace(key, std::move(old->second));
+                return;
+            }
+            std::vector<Tri> tris;
+            gatherFrom(from, models, ground, box, by, tris);
+            pieces.emplace(key, Piece{pieceSig, project(box, tris, dc->lift, dc->maxAngle)});
+        };
+        Receivers solo = who;
+        solo.terrain = false;
+        std::vector<const Entity*> one(1);
+        for (const Entity* q : list) {
+            if (!overlaps(lo, hi, q->center, glm::length(q->half) * 1.01f)) continue;
+            const auto* mdl = q->components.get<ModelComponent>();
+            const LoadedModel* lm = mdl ? models.byId(mdl->modelId) : nullptr;
+            if (lm && lm->animated) continue;
+            one[0] = q;
+            cut(q->id, receiverSig(boxSig, *q, mdl, lm), one, solo, HeightFn{});
+        }
+        // The ground: cut again when the box moves (it is not in the signature).
+        if (who.terrain) {
+            Receivers ground = who;
+            ground.objects = false;
+            cut(-1, boxSig, {}, ground, terrain);
+        }
+        p.pieces = std::move(pieces);
+        fitzel::MeshData md;
+        for (const auto& [id, piece] : p.pieces) {
+            const auto base = static_cast<std::uint32_t>(md.vertices.size());
+            md.vertices.insert(md.vertices.end(), piece.md.vertices.begin(), piece.md.vertices.end());
+            for (std::uint32_t i : piece.md.indices) md.indices.push_back(base + i);
+        }
         p.has = !md.indices.empty();
         if (p.has) p.mesh = fitzel::Mesh::create(md);
     }

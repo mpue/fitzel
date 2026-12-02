@@ -17,15 +17,8 @@ uniform sampler2D uBloomTex; // pre-blurred bloom pyramid (half res, already
 uniform float uBloom;       // bloom intensity
 uniform float uRays;        // god-ray intensity
 
-uniform sampler2D uAO;      // screen-space ambient occlusion (already denoised)
-uniform float uAoStrength;
-// Sun-aware AO (see main()): the share of a sunlit surface's light that is
-// ambient, the direction towards the sun, and the pane's inverse view-proj.
-uniform float uAoSunlitShare;   // 1 = old behaviour (occlude everything)
-uniform vec3  uAoSunDir;
-uniform mat4  uInvViewProj;
-
-#include "sunshadow.glsl"
+// (Ambient occlusion is already in uHdr: aoapply.frag lays it on before the
+// temporal resolve, so TAA averages it with the rest of the frame.)
 
 // Depth of field (distance blur toward the background).
 uniform sampler2D uDepth;
@@ -57,6 +50,11 @@ uniform float uComicLine;       // ink line width, pixels at 1080 lines
 uniform float uComicDetail;     // 0 .. 1: lines from colour edges, not only shape
 uniform float uComicHalftone;   // 0 .. 1: printed dots in the shadows
 uniform vec2  uComicJitter;     // TAA's offset this frame, in UV (0 without TAA)
+
+// Tilt-shift (tiltshift.frag blurred uHdr before this pass). uTiltShift 0 = off.
+uniform float uTiltShift;       // 1 while the blur ran
+uniform float uTiltColour;      // 0 .. 1: the toy colours of a miniature
+#include "tiltshift.glsl"
 
 // Integer hash (PCG3D, Jarzynski & Olano 2020) for the dither and the grain.
 // It used to be fract(sin(dot(pixel, k)) * 43758): with pixel coordinates the
@@ -316,6 +314,10 @@ float comicDepth(vec2 uv) { return linearDepth(uv + uComicJitter); }
 float comicLogLuma(vec2 uv) { return log2(luma(texture(uHdr, uv).rgb) + 0.02); }
 
 vec3 comic(vec3 col, vec2 uv) {
+    // How far the tilt-shift blurred this pixel: the ink is drawn from the
+    // sharp depth, and the band seams of a blur are contour lines, not shading.
+    float blurred = uTiltShift > 0.0 ? tiltCoc(uv) : 0.0;
+
     // line width in pixels of THIS picture, so the ink is as thick at 4K as at 1080p
     float res = max(1.0, 1.0 / (uTexel.y * 1080.0));
     vec2  o   = uTexel * uComicLine * res;
@@ -359,7 +361,8 @@ vec3 comic(vec3 col, vec2 uv) {
     float ls = l * exp2(lh - lh0);               // this pixel's brightness, smoothed
     float n  = max(uComicLevels, 2.0);
     float fb = ls * n;
-    float q  = (floor(fb) + smoothstep(0.40, 0.60, fract(fb))) / n;
+    float seam = 0.1 + 0.4 * blurred;            // fully blurred: no steps at all
+    float q  = (floor(fb) + smoothstep(0.5 - seam, 0.5 + seam, fract(fb))) / n;
     vec3  cel = col * (max(q, 0.03) / max(ls, 1e-3));
     cel = mix(col, clamp(cel, 0.0, 1.0), 0.9);
     float lc = luma(cel);
@@ -376,35 +379,26 @@ vec3 comic(vec3 col, vec2 uv) {
         cel *= 1.0 - dotv * 0.75 * uComicHalftone;
     }
 
+    // gone as soon as the blur is wider than a stroke (a third of the way out)
+    ink *= 1.0 - smoothstep(0.0, 0.3, blurred);
     cel = mix(cel, vec3(0.02, 0.015, 0.025), clamp(ink, 0.0, 1.0) * 0.95);
     return mix(col, cel, clamp(uComic, 0.0, 1.0));
+}
+
+// --- Tilt-shift colours ---------------------------------------------------------
+// A model railway is painted: louder colours and more contrast than the world
+// it copies, which is half of why a tilt-shift photograph reads as a miniature.
+// Saturation, then an S-curve around mid grey (smoothstep's), on the graded
+// display values.
+vec3 toyColours(vec3 c, float k) {
+    c = mix(vec3(luma(c)), c, 1.0 + 0.8 * k);
+    c = clamp(c, 0.0, 1.0);
+    return mix(c, c * c * (3.0 - 2.0 * c), 0.6 * k);
 }
 
 void main() {
     vec2 uv  = vNdc * 0.5 + 0.5;
     vec3 hdr = dofColor(uv);
-
-    // Ambient occlusion darkens creases/valleys. Already denoised by the
-    // depth-aware blur pass, so one bilinear tap is all it takes here.
-    //
-    // It is applied to the finished picture, but what it describes is how much
-    // SKY a point sees -- and in full sun the sky is a small part of what lights
-    // it. Darkening everything by it is what put grey halos into sunlit corners
-    // and made a bright day look dirty. So the strength follows the sun: where
-    // the cascades say the sun reaches, only the ambient's share of the light
-    // (uAoSunlitShare) is occluded; in shade, all of it.
-    float aoStrength = uAoStrength;
-    if (uAoSunlitShare < 0.999 && uAoStrength > 0.0) {
-        float d = texture(uDepth, uv).r;
-        if (d < 1.0) {
-            vec4 wp = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
-            wp /= wp.w;
-            float sunlit = 1.0 - sunShadow(wp.xyz, normalize(uAoSunDir), 2.0);
-            aoStrength *= mix(1.0, uAoSunlitShare, sunlit);
-        }
-    }
-    float ao = mix(1.0, texture(uAO, uv).r, aoStrength);
-    hdr *= ao;
 
     // Bloom: the pyramid pass did the work (threshold, downsample, tent
     // upsample); this is just its result, filtered up to full res.
@@ -465,6 +459,7 @@ void main() {
 
     col = tonemapCurve(col * uExposure * autoExposure());
     col = colorGrade(col);
+    if (uTiltColour > 0.0) col = toyColours(col, uTiltColour);
     if (uComic > 0.0) col = comic(col, uv);
 
     // Lens vignette: the natural fall-off of light towards the corners of a

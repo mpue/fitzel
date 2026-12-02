@@ -682,6 +682,14 @@ bool button(const char* id, Icon icon, const char* tip, bool enabled, bool activ
 
 bool buttonSized(const char* id, Icon icon, const char* tip, bool enabled, bool active,
                  ImVec2 bsz) {
+    const Painter paint = [](ImDrawList* dl, int which, ImVec2 c, float r, ImU32 col) {
+        draw(dl, static_cast<Icon>(which), c, r, col);
+    };
+    return buttonPainted(id, paint, static_cast<int>(icon), tip, enabled, active, bsz);
+}
+
+bool buttonPainted(const char* id, Painter paint, int which, const char* tip, bool enabled,
+                   bool active, ImVec2 bsz) {
     ImGui::PushID(id);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     if (active) {
@@ -700,8 +708,8 @@ bool buttonSized(const char* id, Icon icon, const char* tip, bool enabled, bool 
     const ImU32 col = !enabled ? ImGui::GetColorU32(ImGuiCol_TextDisabled)
                       : active ? kAccent
                                : ImGui::GetColorU32(ImGuiCol_Text);
-    draw(ImGui::GetWindowDrawList(), icon, ImVec2(p0.x + bsz.x * 0.5f, p0.y + bsz.y * 0.5f),
-         std::min(bsz.x, bsz.y) * 0.32f, col);
+    paint(ImGui::GetWindowDrawList(), which, ImVec2(p0.x + bsz.x * 0.5f, p0.y + bsz.y * 0.5f),
+          std::min(bsz.x, bsz.y) * 0.32f, col);
     ImGui::PopID();
     return clicked && enabled;
 }

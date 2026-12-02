@@ -203,6 +203,30 @@ ScriptMaterialEdit readMaterialEdit(lua_State* L, int t) {
     ed.texture          = optStr(L, t, "texture");
     ed.normalMap        = optStr(L, t, "normalMap");
     ed.emissionMap      = optStr(L, t, "emissionMap");
+    // shaderValues = { uGlow = 2, uTint = {1, 0.5, 0.2} }: the custom shader's parameters.
+    lua_getfield(L, t, "shaderValues");
+    if (lua_istable(L, -1)) {
+        const int sv = lua_gettop(L);
+        lua_pushnil(L);
+        while (lua_next(L, sv) != 0) {
+            if (lua_type(L, -2) == LUA_TSTRING) {
+                const std::string key = lua_tostring(L, -2);
+                if (lua_type(L, -1) == LUA_TNUMBER) {
+                    ed.shaderValues[key] = glm::vec4(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 0.0f, 0.0f);
+                } else if (lua_istable(L, -1)) {
+                    glm::vec4 v(0.0f);
+                    for (int i = 0; i < 4; ++i) {
+                        lua_rawgeti(L, -1, i + 1);
+                        if (lua_isnumber(L, -1)) v[i] = static_cast<float>(lua_tonumber(L, -1));
+                        lua_pop(L, 1);
+                    }
+                    ed.shaderValues[key] = v;
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
     return ed;
 }
 
@@ -1829,6 +1853,30 @@ int l_castRay(lua_State* L) {
     lua_pushnumber(L, hit.dist);
     return 8;
 }
+// rtsCamera() -> x, y, z, dist, yaw, pitch -- where the RTS view looks (nil
+// when the view is not an RTS camera); yaw/pitch in degrees
+int l_rtsCamera(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    glm::vec3 f(0.0f);
+    float dist = 0.0f, yaw = 0.0f, pitch = 0.0f;
+    if (!h || !h->rtsCamera || !h->rtsCamera(f, dist, yaw, pitch)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushnumber(L, f.x); lua_pushnumber(L, f.y); lua_pushnumber(L, f.z);
+    lua_pushnumber(L, dist); lua_pushnumber(L, yaw); lua_pushnumber(L, pitch);
+    return 6;
+}
+// rtsFocus(x, z [, dist [, yaw]]) -> bool -- send the RTS view there (eased)
+int l_rtsFocus(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const float x    = num(L, 1);
+    const float z    = num(L, 2);
+    const float dist = optNum(L, 3, -1.0f);
+    const float yaw  = lua_isnoneornil(L, 4) ? std::nanf("") : num(L, 4);
+    lua_pushboolean(L, h && h->rtsFocus && h->rtsFocus(x, z, dist, yaw));
+    return 1;
+}
 // orbitFrame(weight, dist, side, up, fov) -- this frame only; 0 keeps a value
 int l_orbitFrame(lua_State* L) {
     ScriptHost* h = hostOf(L);
@@ -2098,6 +2146,35 @@ int l_setPose(lua_State* L) {
         list.push_back({static_cast<int>(num(i)), b});
     }
     lua_pushboolean(L, h && h->setPose && h->setPose(figure, list));
+    return 1;
+}
+// game.push(figure, bone, x, y, z, vx, vy, vz [, joints [, frequency, damping, maxAngle, lag]])
+//   -> ok: the bone struck at world point x, y, z, that point to move at vx, vy, vz
+//   (units / s). `joints` ("lShldrBend, lForearmBend:0.5, lHand"; nil or "" = the bone
+//   and the two above it) give way and swing back to the pose (BonePush.hpp).
+int l_push(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const int   figure = static_cast<int>(luaL_checkinteger(L, 1));
+    const char* bone   = luaL_checkstring(L, 2);
+    const glm::vec3 at{static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)),
+                       static_cast<float>(luaL_checknumber(L, 5))};
+    const glm::vec3 vel{static_cast<float>(luaL_checknumber(L, 6)), static_cast<float>(luaL_checknumber(L, 7)),
+                        static_cast<float>(luaL_checknumber(L, 8))};
+    const char* joints    = luaL_optstring(L, 9, "");
+    const float frequency = static_cast<float>(luaL_optnumber(L, 10, 1.5));
+    const float damping   = static_cast<float>(luaL_optnumber(L, 11, 0.35));
+    const float maxAngle  = static_cast<float>(luaL_optnumber(L, 12, 45.0));
+    const float lag       = static_cast<float>(luaL_optnumber(L, 13, 0.35));
+    lua_pushboolean(L, h && h->push && h->push(figure, bone, at, vel, joints, frequency, damping, maxAngle, lag));
+    return 1;
+}
+// game.pushAngle(figure [, bone]) -> degrees: how far a pushed figure is off its
+// pose now -- the bone, or the most any joint is. 0 at rest.
+int l_pushAngle(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const int   figure = static_cast<int>(luaL_checkinteger(L, 1));
+    const char* bone   = luaL_optstring(L, 2, "");
+    lua_pushnumber(L, h && h->pushAngle ? h->pushAngle(figure, bone) : 0.0f);
     return 1;
 }
 // game.boneScale(figure, bone, s) -> ok: the bone and all it carries, scaled
@@ -2514,6 +2591,52 @@ int l_setComic(lua_State* L) {
     if (h && h->setComic) h->setComic(mode);
     return 0;
 }
+// game.setTiltShift(true / false [, position]) -- or game.setTiltShift() for the
+// scene's own look again. position 0 puts the sharp band at the bottom of the
+// picture, 1 at the top.
+int l_setTiltShift(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const int mode = lua_isnoneornil(L, 1) ? -1 : (lua_toboolean(L, 1) ? 1 : 0);
+    const float center = lua_isnoneornil(L, 2)
+        ? -1.0f : std::clamp(static_cast<float>(luaL_checknumber(L, 2)), 0.0f, 1.0f);
+    if (h && h->setTiltShift) h->setTiltShift(mode, center);
+    return 0;
+}
+// game.postShader(name, { uFlash = 0.5, uTint = {1, 0.5, 0.2}, enabled = true })
+// -- parameters of a post shader in the scene's stack, for this Play; true when
+// the stack has a shader of that name. Values not given keep what they were.
+int l_postShader(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const std::string name = luaL_checkstring(L, 1);
+    std::map<std::string, glm::vec4> values;
+    int enabled = -1;
+    if (lua_istable(L, 2)) {
+        lua_pushnil(L);
+        while (lua_next(L, 2) != 0) {
+            if (lua_type(L, -2) == LUA_TSTRING) {
+                const std::string key = lua_tostring(L, -2);
+                if (key == "enabled") {
+                    enabled = lua_toboolean(L, -1) ? 1 : 0;
+                } else if (lua_type(L, -1) == LUA_TNUMBER) {
+                    values[key] = glm::vec4(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 0.0f, 0.0f);
+                } else if (lua_type(L, -1) == LUA_TBOOLEAN) {
+                    values[key] = glm::vec4(lua_toboolean(L, -1) ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+                } else if (lua_istable(L, -1)) {
+                    glm::vec4 v(0.0f);
+                    for (int i = 0; i < 4; ++i) {
+                        lua_rawgeti(L, -1, i + 1);
+                        if (lua_isnumber(L, -1)) v[i] = static_cast<float>(lua_tonumber(L, -1));
+                        lua_pop(L, 1);
+                    }
+                    values[key] = v;
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pushboolean(L, h && h->postShader && h->postShader(name, values, enabled));
+    return 1;
+}
 // game.lensSplash{ x, y, size, aspect, angle, amount, image, dry, drops } -- see ScriptHost.
 int l_lensSplash(lua_State* L) {
     ScriptHost* h = hostOf(L);
@@ -2721,6 +2844,7 @@ void ScriptSystem::installApi() {
     fn("dayLength", l_dayLength);     fn("setDayLength", l_setDayLength);
     fn("streetLamps", l_streetLamps); fn("setStreetLamps", l_setStreetLamps);
     fn("orbitFrame", l_orbitFrame);   fn("emit", l_emit);
+    fn("rtsCamera", l_rtsCamera);     fn("rtsFocus", l_rtsFocus);
     fn("door", l_door);
     fn("teleport", l_teleport);
     fn("toWorld", l_toWorld);
@@ -2733,6 +2857,7 @@ void ScriptSystem::installApi() {
     fn("attach", l_attach);           fn("detach", l_detach);
     fn("boneScale", l_boneScale);    fn("rayFigure", l_rayFigure);
     fn("skeleton", l_skeleton);      fn("setPose", l_setPose);
+    fn("push", l_push);              fn("pushAngle", l_pushAngle);
     fn("wound", l_wound);
     fn("sever", l_sever);            fn("severPiece", l_severPiece);
     fn("loadScene", l_loadScene);     fn("restart", l_restart);
@@ -2746,6 +2871,8 @@ void ScriptSystem::installApi() {
     fn("setStageWorld", l_setStageWorld);
     fn("setFocus", l_setFocus);
     fn("setComic", l_setComic);
+    fn("setTiltShift", l_setTiltShift);
+    fn("postShader", l_postShader);
     fn("lensSplash", l_lensSplash);  fn("lensClear", l_lensClear);
     fn("lensWipe", l_lensWipe);
     fn("lensColor", l_lensColor);

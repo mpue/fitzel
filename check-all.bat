@@ -77,6 +77,12 @@ set /a RAN=0
 
 REM --- Die Pruefungen: Exit-Code hat eine Bedeutung -------------------------
 call :run shadercheck
+REM  customshadercheck: eigene Shader -- jede Vorlage, jeder Graph-Knoten, Fehlerzeilen,
+REM  Parameter, eine gezeichnete Kugel und ein Post-Pass (auch mit FITZEL_RHI=vulkan).
+call :run customshadercheck
+REM  shadergraphcanvascheck: Node-Leinwand und Code-Editor des Shader-Editors mit
+REM  simulierter Maus und Tastatur, ohne GPU.
+call :run shadergraphcanvascheck
 call :run citycheck
 REM  housecheck legt jede Haus-Vorlage aus und baut sie: Raeume im Grundriss und
 REM  erreichbar, Oeffnungen in Waenden, Treppe in der Diele, Wohnflaeche nach
@@ -207,6 +213,9 @@ call :run collidecheck
 call :run streamcheck
 call :run shotcheck
 call :run pathcheck "%OUT%"
+REM  lightgridcheck: das gebackene Licht-Grid -- Zellen wuerfelig im Budget,
+REM  Reichweite jeder Probe, ein geschlossener Raum bleibt dunkel, die Datei.
+call :run lightgridcheck
 REM  gpucheck haelt den GPU-Pfadtracer gegen den CPU-Tracer: dieselbe Szene,
 REM  derselbe Beschleuniger, zwei Renderer. Auf einer Maschine ohne OpenGL 4.3
 REM  meldet es sich als uebersprungen und faellt NICHT durch -- dort rechnet

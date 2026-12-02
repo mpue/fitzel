@@ -1,0 +1,256 @@
+// POV-Ray, in Strahl: the patterns, waves and turbulence of POV-Ray's
+// textures, the f_* functions of its functions.inc, and the solids it has and
+// Strahl has not -- for scenes imported from POV-Ray (strahl scene.pov, or
+// Open in the Strahl window), whose scripts start with import "povray".
+// Ordinary Strahl: usable in any script.
+//
+// The shapes are POV-Ray's -- marble's bands across x, wood's rings around z,
+// a hexagon's side of one unit -- and so are the statistics: how much a noise
+// varies, how far a turbulence moves a point, how steep a normal gets were
+// measured in POV-Ray 3.7. The noise itself is Strahl's, so a stone's veins
+// run as they do there, not where they do there.
+
+// --- Colours -------------------------------------------------------------------
+// A colour in linear light, as POV-Ray computes with (assumed_gamma 1), for
+// the tracer, which reads the colours it is given as sRGB.
+fn srgb(c) = pow(max(c, 0), 1 / 2.2)
+// The same for a surface, which cannot give back more light than it gets.
+fn pov_albedo(c) = pow(clamp(c, 0, 1), 1 / 2.2)
+// The tint of what shows through a pigment that filters and transmits.
+fn pov_through(c, filter, transmit) = (c * filter + transmit) / max(filter + transmit, 0.0001)
+// The grey POV-Ray reads from a colour (.gray).
+fn pov_gray(c) = 0.297 * c.x + 0.589 * c.y + 0.114 * c.z
+
+// int() and mod() as POV-Ray has them: towards zero.
+fn pov_int(x) = sign(x) * floor(abs(x))
+fn pov_fmod(a, b) = a - b * pov_int(a / b)
+
+// --- Noise ---------------------------------------------------------------------
+// POV-Ray's noise: about 0..1, a half on average.
+fn pov_noise(p) = 0.51 + 0.472 * noise(p * 0.8)
+
+// The turbulence marble and agate are bent by: noise summed over octaves, each
+// `lambda` times finer and `omega` times weaker.
+fn pov_turbulence(p, octaves = 6, omega = 0.5, lambda = 2) {
+    let v = 0.515 + 0.918 * noise(p)
+    let l = lambda
+    let o = omega
+    for i in 1..octaves {
+        v += o * (0.515 + 0.918 * noise(p * l))
+        l = l * lambda
+        o = o * omega
+    }
+    v
+}
+
+// turbulence <x, y, z>: the point a pattern is looked up at, moved by vector
+// noise -- what makes a gradient's bands or a crackle's cells wander.
+fn pov_warp(p, amount, octaves = 6, omega = 0.5, lambda = 2) =
+    p + amount * 0.965 * dturbulence(p, octaves, omega, lambda)
+
+// --- What happens to a pattern's value before its colour map ------------------
+// warp { repeat }: the space in slabs of `width` along an axis, each the same
+// as the first but moved by `offset` and, every second one, mirrored in `flip`.
+fn pov_repeat(p, axis, width, offset, flip) {
+    let k = floor(dot(p, axis) / width)
+    let q = p - axis * (k * width) + offset * k
+    mix(q, axis * width - q, mod(k, 2) * min(abs(flip), 1))
+}
+
+// A value past 0..1 wrapped back into it: fmod by 1.00001, so 1 stays 1.
+fn pov_wrap(v) = v - 1.00001 * floor(v / 1.00001)
+fn pov_triangle_wave(v) = 1 - abs(2 * v - 1)
+fn pov_sine_wave(v) = 0.5 + 0.5 * sin(v * 360)
+fn pov_scallop_wave(v) = abs(sin(v * 180))
+fn pov_cubic_wave(v) = v * v * (3 - 2 * v)
+
+// --- Patterns: a value at a point ----------------------------------------------
+// Marble: bands across x, bent by turbulence (a triangle wave by default).
+fn pov_marble(p, turb = 0, octaves = 6, omega = 0.5, lambda = 2) =
+    p.x + turb * pov_turbulence(p, octaves, omega, lambda)
+// Wood: rings around the z axis, bent by turbulence.
+fn pov_wood(p, turb = [0, 0, 0], octaves = 6, omega = 0.5, lambda = 2) {
+    let d = 0.965 * dturbulence(p, octaves, omega, lambda)
+    let a = p.x + sin((p.x + d.x) * turb.x * 360)
+    let b = p.y + sin((p.y + d.y) * turb.y * 360)
+    sqrt(a * a + b * b)
+}
+// Agate: layered bands along z, folded by its own turbulence.
+fn pov_agate(p, turb = 1) =
+    pow(clamp(0.5 * (sin((1.3 * turb * pov_turbulence(p) + 1.1 * p.z) * 360) + 1), 0, 1), 0.77)
+// Granite: grains of noise over six octaves.
+fn pov_granite(p) {
+    let v = 0
+    let f = 4
+    let a = 2.1
+    for i in 0..6 {
+        v += a * abs(0.5 - pov_noise(p * f))
+        f = f * 2
+        a = a * 0.5
+    }
+    // Its bright end is rare there: what stars and flecks are made of.
+    min(v * (0.945 - 0.075 * v * v), 1)
+}
+// Leopard: round spots on a regular grid.
+fn pov_leopard(p) {
+    let s = (sin(degrees(p.x)) + sin(degrees(p.y)) + sin(degrees(p.z))) / 3
+    s * s
+}
+fn pov_spherical(p) = max(0, 1 - length(p))
+fn pov_cylindrical(p) = max(0, 1 - length(p.xz))
+fn pov_planar(p) = max(0, 1 - abs(p.y))
+fn pov_boxed(p) = max(0, 1 - max(abs(p.x), abs(p.y), abs(p.z)))
+// Radial: around the y axis, once per turn, 1 at the x axis.
+fn pov_radial(p) = 1 - mod(atan2(p.z, p.x), 360) / 360
+// Cells: one value per unit cube.
+fn pov_cells(p) = hash(floor(p))
+// Crackle: the cells' borders (form <-1, 1, 0>), another mix of the distances
+// to the nearest and the second nearest seed, or one value per cell.
+fn pov_crackle(p, form = [-1, 1, 0]) {
+    let f1 = voronoi(p)
+    clamp(form.x * f1 + form.y * (f1 + crackle(p)), 0, 1)
+}
+fn pov_crackle_solid(p) = 0.28 + 0.44 * cell_id(p)
+fn pov_wrinkles(p) = 0.16 + turbulence(p * 0.6, 8)
+fn pov_dents(p) = pow(pov_noise(p), 3)
+// Ripples and waves: rings spreading from a few points near the origin.
+fn pov_ripples(p) =
+    0.5 + (sin(distance(p, [0.31, 0.11, -0.42]) * 360) + sin(distance(p, [-0.57, 0.2, 0.18]) * 360) +
+           sin(distance(p, [0.12, -0.33, 0.51]) * 360)) / 11
+fn pov_waves(p) =
+    0.5 + (sin(distance(p, [7.3, 1.1, -5.4]) * 110) + sin(distance(p, [-9.6, 2.2, 1.8]) * 137) +
+           sin(distance(p, [2.1, -3.3, 8.5]) * 171)) / 10
+// Quilted: a cushion in every unit cube.
+fn pov_quilted(p) {
+    let d = length(fract(p) - 0.5)
+    min(d * d * (1.15 + d * (0.36 * d - 1.13)), 1)
+}
+// A spiral of `arms` arms around the z axis (a triangle wave by default).
+fn pov_spiral(p, arms = 1) = length(p.xy) + p.z + arms * (atan2(p.y, p.x) / 360 + 0.25)
+
+// --- Patterns that choose between a few things ----------------------------------
+// Hexagons of side 1 in the x-z plane: 0, 1 or 2, no two alike side by side.
+fn pov_hexagon(p) {
+    let w = 1.7320508
+    let ka = floor(p.z / w + 0.5)
+    let kb = floor(p.z / w)
+    let a = [p.x - 3 * floor(p.x / 3 + 0.5), p.z - w * ka]
+    let b = [p.x - 3 * (floor(p.x / 3) + 0.5), p.z - w * (kb + 0.5)]
+    if dot(a, a) <= dot(b, b) { mod(ka, 3) } else { mod(kb + 2, 3) }
+}
+// Squares in x and z, in fours: 0 to 3.
+fn pov_square(p) {
+    let i = mod(floor(p.x + 0.000001), 2)
+    if mod(floor(p.z + 0.000001), 2) < 0.5 { 3 - 3 * i } else { 2 - i }
+}
+// Triangles of edge 1 in x and z, in sixes: 0 to 5.
+fn pov_triangular(p) {
+    let v = p.z / 0.8660254
+    let u = p.x - 0.5 * v
+    let k = floor(u) + 1 - floor(v)
+    if fract(u) + fract(v) < 1 { 2 * mod(k, 3) } else { 2 * mod(-k, 3) + 1 }
+}
+// Bricks of `size` with `mortar` between them: 0 in the mortar, 1 in a brick.
+fn pov_brick(p, size = [8, 3, 4.5], mortar = 0.5) {
+    let q = (p + mortar) / size
+    let m = mortar / size
+    let even = step(0.5, fract(q.y * 0.5))
+    step(m.y, fract(q.y)) * step(m.x, fract(q.x + 0.5 * even)) * step(m.z, fract(q.z + 0.5 - 0.5 * even))
+}
+
+// The middle of the picture element a uv lies in: an image_map without interpolate.
+// (A hair on: a face lying exactly on the picture's edge is on one side of it.)
+fn pov_texel(uv, size) = (floor(uv * size + 0.001) + 0.5) / size
+
+// --- The functions of functions.inc ------------------------------------------------
+// Called as POV-Ray calls them, f(x, y, z, parameters...), angles in radians.
+fn f_sphere(x, y, z, r) = sqrt(x * x + y * y + z * z) - r
+fn f_r(x, y, z) = sqrt(x * x + y * y + z * z)
+fn f_th(x, y, z) = radians(atan2(x, z))
+fn f_ph(x, y, z) = radians(atan2(sqrt(x * x + z * z), y))
+fn f_torus(x, y, z, major, minor) = length([length([x, z]) - major, y]) - minor
+fn f_ellipsoid(x, y, z, a, b, c) = length([x * a, y * b, z * c])
+fn f_rounded_box(x, y, z, r, sx, sy, sz) {
+    let q = abs([x, y, z]) - ([sx, sy, sz] - r)
+    length(max(q, 0)) + min(max(q.x, q.y, q.z), 0) - r
+}
+fn f_superellipsoid(x, y, z, e, n) =
+    1 - pow(pow(pow(abs(x), 2 / e) + pow(abs(y), 2 / e), e / n) + pow(abs(z), 2 / n), n / 2)
+fn f_paraboloid(x, y, z, k) = -k * (x * x - y + z * z)
+fn f_noise3d(x, y, z) = pov_noise([x, y, z])
+fn f_snoise3d(x, y, z) = 2 * pov_noise([x, y, z]) - 1
+fn f_noise_generator(x, y, z, generator) = pov_noise([x, y, z])
+fn f_helix1(x, y, z, strands, period, minor, major, shape, cross_section, rotation) {
+    let pitch = tau / period
+    let gap = pitch / strands
+    let dy = mod(y - pitch * (atan2(x, z) / 360 + 0.25 * strands) + gap / 2, gap) - gap / 2
+    length([length([x, z]) - major, dy]) - minor
+}
+fn f_ridged_mf(x, y, z, h, lacunarity, octaves, offset, gain, generator) {
+    let s = 0
+    let p = [x, y, z]
+    let a = 1
+    for i in 0..6 {
+        let n = offset - abs(noise(p * lacunarity ^ i))
+        s += a * n * n
+        a = a * lacunarity ^ (0 - h)
+    }
+    s
+}
+fn f_hetero_mf(x, y, z, h, lacunarity, octaves, offset, t, generator) {
+    let s = offset + noise([x, y, z])
+    let a = lacunarity ^ (0 - h)
+    for i in 1..6 {
+        s += (noise([x, y, z] * lacunarity ^ i) + offset) * a * s
+        a = a * lacunarity ^ (0 - h)
+    }
+    s
+}
+
+// --- Solids POV-Ray has and Strahl has not, as distance fields --------------------
+// A prism: polygons in the x-z plane (polygon()'s rings), swept along y.
+fn pov_prism(p, rings, y0, y1) {
+    let d = polygon(p.xz, rings)
+    let h = abs(p.y - (y0 + y1) / 2) - abs(y1 - y0) / 2
+    min(max(d, h), 0) + length([max(d, 0), max(h, 0)])
+}
+// A conic_sweep prism: the polygons as they are at height 1, shrinking to a
+// point at height 0.
+fn pov_cone_prism(p, rings, y0, y1) =
+    max(0.5 * abs(p.y) * polygon(p.xz / max(abs(p.y), 0.0001), rings), abs(p.y - (y0 + y1) / 2) - abs(y1 - y0) / 2)
+// A lathe or a sor: a profile of [radius, height] turned around the y axis.
+fn pov_lathe(p, rings) = polygon([length(p.xz), p.y], rings)
+// A superellipsoid, as a field about as steep as a distance.
+fn pov_superellipsoid(p, e, n) =
+    pow(pow(pow(abs(p.x), 2 / e) + pow(abs(p.y), 2 / e), e / n) + pow(abs(p.z), 2 / n), n / 2) - 1
+
+// A height field: a picture's brightness as the height (0..1) over the unit
+// square in x and z, `n` cells across; nothing below `water`.
+fn pov_height_field(file, n = 256, water = 0, smooth = true) {
+    let img = load_image(file)
+    pov_heights(fn(u, w) => texture(img, [u, w] * 0.999 + 0.0005).x, n, n, water, smooth)
+}
+
+// The same from a function of x and y, 0..1 each, as height_field { function }:
+// a picture's rows, so y = 0 is the far edge.
+fn pov_height_function(f, n = 256, m = 256, water = 0, smooth = true) =
+    pov_heights(fn(u, w) => clamp(f(u, 1 - w, 0), 0, 1), n, m, water, smooth)
+
+fn pov_heights(h, n, m, water, smooth) {
+    let vs = []
+    let fs = []
+    for j in 0..=m {
+        for i in 0..=n {
+            push(vs, [i / n, h(i / n, j / m), j / m])
+        }
+    }
+    for j in 0..m {
+        for i in 0..n {
+            let a = j * (n + 1) + i
+            if max(vs[a][1], vs[a + 1][1], vs[a + n + 1][1], vs[a + n + 2][1]) >= water {
+                push(fs, [a, a + n + 1, a + n + 2, a + 1])
+            }
+        }
+    }
+    mesh { vertices: vs, faces: fs, smooth: smooth }
+}

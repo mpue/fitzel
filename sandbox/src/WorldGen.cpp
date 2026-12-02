@@ -5,12 +5,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <future>
 #include <numeric>
 #include <queue>
 #include <random>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -654,76 +657,255 @@ void gatesOf(Town& t, const cityplan::Layout& L) {
     t.gates.push_back(0.5f * (node(bx, 0) + node(bx + 1, 0)));        t.gateDir.push_back(-L.axisZ);
 }
 
+// How far apart two places must keep, edge to edge (radius to radius): a city
+// holds the land round it as its own, a village needs only its fields. A suburb
+// stands close to the city it grew from -- that is what makes it one.
+float gapBetween(const Town& a, int ia, const Town& b, int ib) {
+    if ((a.tier == Tier::Suburb && a.parent == ib) || (b.tier == Tier::Suburb && b.parent == ia)) return 90.0f;
+    if (a.tier == Tier::Suburb && b.tier == Tier::Suburb && a.parent == b.parent) return 120.0f;
+    switch (std::max(a.tier, b.tier)) {
+    case Tier::City: return 420.0f;
+    case Tier::Town: return 320.0f;
+    default:         return 260.0f;
+    }
+}
+
+// One place of the settlement, before it has a site.
+struct Slot {
+    cityplan::Preset preset = cityplan::Preset::Village;
+    Tier  tier   = Tier::Village;
+    float scale  = 1.0f;       // against the preset's size
+    int   parent = -1;         // a suburb's city, as a slot index
+};
+
+std::vector<Slot> slotsOf(const Character& c, const Settlement& st) {
+    std::vector<Slot> slots;
+    // The cities by rank: the first as big as the urbanity says, the next
+    // smaller by the rank-size rule (the second about seven tenths of it).
+    for (int i = 0; i < st.cities; ++i) {
+        Slot s;
+        s.tier   = Tier::City;
+        s.preset = i == 0 ? st.city : c.city == cityplan::Preset::Metropolis ? cityplan::Preset::City : c.city;
+        s.scale  = i == 0 ? st.cityScale : std::max(0.5f, 0.85f * st.cityScale / std::sqrt(static_cast<float>(i + 1)));
+        slots.push_back(s);
+    }
+    for (int i = 0; i < st.suburbs && st.cities > 0; ++i) {
+        Slot s;
+        s.tier   = Tier::Suburb;
+        s.preset = cityplan::Preset::Suburb;
+        s.scale  = i < st.cities ? 0.9f : 0.75f;
+        s.parent = i % st.cities;
+        slots.push_back(s);
+    }
+    for (int i = 0; i < st.towns; ++i) {
+        Slot s;
+        s.tier   = Tier::Town;
+        s.preset = c.town;
+        s.scale  = st.townScale * std::pow(static_cast<float>(i + 1), -0.15f);
+        slots.push_back(s);
+    }
+    for (int i = 0; i < st.villages; ++i) {
+        Slot s;
+        s.tier   = Tier::Village;
+        s.preset = c.village;
+        s.scale  = glm::clamp(c.villageScale * st.villageScale, 0.35f, 1.5f);
+        slots.push_back(s);
+    }
+    return slots;
+}
+
 void planTowns(Plan& out, const Params& p, const Character& c) {
     Grid& g = out.grid;
-    if (!p.stages.towns || (c.towns <= 0 && c.villages <= 0)) return;
+    if (!p.stages.towns) return;
+    const Settlement st = settlement(c, p.size);
+    const std::vector<Slot> slots = slotsOf(c, st);
+    if (slots.empty()) return;
     const int n = g.n;
-    Sat hs, h2s, ss, wet;
-    std::vector<float> h2(g.height.size()), w(g.height.size());
+    // A village or a town keeps out of the water; a city spans its river -- the
+    // town generator bridges its streets over it and builds no house in it --
+    // as every old city does that grew from a ford. Nobody builds in the sea.
+    Sat hs, h2s, ss, wet, salt;
+    std::vector<float> h2(g.height.size()), w(g.height.size()), sw(g.height.size());
     for (std::size_t k = 0; k < g.height.size(); ++k) {
         h2[k] = g.height[k] * g.height[k];
         const bool low = out.sea && g.height[k] < out.seaLevel + 1.5f;
-        w[k] = (g.use[k] == use::River || g.use[k] == use::Sea || low) ? 1.0f : 0.0f;
+        w[k]  = (g.use[k] == use::River || g.use[k] == use::Sea || low) ? 1.0f : 0.0f;
+        sw[k] = (g.use[k] == use::Sea || low) ? 1.0f : 0.0f;
     }
-    hs.build(g.height, n); h2s.build(h2, n); ss.build(g.slope, n); wet.build(w, n);
+    hs.build(g.height, n); h2s.build(h2, n); ss.build(g.slope, n); wet.build(w, n); salt.build(sw, n);
     const std::vector<float> toRiver = distanceTo(g, [&](int k) { return g.use[static_cast<std::size_t>(k)] == use::River; });
     const std::vector<float> toSea   = distanceTo(g, [&](int k) { return g.use[static_cast<std::size_t>(k)] == use::Sea; });
-
-    struct Slot { cityplan::Preset preset; bool village; };
-    std::vector<Slot> slots;
-    for (int i = 0; i < c.towns; ++i)    slots.push_back({c.town, false});
-    for (int i = 0; i < c.villages; ++i) slots.push_back({c.village, true});
+    // Where waters meet -- a brook into the river, the river into the sea: the
+    // oldest town sites there are, a ford, a market, a harbour.
+    std::vector<glm::vec2> meets;
+    for (const River& rv : out.rivers) {
+        if (rv.points.empty()) continue;
+        if (rv.brook && rv.joins >= 0) meets.push_back(rv.points.back());
+        else if (!rv.brook && out.sea && g.heightAt(rv.points.back()) < out.seaLevel + 1.0f) meets.push_back(rv.points.back());
+    }
 
     Rng rng(p.seed ^ kPhaseTowns);
     int named = 0;
-    for (const Slot& s : slots) {
-        cityplan::Rule r;
-        cityplan::applyPreset(r, s.preset);
+    std::vector<int> placedAs(slots.size(), -1);   // slot -> index in out.towns
+    auto layoutOf = [](const Town& t) {
+        cityplan::Rule lr;
+        cityplan::applyPreset(lr, t.preset);
+        lr.grid.center = t.center;
+        lr.grid.sizeX = t.sizeX; lr.grid.sizeZ = t.sizeZ;
+        lr.grid.rotation = t.rotation;
+        lr.grid.seed = t.seed;
+        return cityplan::layout(lr, lr.grid);
+    };
+    // The site the ground offers at cell (i, j) for a place of radius-cells rw:
+    // false when it is wet, too steep or above the trees.
+    auto ground = [&](int i, int j, int rw, bool spansRiver, float& meanSlope, float& mean, float& sd) {
+        if ((spansRiver ? salt : wet).sum(i - rw, j - rw, i + rw, j + rw) > 0.5) return false;
+        meanSlope = static_cast<float>(ss.mean(i, j, rw));
+        if (meanSlope > c.siteSlope) return false;
+        const double m = hs.mean(i, j, rw);
+        const double v = std::max(h2s.mean(i, j, rw) - m * m, 0.0);
+        sd   = static_cast<float>(std::sqrt(v));
+        mean = static_cast<float>(m);
+        return !(out.treeLine > 0.0f && mean > out.treeLine - 40.0f);
+    };
+    // How far `t` at `at` would stand clear of every place so far, edge to edge,
+    // beyond the gap it owes each: < 0 is too close.
+    auto clearance = [&](const Town& t, glm::vec2 at) {
+        float e = 1e30f;
+        const int self = static_cast<int>(out.towns.size());
+        for (std::size_t q = 0; q < out.towns.size(); ++q) {
+            // A suburb keeps its own distance to its city: it was put there
+            // edge to edge, a radius would push it a field too far out.
+            if (t.tier == Tier::Suburb && static_cast<int>(q) == t.parent) continue;
+            const Town& o = out.towns[q];
+            e = std::min(e, glm::length(o.center - at) - t.radius() - o.radius() -
+                                gapBetween(t, self, o, static_cast<int>(q)));
+        }
+        return e;
+    };
+
+    for (std::size_t si = 0; si < slots.size(); ++si) {
+        Slot s = slots[si];
+        if (s.tier == Tier::Suburb && (s.parent < 0 || placedAs[static_cast<std::size_t>(s.parent)] < 0)) continue;
+        const int parent = s.tier == Tier::Suburb ? placedAs[static_cast<std::size_t>(s.parent)] : -1;
+        // The land decides how big a place can be: a city that finds no level
+        // ground for its streets is a smaller city, and with none for that
+        // either, a town -- the valley holds what it holds.
+        std::vector<float> tries;
+        switch (s.tier) {
+        case Tier::City:    tries = {1.0f, 0.82f, 0.66f, 0.52f, 0.42f}; break;
+        case Tier::Town:    tries = {1.0f, 0.82f, 0.66f, 0.54f}; break;
+        case Tier::Suburb:  tries = {1.0f, 0.8f, 0.6f}; break;
+        case Tier::Village: tries = {1.0f, 0.8f, 0.62f}; break;
+        }
+        bool demoted = false;
         Town t;
-        t.preset  = s.preset;
-        t.village = s.village;
-        const float scale = s.village ? glm::clamp(c.villageScale, 0.4f, 1.5f) : 1.0f;
-        t.sizeX   = std::min(r.grid.sizeX * scale, 0.42f * p.size);
-        t.sizeZ   = std::min(r.grid.sizeZ * scale, 0.42f * p.size);
-        const float R  = t.radius();
-        const int   rw = std::max(1, static_cast<int>(std::ceil(R / g.cell)));
-        const int   margin = rw + static_cast<int>(std::ceil(120.0f / g.cell));
-        float best = -1e30f;
-        int   bi = -1, bj = -1;
-        const int stride = std::max(1, rw / 6);
-        for (int j = margin; j < n - margin; j += stride)
-            for (int i = margin; i < n - margin; i += stride) {
-                const int k = g.index(i, j);
-                if (wet.sum(i - rw, j - rw, i + rw, j + rw) > 0.5) continue;
-                const float meanSlope = static_cast<float>(ss.mean(i, j, rw));
-                if (meanSlope > c.siteSlope) continue;
-                const double m  = hs.mean(i, j, rw);
-                const double v  = std::max(h2s.mean(i, j, rw) - m * m, 0.0);
-                const float  sd = static_cast<float>(std::sqrt(v));
-                if (out.treeLine > 0.0f && m > out.treeLine - 40.0f) continue;
-                const glm::vec2 at = g.at(i, j);
-                bool crowded = false;
-                for (const Town& o : out.towns)
-                    crowded = crowded || glm::length(o.center - at) < R + o.radius() + 260.0f;
-                if (crowded) continue;
-                const float dR = toRiver[static_cast<std::size_t>(k)];
-                const float dS = toSea[static_cast<std::size_t>(k)];
-                float score = -1.2f * meanSlope / std::max(c.siteSlope, 1e-3f)
-                              - sd / std::max(0.04f * R, 1.0f)
-                              + (out.rivers.empty() ? 0.0f : 1.0f * band(dR, 1.0f * R, 2.6f * R))
-                              + (out.sea ? 0.7f * band(dS, 1.0f * R, 3.0f * R) : 0.0f)
-                              + 0.45f * hash01(p.seed ^ kPhaseTowns, static_cast<std::uint32_t>(k));
-                // The main town wants the middle of the map; villages go out.
-                const float off = glm::length(at - p.center) / (0.5f * p.size);
-                score += s.village ? 0.25f * band(off, 0.35f, 0.85f) : -0.8f * off;
-                if (score > best) { best = score; bi = i; bj = j; }
+        int bi = -1, bj = -1;
+        for (int round = 0; round < 2 && bi < 0; ++round) {
+            if (round == 1) {
+                if (s.tier != Tier::City) break;
+                // No site for a city at all: a town where one fits.
+                s.tier = Tier::Town; s.preset = c.town == cityplan::Preset::Village ? cityplan::Preset::SmallTown : c.town;
+                s.scale = 1.0f; tries = {1.0f, 0.8f};
+                demoted = true;
             }
+            cityplan::Rule r;
+            cityplan::applyPreset(r, s.preset);
+            for (float tf : tries) {
+                t = Town{};
+                t.preset  = s.preset;
+                t.tier    = s.tier;
+                t.parent  = parent;
+                t.village = s.tier == Tier::Village;
+                t.sizeX   = std::min(r.grid.sizeX * s.scale * tf, 0.42f * p.size);
+                t.sizeZ   = std::min(r.grid.sizeZ * s.scale * tf, 0.42f * p.size);
+                const float R  = t.radius();
+                const int   rw = std::max(1, static_cast<int>(std::ceil(R / g.cell)));
+                const int   margin = rw + static_cast<int>(std::ceil(120.0f / g.cell));
+                const float join = s.tier == Tier::City ? 0.9f : s.tier == Tier::Town ? 0.5f : 0.0f;
+                const float byWater = s.tier == Tier::City ? 1.5f : s.tier == Tier::Town ? 1.2f : 1.0f;
+                float best = -1e30f;
+                if (s.tier == Tier::Suburb) {
+                    // A suburb grows on at its city's edge, aligned with its
+                    // streets and best where a road leaves it: a ring of sites
+                    // round the city, a field's width off its edge.
+                    const Town& P = out.towns[static_cast<std::size_t>(parent)];
+                    t.rotation = P.rotation + rng.uni(-4.0f, 4.0f);
+                    const float a = glm::radians(P.rotation);
+                    const glm::vec2 ax(std::cos(a), std::sin(a)), az(-std::sin(a), std::cos(a));
+                    for (int dk = 0; dk < 24; ++dk) {
+                        const float th = 2.0f * kPi * (static_cast<float>(dk) + 0.5f * hash01(p.seed ^ static_cast<std::uint32_t>(si * 131u), static_cast<std::uint32_t>(dk))) / 24.0f;
+                        const glm::vec2 d(std::cos(th), std::sin(th));
+                        // Out along d until the two rectangles stand `gap` apart
+                        // across the nearer of the city's axes.
+                        const float dx = std::fabs(glm::dot(d, ax)), dz = std::fabs(glm::dot(d, az));
+                        const float Hx = 0.5f * (P.sizeX + t.sizeX), Hz = 0.5f * (P.sizeZ + t.sizeZ);
+                        for (float gap : {100.0f, 150.0f, 210.0f, 280.0f}) {
+                            const float reach = std::min(dx > 1e-3f ? (Hx + gap) / dx : 1e30f,
+                                                         dz > 1e-3f ? (Hz + gap) / dz : 1e30f);
+                            const glm::vec2 at = P.center + d * reach;
+                            int i, j;
+                            cellOf(g, at, i, j);
+                            if (i < margin || j < margin || i >= n - margin || j >= n - margin) continue;
+                            float ms, mean, sd;
+                            if (!ground(i, j, rw, false, ms, mean, sd)) continue;
+                            if (clearance(t, at) < 0.0f) continue;
+                            float road = 0.0f;
+                            for (const glm::vec2& gd : P.gateDir) road = std::max(road, glm::dot(d, gd));
+                            const float score = -1.2f * ms / std::max(c.siteSlope, 1e-3f) - sd / std::max(0.04f * R, 1.0f)
+                                              + 0.8f * smooth01(0.8f, 1.0f, road) - gap / 300.0f
+                                              + 0.3f * hash01(p.seed ^ kPhaseTowns, static_cast<std::uint32_t>(i * 7919 + j));
+                            if (score > best) { best = score; bi = i; bj = j; }
+                        }
+                    }
+                } else {
+                    const int stride = std::max(1, rw / 6);
+                    for (int j = margin; j < n - margin; j += stride)
+                        for (int i = margin; i < n - margin; i += stride) {
+                            const int k = g.index(i, j);
+                            float meanSlope, mean, sd;
+                            const bool city = s.tier == Tier::City;
+                            if (!ground(i, j, rw, city, meanSlope, mean, sd)) continue;
+                            const glm::vec2 at = g.at(i, j);
+                            const float clear = clearance(t, at);
+                            if (clear < 0.0f) continue;
+                            const float dR = toRiver[static_cast<std::size_t>(k)];
+                            const float dS = toSea[static_cast<std::size_t>(k)];
+                            float dJ = 1e30f;
+                            for (const glm::vec2& m : meets) dJ = std::min(dJ, glm::length(m - at));
+                            float score = -1.2f * meanSlope / std::max(c.siteSlope, 1e-3f)
+                                          - sd / std::max(0.04f * R, 1.0f)
+                                          + (out.rivers.empty() ? 0.0f : byWater * band(dR, 1.0f * R, 2.6f * R))
+                                          + (city && !out.rivers.empty() ? 1.4f * byWater * band(dR, 0.1f * R, 0.5f * R) : 0.0f)
+                                          + (out.sea ? 0.7f * byWater * band(dS, 1.0f * R, 3.0f * R) : 0.0f)
+                                          + join * band(dJ, 1.0f * R, 2.5f * R)
+                                          + 0.45f * hash01(p.seed ^ kPhaseTowns, static_cast<std::uint32_t>(k));
+                            // The biggest place wants the middle of the map, the rest
+                            // go out and spread: each place holds the land round it,
+                            // so the next settles where nobody is yet.
+                            const float off = glm::length(at - p.center) / (0.5f * p.size);
+                            if (out.towns.empty()) score -= 0.8f * off;
+                            else {
+                                score += s.tier == Tier::Village ? 0.25f * band(off, 0.35f, 0.85f)
+                                                                 : 0.3f * band(off, 0.2f, 0.75f);
+                                score += 0.5f * smooth01(0.0f, 450.0f, clear);
+                            }
+                            if (score > best) { best = score; bi = i; bj = j; }
+                        }
+                }
+                if (bi >= 0) break;
+            }
+        }
         if (bi < 0) {
             if (out.report.why.empty())
-                out.report.why = std::string("No flat, dry site left for a ") +
-                                 (s.village ? "village" : "town") + " -- fewer, or a gentler region.";
+                out.report.why = std::string("No flat, dry site left for a ") + tierName(s.tier) +
+                                 " -- fewer, or a gentler region.";
             continue;
         }
+        if (demoted && out.report.why.empty())
+            out.report.why = "No level ground big enough for a city -- it became a town.";
+        const float R  = t.radius();
+        const int   rw = std::max(1, static_cast<int>(std::ceil(R / g.cell)));
         const int k = g.index(bi, bj);
         t.center = g.at(bi, bj);
         t.ground = static_cast<float>(hs.mean(bi, bj, rw));
@@ -737,25 +919,27 @@ void planTowns(Plan& out, const Params& p, const Character& c) {
                 }
             t.relief = hi - lo;
         }
-        // The grid follows the land: along the river when there is one close by
-        // (a high street runs WITH the water), else along the contours.
-        glm::vec2 along(1.0f, 0.0f);
-        if (toRiver[static_cast<std::size_t>(k)] < 3.0f * R) {
-            float bestD = 1e30f;
-            for (const River& rv : out.rivers)
-                for (std::size_t q = 1; q < rv.points.size(); ++q) {
-                    const float dd = segDist(t.center, rv.points[q - 1], rv.points[q]);
-                    if (dd < bestD) { bestD = dd; along = rv.points[q] - rv.points[q - 1]; }
-                }
-        } else {
-            const int il = std::max(bi - 1, 0), ir = std::min(bi + 1, n - 1);
-            const int jd = std::max(bj - 1, 0), ju = std::min(bj + 1, n - 1);
-            const glm::vec2 grad(g.height[static_cast<std::size_t>(g.index(ir, bj))] - g.height[static_cast<std::size_t>(g.index(il, bj))],
-                                 g.height[static_cast<std::size_t>(g.index(bi, ju))] - g.height[static_cast<std::size_t>(g.index(bi, jd))]);
-            if (glm::dot(grad, grad) > 1e-6f) along = glm::vec2(-grad.y, grad.x);
+        if (t.tier != Tier::Suburb) {
+            // The grid follows the land: along the river when there is one close by
+            // (a high street runs WITH the water), else along the contours.
+            glm::vec2 along(1.0f, 0.0f);
+            if (toRiver[static_cast<std::size_t>(k)] < 3.0f * R) {
+                float bestD = 1e30f;
+                for (const River& rv : out.rivers)
+                    for (std::size_t q = 1; q < rv.points.size(); ++q) {
+                        const float dd = segDist(t.center, rv.points[q - 1], rv.points[q]);
+                        if (dd < bestD) { bestD = dd; along = rv.points[q] - rv.points[q - 1]; }
+                    }
+            } else {
+                const int il = std::max(bi - 1, 0), ir = std::min(bi + 1, n - 1);
+                const int jd = std::max(bj - 1, 0), ju = std::min(bj + 1, n - 1);
+                const glm::vec2 grad(g.height[static_cast<std::size_t>(g.index(ir, bj))] - g.height[static_cast<std::size_t>(g.index(il, bj))],
+                                     g.height[static_cast<std::size_t>(g.index(bi, ju))] - g.height[static_cast<std::size_t>(g.index(bi, jd))]);
+                if (glm::dot(grad, grad) > 1e-6f) along = glm::vec2(-grad.y, grad.x);
+            }
+            if (glm::dot(along, along) < 1e-9f) along = glm::vec2(1.0f, 0.0f);
+            t.rotation = glm::degrees(std::atan2(along.y, along.x)) + rng.uni(-6.0f, 6.0f);
         }
-        if (glm::dot(along, along) < 1e-9f) along = glm::vec2(1.0f, 0.0f);
-        t.rotation = glm::degrees(std::atan2(along.y, along.x)) + rng.uni(-6.0f, 6.0f);
         t.name = nameFrom(p.seed, named++);
         for (int guard = 0; guard < 8; ++guard) {
             bool dup = false;
@@ -763,14 +947,23 @@ void planTowns(Plan& out, const Params& p, const Character& c) {
             if (!dup) break;
             t.name = nameFrom(p.seed, 100 + named++);
         }
+        // A suburb is named for its city, as Neustadt's "Nord" is.
+        if (t.tier == Tier::Suburb) {
+            static const char* quarter[] = {"Nord", "Süd", "Ost", "West", "Neu", "Ober", "Unter"};
+            const Town& P = out.towns[static_cast<std::size_t>(parent)];
+            const glm::vec2 d = t.center - P.center;
+            const int q = std::fabs(d.x) > std::fabs(d.y) ? (d.x > 0.0f ? 2 : 3) : (d.y > 0.0f ? 1 : 0);
+            std::string nm = P.name + "-" + quarter[q];
+            for (int alt = 4; alt < 7; ++alt) {
+                bool dup = false;
+                for (const Town& o : out.towns) dup = dup || o.name == nm;
+                if (!dup) break;
+                nm = std::string(quarter[alt]) + "-" + P.name;
+            }
+            t.name = nm;
+        }
         t.seed = mix(p.seed ^ mix(static_cast<std::uint32_t>(out.towns.size()) + 0x51u)) | 1u;
-
-        cityplan::Rule lr = r;
-        lr.grid.center = t.center;
-        lr.grid.sizeX = t.sizeX; lr.grid.sizeZ = t.sizeZ;
-        lr.grid.rotation = t.rotation;
-        lr.grid.seed = t.seed;
-        gatesOf(t, cityplan::layout(lr, lr.grid));
+        gatesOf(t, layoutOf(t));
 
         // Claim the town (and its stubs) as a rotated rectangle.
         const float a = glm::radians(t.rotation);
@@ -785,6 +978,7 @@ void planTowns(Plan& out, const Params& p, const Character& c) {
                     if (u == use::Free || u > use::Town) u = use::Town;
                 }
             }
+        placedAs[si] = static_cast<int>(out.towns.size());
         out.towns.push_back(std::move(t));
     }
 }
@@ -805,9 +999,13 @@ struct Router {
     // land counts as sea for the route (-1e30 = no sea).
     float             shore;
     std::vector<char> nearRoad;   // within a road's width of a road already planned
+    // Within an Autobahn's corridor: crossed on a bridge (a fixed price, as a
+    // river is), never followed.
+    std::vector<char> motorway;
 
     Router(const Grid& g_, const Character& c_, float shore_)
-        : g(g_), c(c_), shore(shore_), nearRoad(g_.height.size(), 0) {}
+        : g(g_), c(c_), shore(shore_), nearRoad(g_.height.size(), 0),
+          motorway(g_.height.size(), 0) {}
 
     float stepCost(int a, int b, float len) const {
         const std::uint8_t ub = g.use[static_cast<std::size_t>(b)];
@@ -834,6 +1032,10 @@ struct Router {
         }
         if (ub == use::Town) cost *= 6.0f;
         if (nearRoad[static_cast<std::size_t>(b)]) cost *= 2.5f;
+        if (motorway[static_cast<std::size_t>(b)]) {
+            cost += len * 4.0f;
+            if (!motorway[static_cast<std::size_t>(a)]) cost += 350.0f;  // the overpass
+        }
         return cost;
     }
 
@@ -1030,25 +1232,37 @@ void bridgeCrossings(Road& road, const Plan& plan) {
         if (!under) wet.push_back({std::max(w.s0 - 10.0f, 0.0f), std::min(w.s1 + 10.0f, total)});
     }
     if (wet.empty()) return;
-    for (const Wet& d : decks) wet.push_back(d);
+    // A deck already there that no crossing joins keeps the points it curves
+    // through (an Autobahn's viaduct is a kilometre of arc); a crossing is a
+    // straight span, as it always was.
+    std::vector<char> kept;
+    for (const Wet& d : decks) wet.push_back({d.s0, d.s1});
     std::sort(wet.begin(), wet.end(), [](const Wet& x, const Wet& y) { return x.s0 < y.s0; });
     std::vector<Wet> all;
     for (const Wet& w : wet) {
-        if (!all.empty() && w.s0 <= all.back().s1 + 4.0f) all.back().s1 = std::max(all.back().s1, w.s1);
-        else all.push_back(w);
+        bool deck = false;
+        for (const Wet& d : decks) deck = deck || (d.s0 == w.s0 && d.s1 == w.s1);
+        if (!all.empty() && w.s0 <= all.back().s1 + 4.0f) {
+            all.back().s1 = std::max(all.back().s1, w.s1);
+            kept.back() = 0;
+        } else {
+            all.push_back(w);
+            kept.push_back(deck ? 1 : 0);
+        }
     }
     std::vector<glm::vec2> pts;
     std::vector<Span> spans;
     std::size_t next = 0;
-    for (const Wet& w : all) {
-        const float a = w.s0, b = w.s1;
+    for (std::size_t q = 0; q < all.size(); ++q) {
+        const float a = all[q].s0, b = all[q].s1;
         while (next < road.points.size() && arc[next] < a) pts.push_back(road.points[next++]);
-        while (next < road.points.size() && arc[next] <= b) ++next;
         if (!pts.empty() && glm::length(pts.back() - pointAt(road.points, a)) < 4.0f) pts.pop_back();
         pts.push_back(pointAt(road.points, a));
         const int ia = static_cast<int>(pts.size()) - 1;
+        for (; next < road.points.size() && arc[next] <= b; ++next)
+            if (kept[q] && arc[next] > a + 1.0f && arc[next] < b - 1.0f) pts.push_back(road.points[next]);
         pts.push_back(pointAt(road.points, b));
-        spans.push_back({ia, ia + 1});
+        spans.push_back({ia, static_cast<int>(pts.size()) - 1});
     }
     while (next < road.points.size()) {
         if (glm::length(road.points[next] - pts.back()) > 4.0f) pts.push_back(road.points[next]);
@@ -1058,11 +1272,676 @@ void bridgeCrossings(Road& road, const Plan& plan) {
     road.bridges = std::move(spans);
 }
 
+// --- Stage 4a: the Autobahn ---------------------------------------------------------
+//
+// Planned before the country roads, as it is built: between places far beyond
+// the map, and the land's own roads are laid knowing where it runs and cross
+// it on bridges. It comes in at one edge and leaves at the opposite one, low
+// and level where it can, past the biggest place at a distance -- it serves the
+// town, it does not go through it -- round every town and over the rivers.
+//
+// Its line is straights and arcs of large radius. The routing (an A* that pays
+// for every change of heading, on a grid twice as coarse as the plan's) finds a
+// sequence of corners; the corners are then rounded off with the biggest arc
+// that fits between them, as an alignment is drawn. Its height is the grade
+// line RoadSystem will build it on (motorwayLevel), so what it needs is known
+// here: a viaduct wherever that line stands high over a valley floor.
+
+constexpr float kMotorwayGrade  = 0.04f;   // RoadSystem::Kind::Motorway's maxGrade, as rise over run
+constexpr float kMotorwaySmooth = 0.9f;    // ...and its smoothing (`grade`)
+constexpr float kMotorwayWidth  = 25.5f;
+constexpr float kMotorwayHalf   = 12.75f;
+constexpr float kMotorwayVerge  = 1.5f;
+constexpr float kMotorwayRadius = 900.0f;  // the radius a curve is drawn with, where it fits
+constexpr float kViaductFill    = 10.0f;   // a bank higher than this is a viaduct
+constexpr float kOverpassClear  = 6.5f;    // a deck's top over the carriageway: 4.7 m clear, the deck, margin
+
+// Per sample of `line`, the arc length.
+std::vector<float> arcOf(const std::vector<glm::vec2>& line) {
+    std::vector<float> a(line.size(), 0.0f);
+    for (std::size_t i = 1; i < line.size(); ++i) a[i] = a[i - 1] + glm::length(line[i] - line[i - 1]);
+    return a;
+}
+
+// Linear in `arc` (sorted), clamped at the ends.
+float alongAt(const std::vector<float>& arc, const std::vector<float>& v, float s) {
+    if (arc.empty()) return 0.0f;
+    if (s <= arc.front()) return v.front();
+    if (s >= arc.back()) return v.back();
+    const std::size_t i = static_cast<std::size_t>(std::upper_bound(arc.begin(), arc.end(), s) - arc.begin());
+    const float t = (s - arc[i - 1]) / std::max(arc[i] - arc[i - 1], 1e-6f);
+    return glm::mix(v[i - 1], v[i], t);
+}
+
+// Where two polylines cross: arc length along each, and the sine of the angle.
+struct Cut { float sa, sb, sin; glm::vec2 at; };
+std::vector<Cut> crossings(const std::vector<glm::vec2>& a, const std::vector<glm::vec2>& b) {
+    std::vector<Cut> out;
+    const std::vector<float> aa = arcOf(a), ab = arcOf(b);
+    for (std::size_t i = 1; i < a.size(); ++i) {
+        const glm::vec2 p = a[i - 1], r = a[i] - a[i - 1];
+        const glm::vec2 lo = glm::min(a[i - 1], a[i]), hi = glm::max(a[i - 1], a[i]);
+        for (std::size_t j = 1; j < b.size(); ++j) {
+            if (std::max(b[j - 1].x, b[j].x) < lo.x || std::min(b[j - 1].x, b[j].x) > hi.x ||
+                std::max(b[j - 1].y, b[j].y) < lo.y || std::min(b[j - 1].y, b[j].y) > hi.y) continue;
+            const glm::vec2 q = b[j - 1], sv = b[j] - b[j - 1];
+            const float den = r.x * sv.y - r.y * sv.x;
+            if (std::fabs(den) < 1e-6f) continue;
+            const glm::vec2 qp = q - p;
+            const float t = (qp.x * sv.y - qp.y * sv.x) / den;
+            const float u = (qp.x * r.y - qp.y * r.x) / den;
+            if (t < 0.0f || t > 1.0f || u < 0.0f || u > 1.0f) continue;
+            const float sn = std::fabs(den) / std::max(glm::length(r) * glm::length(sv), 1e-6f);
+            out.push_back({aa[i - 1] + t * glm::length(r), ab[j - 1] + u * glm::length(sv), sn, p + r * t});
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const Cut& x, const Cut& y) { return x.sa < y.sa; });
+    return out;
+}
+
+// Rebuild a road's control points so [s0, s1] (arc lengths) is one stretch
+// between two points -- a span, when `span` -- lifted `lift0`/`lift1` over the
+// ground at its ends, with the lift ramped in over `rampIn` metres before it
+// and out over `rampOut` after (the points there keep their places). Refused
+// (false, nothing changed) where it would overlap a span the road has, or reach
+// into its first or last stretch, which square it off to a town's street.
+// [s0, s1] grown over every span of the road within 60 m of it, until none is.
+void mergeRange(const Road& r, const std::vector<float>& arc, float& s0, float& s1, float reach = 60.0f) {
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const Span& sp : r.bridges) {
+            const float sa = arc[static_cast<std::size_t>(sp.a)], sb = arc[static_cast<std::size_t>(sp.b)];
+            if (sb > s0 - reach && sa < s1 + reach && (sa < s0 - 0.5f || sb > s1 + 0.5f)) {
+                s0 = std::min(s0, sa);
+                s1 = std::max(s1, sb);
+                grew = true;
+            }
+        }
+    }
+}
+
+bool insertStretch(Road& r, float s0, float s1, float lift0, float lift1, float rampIn,
+                   float rampOut, bool span, bool merge = false) {
+    if (r.points.size() < 2) return false;
+    r.lifts.resize(r.points.size(), 0.0f);
+    const std::vector<float> arc = arcOf(r.points);
+    // With `merge`, a span the road already has close by (a river bridge beside
+    // the lane it now has to clear too) becomes part of this one.
+    if (merge && span) mergeRange(r, arc, s0, s1);
+    const bool in = rampIn >= 3.0f, outR = rampOut >= 3.0f;
+    const float a = in ? s0 - rampIn : s0, b = outR ? s1 + rampOut : s1;
+    // A road off the map's edge has nothing to square off to there: its last
+    // stretch runs on into the world and may be ramped like any other.
+    const bool freeStart = r.from < 0, freeEnd = r.to < 0;
+    if (a <= (freeStart ? 1.0f : arc[1] + 1.0f) || b >= (freeEnd ? arc.back() - 1.0f : arc[arc.size() - 2] - 1.0f))
+        return false;
+    for (const Span& sp : r.bridges) {
+        const float sa = arc[static_cast<std::size_t>(sp.a)], sb = arc[static_cast<std::size_t>(sp.b)];
+        if (merge && span && sa >= s0 - 0.5f && sb <= s1 + 0.5f) continue;   // taken in
+        if (sb > a - 8.0f && sa < b + 8.0f) return false;
+    }
+    std::vector<glm::vec2> pts;
+    std::vector<float> lifts;
+    std::vector<int> remap(r.points.size(), -1);
+    auto put = [&](glm::vec2 q, float l) { pts.push_back(q); lifts.push_back(l); };
+    const std::size_t np = r.points.size();
+    std::size_t i = 0;
+    // Before the ramp: as it was.
+    for (; i < np && arc[i] < a - 3.0f; ++i) { remap[i] = static_cast<int>(pts.size()); put(r.points[i], r.lifts[i]); }
+    // Up the ramp: the road's own points, lifted more and more.
+    if (in) {
+        put(pointAt(r.points, a), alongAt(arc, r.lifts, a));
+        for (; i < np && arc[i] < s0 - 3.0f; ++i)
+            if (arc[i] > a + 3.0f) put(r.points[i], r.lifts[i] + lift0 * (arc[i] - a) / rampIn);
+    }
+    // The stretch itself, through the road's own points (a long merged deck
+    // follows its curve); the lifts in between only matter off a deck.
+    const int ia = static_cast<int>(pts.size());
+    put(pointAt(r.points, s0), lift0);
+    for (; i < np && arc[i] <= s1 + 3.0f; ++i)
+        if (arc[i] > s0 + 3.0f && arc[i] < s1 - 3.0f)
+            put(r.points[i], glm::mix(lift0, lift1, (arc[i] - s0) / std::max(s1 - s0, 1e-3f)));
+    const int ib = static_cast<int>(pts.size());
+    put(pointAt(r.points, s1), lift1);
+    // Down the far ramp.
+    if (outR) {
+        for (; i < np && arc[i] < b - 3.0f; ++i)
+            put(r.points[i], r.lifts[i] + lift1 * (1.0f - (arc[i] - s1) / rampOut));
+        put(pointAt(r.points, b), alongAt(arc, r.lifts, b));
+        for (; i < np && arc[i] <= b + 3.0f; ++i) {}
+    }
+    for (; i < np; ++i) { remap[i] = static_cast<int>(pts.size()); put(r.points[i], r.lifts[i]); }
+    std::vector<Span> spans;
+    for (const Span& sp : r.bridges) {
+        const int na = remap[static_cast<std::size_t>(sp.a)], nb = remap[static_cast<std::size_t>(sp.b)];
+        if (na >= 0 && nb >= 0) spans.push_back({na, nb});
+    }
+    if (span) spans.push_back({ia, ib});
+    std::sort(spans.begin(), spans.end(), [](const Span& x, const Span& y) { return x.a < y.a; });
+    r.points  = std::move(pts);
+    r.lifts   = std::move(lifts);
+    r.bridges = std::move(spans);
+    return true;
+}
+
+// A* for the Autobahn on every second cell, with the heading and the run since
+// the last turn in the state: it may only turn to the next heading round, and
+// only after kRun straight steps -- so what comes out is straights a few
+// hundred metres long meeting at shallow corners, each of which a wide arc
+// fits (see filleted). Every turn costs on top. `forbid` is the ground it may
+// not touch (towns and their margin). Returns the corners: its two ends and
+// every cell it turns at.
+std::vector<glm::vec2> routeMotorway(const Grid& g, glm::vec2 from, glm::vec2 inward, glm::vec2 to,
+                                     float shore, const std::vector<char>& forbid) {
+    constexpr int kRun = 5;
+    const int n = (g.n + 1) / 2;
+    if (n < 4) return {};
+    static const int mi[16] = {1, -1, 0, 0, 1, 1, -1, -1, 2, 2, -2, -2, 1, 1, -1, -1};
+    static const int mj[16] = {0, 0, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 2, -2, 2, -2};
+    float ang[16];
+    for (int e = 0; e < 16; ++e) ang[e] = std::atan2(static_cast<float>(mj[e]), static_cast<float>(mi[e]));
+    auto fine = [&](int ci, int cj) { return g.index(std::min(2 * ci, g.n - 1), std::min(2 * cj, g.n - 1)); };
+    auto at = [&](int ci, int cj) { return g.at(std::min(2 * ci, g.n - 1), std::min(2 * cj, g.n - 1)); };
+    auto coarse = [&](glm::vec2 p, int& ci, int& cj) {
+        ci = glm::clamp(static_cast<int>(std::lround((p.x - g.origin.x) / (2.0f * g.cell))), 0, n - 1);
+        cj = glm::clamp(static_cast<int>(std::lround((p.y - g.origin.y) / (2.0f * g.cell))), 0, n - 1);
+    };
+    int si, sj, ti, tj;
+    coarse(from, si, sj);
+    coarse(to, ti, tj);
+    const glm::vec2 goal = at(ti, tj);
+    auto blocked = [&](int k) {
+        const std::size_t kk = static_cast<std::size_t>(k);
+        return g.use[kk] == use::Sea || g.height[kk] < shore || forbid[kk];
+    };
+    // The cost of one step on the ground: its length, dearer for the earthworks
+    // a slope steeper than the grade line asks, for sidelong ground and crag,
+    // and a bridge's price on the river.
+    auto stepCost = [&](int ci, int cj, int e) -> float {
+        const int ni = ci + mi[e], nj = cj + mj[e];
+        const int ka = fine(ci, cj), kb = fine(ni, nj);
+        if (blocked(kb)) return -1.0f;
+        const glm::vec2 pa = at(ci, cj), pb = at(ni, nj), pm = 0.5f * (pa + pb);
+        int ii, jj;
+        if (blocked(cellOf(g, pm, ii, jj))) return -1.0f;
+        const float len = glm::length(pb - pa);
+        const float ha = g.height[static_cast<std::size_t>(ka)], hb = g.height[static_cast<std::size_t>(kb)];
+        const float hm = g.heightAt(pm);
+        const float grade = std::max(std::fabs(hm - ha), std::fabs(hb - hm)) / (0.5f * len);
+        const float q = std::min(grade / kMotorwayGrade, 6.0f);
+        float cost = len * (1.0f + 0.6f * q * q);
+        const float side = std::min(g.slope[static_cast<std::size_t>(kb)] / 0.2f, 3.0f);
+        cost += len * side * side;
+        const std::uint8_t ub = g.use[static_cast<std::size_t>(kb)];
+        if (ub == use::Crag) cost += len * 3.0f;
+        if (ub == use::River) {
+            cost += len * 6.0f;
+            if (g.use[static_cast<std::size_t>(ka)] != use::River) cost += 500.0f;
+        }
+        return cost;
+    };
+    // The headings round the compass, and each one's neighbours either side.
+    int order[16];
+    for (int e = 0; e < 16; ++e) order[e] = e;
+    std::sort(order, order + 16, [&](int x, int y) { return ang[x] < ang[y]; });
+    int rank[16];
+    for (int r = 0; r < 16; ++r) rank[order[r]] = r;
+    int startDir = 0;
+    {
+        float best = -2.0f;
+        for (int e = 0; e < 16; ++e) {
+            const float d = glm::dot(glm::normalize(glm::vec2(static_cast<float>(mi[e]), static_cast<float>(mj[e]))), inward);
+            if (d > best) { best = d; startDir = e; }
+        }
+    }
+    constexpr int kRuns = kRun + 1;   // 0..kRun, kRun meaning "may turn"
+    const int N = n * n * 16 * kRuns;
+    std::vector<float> best(static_cast<std::size_t>(N), 1e30f);
+    std::vector<int>   prev(static_cast<std::size_t>(N), -1);
+    std::vector<char>  done(static_cast<std::size_t>(N), 0);
+    auto state = [&](int ci, int cj, int e, int r) { return ((cj * n + ci) * 16 + e) * kRuns + r; };
+    using Item = std::pair<float, int>;
+    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
+    const int s0 = state(si, sj, startDir, 0);
+    best[static_cast<std::size_t>(s0)] = 0.0f;
+    open.push({glm::length(at(si, sj) - goal), s0});
+    int reached = -1;
+    while (!open.empty()) {
+        const int st = open.top().second;
+        open.pop();
+        if (done[static_cast<std::size_t>(st)]) continue;
+        done[static_cast<std::size_t>(st)] = 1;
+        const int r0 = st % kRuns, e0 = (st / kRuns) % 16, cell = st / kRuns / 16;
+        const int ci = cell % n, cj = cell / n;
+        // Any cell of the outermost row near the goal will do: the Autobahn
+        // leaves the map where the ground lets it.
+        const bool edge = ci == 0 || cj == 0 || ci == n - 1 || cj == n - 1;
+        // ...and only a full straight run after its last turn, so the arc there
+        // has room like every other.
+        if (r0 == kRun &&
+            ((ci == ti && cj == tj) || (edge && glm::length(at(ci, cj) - goal) < 220.0f && cell != sj * n + si))) {
+            reached = st;
+            break;
+        }
+        for (int dr = -1; dr <= 1; ++dr) {
+            if (dr != 0 && r0 < kRun) continue;
+            const int e = order[(rank[e0] + dr + 16) % 16];
+            const int ni = ci + mi[e], nj = cj + mj[e];
+            if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue;
+            const int nr = dr == 0 ? std::min(r0 + 1, kRun) : 0;
+            const int ns = state(ni, nj, e, nr);
+            if (done[static_cast<std::size_t>(ns)]) continue;
+            const float sc = stepCost(ci, cj, e);
+            if (sc < 0.0f) continue;
+            float turn = std::fabs(ang[e] - ang[e0]);
+            if (turn > kPi) turn = 2.0f * kPi - turn;
+            const float nb = best[static_cast<std::size_t>(st)] + sc + (dr != 0 ? 120.0f + 900.0f * turn * turn : 0.0f);
+            if (nb < best[static_cast<std::size_t>(ns)]) {
+                best[static_cast<std::size_t>(ns)] = nb;
+                prev[static_cast<std::size_t>(ns)] = st;
+                open.push({nb + glm::length(at(ni, nj) - goal), ns});
+            }
+        }
+    }
+    std::vector<glm::vec2> out;
+    if (reached < 0) return out;
+    // Back along the states, then the ends and every cell the heading changes at.
+    std::vector<int> chain;
+    for (int st = reached; st >= 0; st = prev[static_cast<std::size_t>(st)]) chain.push_back(st);
+    std::reverse(chain.begin(), chain.end());
+    auto posOf = [&](int st) { const int cell = st / kRuns / 16; return at(cell % n, cell / n); };
+    auto dirOf = [&](int st) { return (st / kRuns) % 16; };
+    out.push_back(posOf(chain.front()));
+    for (std::size_t k = 1; k + 1 < chain.size(); ++k)
+        if (dirOf(chain[k + 1]) != dirOf(chain[k])) out.push_back(posOf(chain[k]));
+    out.push_back(posOf(chain.back()));
+    return out;
+}
+
+// The corners rounded off: each one an arc of `radius`, or of the biggest
+// radius that still leaves half of each leg to its neighbour. Sampled every
+// `step` metres. `radii` may cap a corner's radius (index = corner), and comes
+// back with the radius each was drawn with.
+std::vector<glm::vec2> filleted(const std::vector<glm::vec2>& pi, float radius, float step,
+                                std::vector<float>& radii) {
+    radii.resize(pi.size(), radius);
+    if (pi.size() < 3) return resample(pi, step);
+    std::vector<glm::vec2> out{pi.front()};
+    auto straight = [&](glm::vec2 a, glm::vec2 b) {
+        const float L = glm::length(b - a);
+        const int k = std::max(1, static_cast<int>(std::ceil(L / step)));
+        for (int q = 1; q <= k; ++q) out.push_back(glm::mix(a, b, static_cast<float>(q) / k));
+    };
+    for (std::size_t i = 1; i + 1 < pi.size(); ++i) {
+        const glm::vec2 a = pi[i - 1], b = pi[i], c = pi[i + 1];
+        const glm::vec2 d1 = glm::normalize(b - a), d2 = glm::normalize(c - b);
+        const float dl = glm::length(b - a), dr = glm::length(c - b);
+        const float defl = std::acos(glm::clamp(glm::dot(d1, d2), -1.0f, 1.0f));
+        if (defl < 0.005f) { radii[i] = 0.0f; straight(out.back(), b); continue; }
+        const float tanHalf = std::tan(0.5f * defl);
+        const float room = std::min(i == 1 ? dl - 20.0f : 0.5f * dl, i + 2 == pi.size() ? dr - 20.0f : 0.5f * dr);
+        const float R = std::max(std::min(radii[i], std::max(room, 1.0f) / tanHalf), 1.0f);
+        radii[i] = R;
+        const float T = R * tanHalf;
+        const glm::vec2 p1 = b - d1 * T, p2 = b + d2 * T;
+        straight(out.back(), p1);
+        // Round from p1 to p2 about the centre on the inside of the turn.
+        const float turn = d1.x * d2.y - d1.y * d2.x > 0.0f ? 1.0f : -1.0f;
+        const glm::vec2 nrm = glm::vec2(-d1.y, d1.x) * turn;
+        const glm::vec2 ctr = p1 + nrm * R;
+        const int k = std::max(2, static_cast<int>(std::ceil(R * defl / step)));
+        const glm::vec2 r0 = p1 - ctr;
+        for (int q = 1; q <= k; ++q) {
+            const float t = turn * defl * static_cast<float>(q) / k;
+            const float cs = std::cos(t), sn = std::sin(t);
+            out.push_back(ctr + glm::vec2(r0.x * cs - r0.y * sn, r0.x * sn + r0.y * cs));
+        }
+    }
+    straight(out.back(), pi.back());
+    return out;
+}
+
+} // namespace
+
+void motorwayLevel(const Grid& g, const Road& road, std::vector<glm::vec2>& line,
+                   std::vector<float>& arc, std::vector<float>& level) {
+    line = sampleSpline(road.points, false, nullptr);
+    arc = arcOf(line);
+    level.resize(line.size());
+    for (std::size_t i = 0; i < line.size(); ++i) level[i] = g.heightAt(line[i]);
+    if (line.size() < 3) return;
+    // RoadSystem's own: the ground smoothed over 3 + 15 * grade metres, then the
+    // grade line rounded over 20 + 60 * grade.
+    const float step = arc.back() / static_cast<float>(line.size() - 1);
+    const float sigma = 3.0f + 15.0f * kMotorwaySmooth;
+    const int passes = std::clamp(static_cast<int>(std::lround(2.0f * (sigma / step) * (sigma / step))), 1, 600);
+    std::vector<float> tmp = level;
+    for (int q = 0; q < passes; ++q) {
+        for (std::size_t i = 1; i + 1 < level.size(); ++i)
+            tmp[i] = 0.5f * level[i] + 0.25f * (level[i - 1] + level[i + 1]);
+        std::swap(level, tmp);
+    }
+    level = gradeLine(arc, level, kMotorwayGrade, 20.0f + 60.0f * kMotorwaySmooth);
+}
+
+namespace {
+
+void planMotorways(Plan& out, const Params& p, const Character& c) {
+    if (!p.stages.roads || c.motorways <= 0) return;
+    Grid& g = out.grid;
+    const float shore = out.sea ? out.seaLevel + 3.0f : -1e30f;
+    // Towns and a margin round them: an Autobahn passes a place, it does not
+    // brush its last houses.
+    std::vector<char> forbid(g.height.size(), 0);
+    {
+        const std::vector<float> d = distanceTo(g, [&](int k) { return g.use[static_cast<std::size_t>(k)] == use::Town; });
+        for (std::size_t k = 0; k < d.size(); ++k) forbid[k] = d[k] < 70.0f ? 1 : 0;
+        // ...and their whole street grids, which run on past the ground they
+        // claim: a stub, a lane out to a farmyard.
+        for (const Town& t : out.towns) {
+            const float a = glm::radians(t.rotation);
+            const glm::vec2 ax(std::cos(a), std::sin(a)), az(-std::sin(a), std::cos(a));
+            for (int k = 0; k < g.n * g.n; ++k) {
+                const glm::vec2 q = g.at(k % g.n, k / g.n) - t.center;
+                if (std::fabs(glm::dot(q, ax)) < 0.5f * t.sizeX + 60.0f && std::fabs(glm::dot(q, az)) < 0.5f * t.sizeZ + 60.0f)
+                    forbid[static_cast<std::size_t>(k)] = 1;
+            }
+        }
+    }
+    // The candidates for where it meets the map's edge: low, level, dry, open.
+    struct End { glm::vec2 at, in; int side; float score; };
+    std::vector<End> ends;
+    const int n = g.n, edge = std::max(2, n / 8);
+    for (int side = 0; side < 4; ++side)
+        for (int t = edge; t < n - edge; t += 2) {
+            int i = 0, j = 0;
+            glm::vec2 in(0.0f);
+            switch (side) {
+            case 0: i = 0;     j = t; in = { 1, 0}; break;
+            case 1: i = n - 1; j = t; in = {-1, 0}; break;
+            case 2: i = t; j = 0;     in = {0,  1}; break;
+            default: i = t; j = n - 1; in = {0, -1}; break;
+            }
+            const std::size_t k = static_cast<std::size_t>(g.index(i, j));
+            if (g.use[k] == use::Sea || g.use[k] == use::River || forbid[k] || g.height[k] < shore) continue;
+            const float rise = (g.height[k] - out.report.lowest) / std::max(out.report.highest - out.report.lowest, 1.0f);
+            ends.push_back({g.at(i, j), in, side, -g.slope[k] * 4.0f - 2.0f * rise});
+        }
+    const Town* big = out.towns.empty() ? nullptr : &out.towns.front();
+    for (const Town& t : out.towns)
+        if (static_cast<int>(t.tier) > static_cast<int>(big->tier)) big = &t;
+    std::vector<glm::vec2> axes;   // the ones already laid
+    int number = 1 + static_cast<int>(hash01(p.seed, 0xA1u) * 98.0f);
+    for (int m = 0; m < c.motorways; ++m) {
+        // The pair of ends: across the map (opposite sides, or a corner's two
+        // sides far apart), its straight line passing the biggest place a few
+        // hundred metres out, crossing no sea, and not alongside another one.
+        std::vector<std::tuple<float, int, int>> pairs;
+        for (std::size_t a = 0; a < ends.size(); ++a)
+            for (std::size_t b = a + 1; b < ends.size(); ++b) {
+                const End& A = ends[a];
+                const End& B = ends[b];
+                if (A.side == B.side) continue;
+                const glm::vec2 d = B.at - A.at;
+                const float L = glm::length(d);
+                if (L < 0.8f * p.size) continue;
+                float score = A.score + B.score;
+                if (big) {
+                    const float want = big->radius() + 280.0f;
+                    score -= std::fabs(segDist(big->center, A.at, B.at) - want) / 150.0f;
+                }
+                const glm::vec2 dir = d / L;
+                for (const glm::vec2& ax : axes) score -= 4.0f * std::max(std::fabs(glm::dot(dir, ax)) - 0.5f, 0.0f);
+                int wet = 0, blockedN = 0;
+                for (float t = 0.05f; t < 0.95f; t += 0.025f) {
+                    const glm::vec2 q = glm::mix(A.at, B.at, t);
+                    int i, j;
+                    const std::size_t k = static_cast<std::size_t>(cellOf(g, q, i, j));
+                    if (g.use[k] == use::Sea || g.height[k] < shore) ++wet;
+                    if (forbid[k]) ++blockedN;
+                }
+                score -= 3.0f * static_cast<float>(wet) + 0.5f * static_cast<float>(blockedN);
+                score += 0.3f * hash01(p.seed ^ 0x5eedu, static_cast<std::uint32_t>(a * 7919u + b));
+                pairs.emplace_back(score, static_cast<int>(a), static_cast<int>(b));
+            }
+        std::sort(pairs.begin(), pairs.end(), [](const auto& x, const auto& y) { return std::get<0>(x) > std::get<0>(y); });
+        // The best pair the land lets an Autobahn run between: a coast or a
+        // ridge can close the obvious one off.
+        std::vector<glm::vec2> route;
+        End A{}, B{};
+        for (std::size_t q = 0; q < pairs.size() && q < 8 && route.size() < 2; ++q) {
+            A = ends[static_cast<std::size_t>(std::get<1>(pairs[q]))];
+            B = ends[static_cast<std::size_t>(std::get<2>(pairs[q]))];
+            route = routeMotorway(g, A.at, A.in, B.at, shore, forbid);
+            // Pairs that start or end near this one would fail the same way.
+            if (route.size() < 2)
+                for (std::size_t r2 = q + 1; r2 < pairs.size(); ++r2) {
+                    const End& A2 = ends[static_cast<std::size_t>(std::get<1>(pairs[r2]))];
+                    const End& B2 = ends[static_cast<std::size_t>(std::get<2>(pairs[r2]))];
+                    if (glm::length(A2.at - A.at) + glm::length(B2.at - B.at) < 200.0f) std::get<0>(pairs[r2]) = -1e30f;
+                }
+            if (route.size() < 2)
+                std::stable_sort(pairs.begin() + static_cast<std::ptrdiff_t>(q + 1), pairs.end(),
+                                 [](const auto& x, const auto& y) { return std::get<0>(x) > std::get<0>(y); });
+        }
+        if (route.size() < 2) continue;
+        // Straights between the corners the route turns at, then arcs; a corner
+        // whose arc would cut into a town is drawn tighter until it does not.
+        const std::vector<glm::vec2>& pi = route;
+        std::vector<float> radii(pi.size(), kMotorwayRadius);
+        std::vector<glm::vec2> line;
+        for (int tries = 0; tries < 6; ++tries) {
+            line = filleted(pi, kMotorwayRadius, 12.0f, radii);
+            int bad = -1;
+            for (const glm::vec2& q : line) {
+                int i, j;
+                const std::size_t k = static_cast<std::size_t>(cellOf(g, q, i, j));
+                if (forbid[k] || g.use[k] == use::Sea) {
+                    float bd = 1e30f;
+                    for (std::size_t v = 1; v + 1 < pi.size(); ++v)
+                        if (glm::length(pi[v] - q) < bd) { bd = glm::length(pi[v] - q); bad = static_cast<int>(v); }
+                    break;
+                }
+            }
+            if (bad < 0) break;
+            radii[static_cast<std::size_t>(bad)] = std::max(0.5f * radii[static_cast<std::size_t>(bad)], 300.0f);
+        }
+        // Run on straight off the map at both ends.
+        if (line.size() >= 2) {
+            const glm::vec2 d0 = glm::normalize(line[0] - line[1]);
+            const glm::vec2 d1 = glm::normalize(line.back() - line[line.size() - 2]);
+            line.insert(line.begin(), line.front() + d0 * 40.0f);
+            line.push_back(line.back() + d1 * 40.0f);
+        }
+        Road road;
+        road.motorway = true;
+        road.width = kMotorwayWidth;
+        road.name = "A " + std::to_string(number);
+        number = 1 + (number * 37 + 11) % 98;
+        road.minRadius = 0.0f;
+        for (std::size_t v = 1; v + 1 < radii.size(); ++v)
+            if (radii[v] > 0.0f) road.minRadius = road.minRadius > 0.0f ? std::min(road.minRadius, radii[v]) : radii[v];
+        road.points = resample(line, 40.0f);
+        // The grade line, and a viaduct wherever it stands high over the valley:
+        // from where the bank would pass kViaductFill out to where it is back
+        // under a third of it, so each deck lands on its own embankment.
+        {
+            std::vector<glm::vec2> sl;
+            std::vector<float> sa, lv;
+            motorwayLevel(g, road, sl, sa, lv);
+            std::vector<std::pair<float, float>> decks;
+            float s0 = -1.0f;
+            for (std::size_t i = 0; i <= sl.size(); ++i) {
+                const bool high = i < sl.size() && lv[i] - g.heightAt(sl[i]) > kViaductFill;
+                if (high && s0 < 0.0f) s0 = sa[i];
+                if (!high && s0 >= 0.0f) {
+                    float a = s0, b = sa[std::min(i, sl.size() - 1)];
+                    while (a > sa.front() + 10.0f && alongAt(sa, lv, a) - g.heightAt(pointAt(sl, a)) > kViaductFill / 3.0f) a -= 4.0f;
+                    while (b < sa.back() - 10.0f && alongAt(sa, lv, b) - g.heightAt(pointAt(sl, b)) > kViaductFill / 3.0f) b += 4.0f;
+                    if (!decks.empty() && a - decks.back().second < 40.0f) decks.back().second = b;
+                    else decks.push_back({a, b});
+                    s0 = -1.0f;
+                }
+            }
+            // The spans as stretches between two points, each, and the points
+            // between them every 40 m as before.
+            const std::vector<float> ca = arcOf(road.points);
+            const float total = ca.back();
+            std::vector<glm::vec2> pts;
+            std::vector<Span> spans;
+            float at = 0.0f;
+            for (const auto& [a0, b0] : decks) {
+                const float a = std::max(a0, 50.0f), b = std::min(b0, total - 50.0f);
+                if (b - a < 30.0f) continue;
+                for (float s = at; s < a - 15.0f; s += 40.0f) pts.push_back(pointAt(road.points, s));
+                // The deck on the line's own curve: a point every 40 m on it too.
+                const int ia = static_cast<int>(pts.size());
+                pts.push_back(pointAt(road.points, a));
+                const int parts = std::max(1, static_cast<int>(std::lround((b - a) / 40.0f)));
+                for (int q = 1; q <= parts; ++q)
+                    pts.push_back(pointAt(road.points, a + (b - a) * static_cast<float>(q) / static_cast<float>(parts)));
+                spans.push_back({ia, static_cast<int>(pts.size()) - 1});
+                at = b + 40.0f;
+            }
+            for (float s = at; s < total - 15.0f; s += 40.0f) pts.push_back(pointAt(road.points, s));
+            pts.push_back(road.points.back());
+            road.points  = std::move(pts);
+            road.bridges = std::move(spans);
+        }
+        bridgeCrossings(road, out);
+        road.lifts.assign(road.points.size(), 0.0f);
+        road.length = polyLength(road.points);
+        {
+            std::vector<glm::vec2> sl;
+            std::vector<float> sa, lv;
+            motorwayLevel(g, road, sl, sa, lv);
+            float steep = 0.0f;
+            std::size_t j = 0;
+            for (std::size_t i = 0; i < sl.size(); ++i) {
+                while (j < sl.size() && sa[j] - sa[i] < 30.0f) ++j;
+                if (j >= sl.size()) break;
+                steep = std::max(steep, std::fabs(lv[j] - lv[i]) / (sa[j] - sa[i]));
+            }
+            road.maxGrade = steep;
+        }
+        claimAlong(g, road.points, kMotorwayHalf + kMotorwayVerge + 10.0f, use::Road);
+        axes.push_back(glm::normalize(B.at - A.at));
+        out.roads.push_back(std::move(road));
+    }
+}
+
+// Every country road that crosses an Autobahn does so over or under it, never
+// on the level. Over, on a bridge spanning the whole corridor with ramps up to
+// it, wherever the Autobahn runs at grade or in a cutting; under, through a
+// bridge in the Autobahn's bank, where it stands high enough on one already.
+// Where a road has no room for its ramps (it is about to meet a town's street),
+// the Autobahn is lifted over it instead.
+void separateGrades(Plan& out) {
+    const Grid& g = out.grid;
+    for (std::size_t mi = 0; mi < out.roads.size(); ++mi) {
+        if (!out.roads[mi].motorway) continue;
+        std::vector<glm::vec2> ml;
+        std::vector<float> ma, mlv;
+        motorwayLevel(g, out.roads[mi], ml, ma, mlv);
+        for (std::size_t ri = 0; ri < out.roads.size(); ++ri) {
+            if (out.roads[ri].motorway) continue;
+            std::vector<Cut> cuts = crossings(out.roads[ri].points, out.roads[mi].points);
+            // From the far end back, so a stretch put in does not move the arc
+            // lengths of the crossings still to come.
+            for (auto it = cuts.rbegin(); it != cuts.rend(); ++it) {
+                Road& r = out.roads[ri];
+                Road& m = out.roads[mi];
+                const Cut& x = *it;
+                const std::vector<float> ra = arcOf(r.points), mpa = arcOf(m.points);
+                auto inSpan = [](const Road& rd, const std::vector<float>& arc, float s) {
+                    for (const Span& sp : rd.bridges)
+                        if (s > arc[static_cast<std::size_t>(sp.a)] - 2.0f && s < arc[static_cast<std::size_t>(sp.b)] + 2.0f) return true;
+                    return false;
+                };
+                // Already apart: the road is on a deck of its own, or passes
+                // under one of the Autobahn's viaducts.
+                if (inSpan(r, ra, x.sa) || inSpan(m, mpa, x.sb)) { ++out.report.overpasses; continue; }
+                const float mh = alongAt(ma, mlv, x.sb);
+                const float rg = g.heightAt(x.at);
+                const float sn = std::max(x.sin, 0.35f);
+                const float hm = glm::clamp((0.5f * r.width + 7.0f) / sn, 12.0f, 60.0f);   // an opening in the bank
+                bool done = false;
+                // 1. Under, where the Autobahn stands high enough on its bank
+                //    already: an opening in it wide enough for the road and its
+                //    shoulders, taking in a bridge of its own close by.
+                if (mh - rg >= kOverpassClear + 0.5f)
+                    done = insertStretch(m, x.sb - hm, x.sb + hm, 0.0f, 0.0f, 0.0f, 0.0f, true, true);
+                // 2. Over: a deck from verge to verge and beyond (and over a
+                //    bridge of the road's own close by), its top kOverpassClear
+                //    over the carriageway -- or on the ground, where the Autobahn
+                //    is in a cutting deep enough -- and ramps of 6 % up to it, 9 %
+                //    where there is no more room.
+                // A bridge of the road's own where a ramp would be is taken
+                // in as well, the deck running on from it at its height.
+                if (!done) {
+                    // ...and over the whole cutting where the Autobahn runs in
+                    // one: its slopes reach out 1.5 m for every metre of depth.
+                    const float cut = std::max(rg - mh, 0.0f);
+                    const float hd = glm::clamp((kMotorwayHalf + kMotorwayVerge + 1.5f * cut + 6.0f) / sn, 22.0f, 160.0f);
+                    const float deck = mh + kOverpassClear;
+                    for (const float grade : {0.06f, 0.09f})
+                        for (const float reach : {60.0f, 200.0f}) {
+                            if (done) break;
+                            float s0 = x.sa - hd, s1 = x.sa + hd;
+                            mergeRange(r, ra, s0, s1, reach);
+                            const float l0 = std::max(deck - g.heightAt(pointAt(r.points, s0)), 0.0f);
+                            const float l1 = std::max(deck - g.heightAt(pointAt(r.points, s1)), 0.0f);
+                            const float rin = std::max(l0 / grade, 20.0f), rout = std::max(l1 / grade, 20.0f);
+                            done = insertStretch(r, s0, s1, l0, l1, rin, rout, true, true);
+                        }
+                }
+                // 3. Under, in a trough: the road let down at 8 % until the
+                //    Autobahn, over it on a short bridge, clears it.
+                if (!done) {
+                    const Road keepM = m;
+                    const float hu = glm::clamp((kMotorwayHalf + kMotorwayVerge + 3.0f) / sn, 16.0f, 60.0f);
+                    const float low = std::min(mh - (kOverpassClear + 0.7f) - rg, 0.0f);
+                    const float ramp = std::max(-low / 0.08f, 20.0f);
+                    if (insertStretch(m, x.sb - hm, x.sb + hm, 0.0f, 0.0f, 0.0f, 0.0f, true, true)) {
+                        done = insertStretch(r, x.sa - hu, x.sa + hu, low, low, ramp, ramp, false);
+                        if (!done) m = keepM;
+                    }
+                }
+                // 4. No room for either: the Autobahn goes up and over, eased in
+                //    at 2.5 % a side.
+                if (!done) {
+                    const float lift = std::max(rg + kOverpassClear - mh, 0.0f);
+                    for (const float grade : {0.025f, 0.04f}) {
+                        const float ramp = std::max(lift / grade, 40.0f);
+                        if ((done = insertStretch(m, x.sb - hm, x.sb + hm, lift, lift, ramp, ramp, true, true))) break;
+                    }
+                }
+                if (done) ++out.report.overpasses;
+                else if (std::getenv("WG_GRADEDEBUG"))
+                    std::fprintf(stderr, "[worldgen] %s x %s at %.0f,%.0f: no way over or under "
+                                 "(road %.0f of %.0f m, Autobahn %.0f m up from the ground)\n",
+                                 r.name.c_str(), m.name.c_str(), x.at.x, x.at.y, x.sa,
+                                 polyLength(r.points), mh - rg);
+            }
+        }
+    }
+    for (Road& r : out.roads) {
+        r.lifts.resize(r.points.size(), 0.0f);
+        r.length = polyLength(r.points);
+    }
+}
+
 void planRoads(Plan& out, const Params& p, const Character& c) {
     if (!p.stages.roads) return;
     Grid& g = out.grid;
     Router router(g, c, out.sea ? out.seaLevel + 2.0f : -1e30f);
     Rng rng(p.seed ^ kPhaseRoads);
+    // The Autobahns, planned already: their corridors are crossed, not followed.
+    for (const Road& m : out.roads)
+        if (m.motorway)
+            for (int k = 0; k < g.n * g.n; ++k)
+                if (lineDist(g.at(k % g.n, k / g.n), m.points) < kMotorwayHalf + 20.0f)
+                    router.motorway[static_cast<std::size_t>(k)] = 1;
 
     // --- Where roads leave the map -------------------------------------------
     std::vector<glm::vec2> exits;
@@ -1097,12 +1976,28 @@ void planRoads(Plan& out, const Params& p, const Character& c) {
             if (static_cast<int>(exits.size()) >= c.exits) break;
             bool crowded = false;
             for (const glm::vec2& e : exits) crowded = crowded || glm::length(e - cd.at) < 0.45f * p.size;
+            // ...nor beside an Autobahn's own way off the map.
+            for (const Road& m : out.roads)
+                if (m.motorway)
+                    crowded = crowded || glm::length(m.points.front() - cd.at) < 300.0f ||
+                              glm::length(m.points.back() - cd.at) < 300.0f;
             if (!crowded) exits.push_back(cd.at);
         }
     }
 
     // --- Which places are joined ----------------------------------------------
+    // The network is a hierarchy as the places are: the big ones are joined to
+    // each other first and most directly -- the trunk roads -- and a village
+    // hangs off whatever is nearest. So a link between two big places counts as
+    // shorter than it is (a city to a town by 0.7 of its length), and the tree
+    // grown from the biggest place takes the trunk before it takes the lanes.
     const int nt = static_cast<int>(out.towns.size());
+    auto tierOf = [&](int node) {   // an exit is the rest of the country: a city
+        return node >= 0 ? out.towns[static_cast<std::size_t>(node)].tier : Tier::City;
+    };
+    auto linkWeight = [&](int a, int b) {
+        return 1.0f - 0.1f * static_cast<float>(std::min(tierOf(a), tierOf(b)));
+    };
     std::vector<std::pair<int, int>> links;      // town indices; -1-e = exit e
     if (nt > 0) {
         std::vector<char> in(static_cast<std::size_t>(nt), 0);
@@ -1113,8 +2008,8 @@ void planRoads(Plan& out, const Params& p, const Character& c) {
                 if (!in[static_cast<std::size_t>(a)]) continue;
                 for (int b = 0; b < nt; ++b) {
                     if (in[static_cast<std::size_t>(b)]) continue;
-                    const float d = glm::length(out.towns[static_cast<std::size_t>(a)].center -
-                                                out.towns[static_cast<std::size_t>(b)].center);
+                    const float d = linkWeight(a, b) * glm::length(out.towns[static_cast<std::size_t>(a)].center -
+                                                                   out.towns[static_cast<std::size_t>(b)].center);
                     if (d < bd) { bd = d; ba = a; bb = b; }
                 }
             }
@@ -1150,9 +2045,11 @@ void planRoads(Plan& out, const Params& p, const Character& c) {
             links.push_back({ba, bb});
         }
         for (int e = 0; e < static_cast<int>(exits.size()); ++e) {
+            // The roads out of the country start in its big places.
             float bd = 1e30f; int bt = 0;
             for (int t = 0; t < nt; ++t) {
-                const float d = glm::length(out.towns[static_cast<std::size_t>(t)].center - exits[static_cast<std::size_t>(e)]);
+                const float d = linkWeight(t, -1 - e) *
+                                glm::length(out.towns[static_cast<std::size_t>(t)].center - exits[static_cast<std::size_t>(e)]);
                 if (d < bd) { bd = d; bt = t; }
             }
             links.push_back({bt, -1 - e});
@@ -1186,7 +2083,15 @@ void planRoads(Plan& out, const Params& p, const Character& c) {
             // whose lead runs down a bank is a worse gate however well it faces.
             const float leadLen = t.village ? 20.0f : 40.0f;
             const float lead = std::fabs(g.heightAt(gt + gd * leadLen) - g.heightAt(gt)) / leadLen;
+            // ...and a gate that opens straight onto the water would have the road
+            // take its bridge before it has squared off the street.
+            bool wetAhead = false;
+            for (float f : {1.0f, 1.8f, 2.6f}) {
+                const use::Kind u = useAt(g, gt + gd * (leadLen * f));
+                wetAhead = wetAhead || u == use::River || u == use::Sea;
+            }
             const float s = glm::dot(d, gd) - 3.0f * std::max(lead - 0.5f * c.maxGrade, 0.0f) / std::max(c.maxGrade, 0.01f)
+                          - (wetAhead ? 4.0f : 0.0f)
                           - (gateUsed[static_cast<std::size_t>(node)][static_cast<std::size_t>(q)] ? 1.2f : 0.0f)
                           - (out.sea && g.heightAt(gt + gd * leadLen) < out.seaLevel + 1.0f ? 5.0f : 0.0f);
             if (s > bs) { bs = s; best = q; }
@@ -1212,7 +2117,14 @@ void planRoads(Plan& out, const Params& p, const Character& c) {
         const Router::Route route = router.route(from, to, b < 0 ? 150.0f : 0.0f);
         const std::vector<int>& cells = route.cells;
         Road road;
-        road.width = c.roadWidth;
+        // A trunk road is wider than a lane: between towns a metre more, between
+        // cities (and from one off the map) two -- a Bundesstrasse.
+        switch (std::min(tierOf(a), tierOf(b))) {
+        case Tier::City:    road.width = c.roadWidth + 2.0f; break;
+        case Tier::Town:
+        case Tier::Suburb:  road.width = c.roadWidth + 1.0f; break;
+        case Tier::Village: road.width = c.roadWidth; break;
+        }
         road.from = a; road.to = b;
         if (cells.empty()) {
             if (a >= 0) ++out.report.unreached;
@@ -1337,6 +2249,8 @@ void dropUnreached(Plan& out, const Params& p) {
         ++out.report.dropped;
     }
     out.towns = std::move(kept);
+    for (Town& t : out.towns)
+        if (t.parent >= 0) t.parent = remap[static_cast<std::size_t>(t.parent)];
     for (Road& rd : out.roads) {
         if (rd.from >= 0) rd.from = remap[static_cast<std::size_t>(rd.from)];
         if (rd.to >= 0)   rd.to   = remap[static_cast<std::size_t>(rd.to)];
@@ -1347,12 +2261,14 @@ void dropUnreached(Plan& out, const Params& p) {
 // --- Stage 5: farmsteads along the country roads ---------------------------------
 
 void planFarms(Plan& out, const Params& p, const Character& c, const GroundFn& groundAt) {
-    if (!p.stages.farms || c.farms <= 0 || out.roads.empty()) return;
+    const int want = settlement(c, p.size).farms;
+    if (!p.stages.farms || want <= 0 || out.roads.empty()) return;
     Grid& g = out.grid;
     struct Cand { float score; glm::vec2 at; float yaw; };
     std::vector<Cand> cands;
     for (std::size_t ri = 0; ri < out.roads.size(); ++ri) {
         const Road& r = out.roads[ri];
+        if (r.motorway) continue;   // a farm has no way onto the Autobahn
         const float total = polyLength(r.points);
         for (float s = 60.0f; s < total - 60.0f; s += 45.0f) {
             const glm::vec2 a = pointAt(r.points, s), b = pointAt(r.points, s + 2.0f);
@@ -1385,7 +2301,7 @@ void planFarms(Plan& out, const Params& p, const Character& c, const GroundFn& g
     static const housegen::Preset alts[] = {housegen::Preset::Classic, housegen::Preset::Cottage,
                                             housegen::Preset::LargeFamily};
     for (const Cand& cd : cands) {
-        if (static_cast<int>(out.farms.size()) >= c.farms) break;
+        if (static_cast<int>(out.farms.size()) >= want) break;
         bool crowded = false;
         for (const Farm& f : out.farms) crowded = crowded || glm::length(f.pos - cd.at) < 240.0f;
         for (const Town& t : out.towns) crowded = crowded || glm::length(t.center - cd.at) < t.radius() + 150.0f;
@@ -1533,6 +2449,81 @@ sunpos::Place cityPlace(const char* name) {
 }
 } // namespace
 
+// The settlement over the urbanity, at the nodes below: what a 3 km map holds.
+// Read down a column: farmland (0.3) is three villages and a market town; a city
+// region (0.75) a city, a suburb at its edge, two towns and three villages left.
+namespace {
+constexpr float kUrbanAt[8] = {0.0f, 0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.9f, 1.0f};
+float overUrbanity(const float (&v)[8], float u) {
+    u = glm::clamp(u, 0.0f, 1.0f);
+    for (int i = 1; i < 8; ++i)
+        if (u <= kUrbanAt[i]) {
+            const float t = (u - kUrbanAt[i - 1]) / (kUrbanAt[i] - kUrbanAt[i - 1]);
+            return glm::mix(v[i - 1], v[i], t);
+        }
+    return v[7];
+}
+int rounded(float x) { return static_cast<int>(std::floor(std::max(x, 0.0f) + 0.5f)); }
+} // namespace
+
+Settlement settlement(const Character& c, float size) {
+    Settlement s;
+    static const float cities[8]   = {0.0f, 0.0f, 0.0f, 0.2f, 1.0f, 1.0f, 1.0f, 1.0f};
+    static const float suburbs[8]  = {0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 1.0f, 2.0f, 3.0f};
+    static const float towns[8]    = {0.0f, 0.3f, 1.0f, 1.6f, 1.4f, 1.8f, 2.2f, 2.4f};
+    static const float villages[8] = {1.0f, 2.6f, 3.2f, 3.6f, 3.2f, 2.8f, 2.2f, 1.6f};
+    static const float farms[8]    = {6.0f, 9.0f, 8.0f, 7.0f, 5.0f, 3.5f, 2.0f, 1.0f};
+    const float u = glm::clamp(c.urbanity, 0.0f, 1.0f);
+    // More land holds more places, but each needs the land round it: a map
+    // twice as wide holds about two and a half times as many, not four.
+    const float k = glm::clamp(std::pow(std::max(size, 100.0f) / 3000.0f, 1.3f), 0.2f, 6.0f);
+    s.cities   = std::min(rounded(overUrbanity(cities, u) * std::sqrt(k)), 3);
+    s.suburbs  = s.cities > 0 ? std::min(rounded(overUrbanity(suburbs, u) * (0.6f + 0.4f * static_cast<float>(s.cities))),
+                                         std::min(3 * s.cities, 5))
+                              : 0;
+    s.towns    = std::min(rounded(overUrbanity(towns, u) * k), 6);
+    s.villages = std::min(rounded(overUrbanity(villages, u) * k), 14);
+    s.farms    = std::min(rounded(overUrbanity(farms, u) * k * std::max(c.farmland, 0.0f)), 30);
+    // The biggest city: a city from nine tenths of its preset up, a metropolis
+    // once the land is that urban (and the map that big).
+    s.city = u >= 0.85f && size >= 2500.0f ? cityplan::Preset::Metropolis : cityplan::Preset::City;
+    s.cityScale = s.city == cityplan::Preset::Metropolis ? glm::mix(0.75f, 1.0f, smooth01(0.85f, 1.0f, u))
+                                                         : glm::mix(0.65f, 1.0f, smooth01(0.45f, 0.8f, u));
+    // The market town grows with the country round it, until a city takes over.
+    s.townScale    = glm::mix(0.85f, 1.2f, smooth01(0.2f, 0.55f, u));
+    // Out in the wild a village is a hamlet.
+    s.villageScale = glm::mix(0.6f, 1.0f, smooth01(0.0f, 0.15f, u));
+    // Counted by hand: the counts are the user's, the sizes still the urbanity's.
+    if (c.ownCounts) {
+        s.cities = std::max(c.cities, 0);  s.suburbs = std::max(c.suburbs, 0);
+        s.towns  = std::max(c.towns, 0);   s.villages = std::max(c.villages, 0);
+        s.farms  = std::max(c.farms, 0);
+        s.city   = c.city;
+        if (s.city != cityplan::Preset::Metropolis) s.cityScale = std::max(s.cityScale, 0.9f);
+    }
+    return s;
+}
+
+const char* urbanityName(float u) {
+    if (u < 0.08f) return "Wilderness: hamlets";
+    if (u < 0.22f) return "Remote: villages, farms";
+    if (u < 0.38f) return "Farmland: villages, a market town";
+    if (u < 0.52f) return "Small-town country";
+    if (u < 0.7f)  return "A city and its country";
+    if (u < 0.86f) return "City region: suburbs, towns";
+    return "Metropolitan";
+}
+
+const char* tierName(Tier t) {
+    switch (t) {
+    case Tier::Village: return "village";
+    case Tier::Suburb:  return "suburb";
+    case Tier::Town:    return "town";
+    case Tier::City:    return "city";
+    }
+    return "?";
+}
+
 Character character(Region r) {
     Character c;
     // The land of each, then everything else. `land(...)` takes the terrain
@@ -1551,9 +2542,9 @@ Character character(Region r) {
         // river would have to cut its way out of. The hills make valleys enough.
         land(70.0f, 1.6f, 0.00035f, 0.0016f, 60.0f, 0.9f, 0.0f, 0.0f, 120.0f, 1.0f, 6);
         c.rivers = 1; c.brooks = 3; c.river = rivergen::Preset::River; c.brook = rivergen::Preset::Brook;
-        c.towns = 1; c.villages = 3; c.town = cityplan::Preset::SmallTown; c.village = cityplan::Preset::Village;
-        c.farms = 8; c.farmHouse = housegen::Preset::CountryHouse; c.siteSlope = 0.08f;
-        c.roadWidth = 7.0f; c.maxGrade = 0.08f; c.extraRoads = 0.35f; c.exits = 2;
+        c.urbanity = 0.3f; c.farmland = 1.0f; c.town = cityplan::Preset::SmallTown; c.village = cityplan::Preset::Village;
+        c.farmHouse = housegen::Preset::CountryHouse; c.siteSlope = 0.08f;
+        c.roadWidth = 7.0f; c.maxGrade = 0.08f; c.extraRoads = 0.35f; c.exits = 2; c.motorways = 1;
         c.forest = 0.6f; c.treeLine = 0.0f; c.rocks = 0.2f; c.rockSlope = 0.6f;
         // Slate country: slate on the crags, slate on the roofs.
         c.facade = {0.92f, 0.90f, 0.85f}; c.roof = {0.22f, 0.23f, 0.25f}; c.rockType = 4;
@@ -1563,10 +2554,10 @@ Character character(Region r) {
         land(110.0f, 1.5f, 0.0003f, 0.0018f, 220.0f, 1.6f, 0.0f, 0.0f, 150.0f, 1.2f, 7);
         c.backdrop = 1200.0f;
         c.rivers = 1; c.brooks = 3; c.river = rivergen::Preset::MountainStream; c.brook = rivergen::Preset::Brook;
-        c.towns = 0; c.villages = 3; c.village = cityplan::Preset::Village;
-        c.farms = 5; c.farmHouse = housegen::Preset::CountryHouse; c.siteSlope = 0.14f;
+        c.urbanity = 0.15f; c.farmland = 0.6f; c.village = cityplan::Preset::Village;
+        c.farmHouse = housegen::Preset::CountryHouse; c.siteSlope = 0.14f;
         c.villageScale = 0.85f;
-        c.roadWidth = 6.0f; c.maxGrade = 0.11f; c.extraRoads = 0.2f; c.exits = 1;
+        c.roadWidth = 6.0f; c.maxGrade = 0.11f; c.extraRoads = 0.2f; c.exits = 1; c.motorways = 1;
         c.forest = 0.75f; c.treeLine = 260.0f; c.rocks = 0.8f; c.rockSlope = 0.45f;
         c.facade = {0.93f, 0.91f, 0.86f}; c.roof = {0.30f, 0.27f, 0.24f}; c.rockType = 2;
         c.trees = {{"Spruce", 0.6f}, {"Scots pine", 0.25f}, {"Birch", 0.15f}};
@@ -1575,9 +2566,9 @@ Character character(Region r) {
     case Region::Lowland:
         land(25.0f, 1.0f, 0.0004f, 0.0012f, 4.0f, 0.7f, 8.0f, 0.0f, 100.0f, 1.0f, 5);
         c.rivers = 1; c.brooks = 3; c.river = rivergen::Preset::WideRiver; c.brook = rivergen::Preset::Creek;
-        c.towns = 1; c.villages = 4; c.town = cityplan::Preset::SmallTown; c.village = cityplan::Preset::Village;
-        c.farms = 12; c.farmHouse = housegen::Preset::Classic; c.siteSlope = 0.05f;
-        c.roadWidth = 7.5f; c.maxGrade = 0.06f; c.extraRoads = 0.5f; c.exits = 3;
+        c.urbanity = 0.42f; c.farmland = 1.6f; c.town = cityplan::Preset::SmallTown; c.village = cityplan::Preset::Village;
+        c.farmHouse = housegen::Preset::Classic; c.siteSlope = 0.05f;
+        c.roadWidth = 7.5f; c.maxGrade = 0.06f; c.extraRoads = 0.5f; c.exits = 3; c.motorways = 1;
         c.forest = 0.3f; c.treeLine = 0.0f; c.rocks = 0.0f; c.rockSlope = 0.8f;
         // Brick and clay: the plain has no stone of its own but what the ice left.
         c.facade = {0.60f, 0.30f, 0.22f}; c.roof = {0.55f, 0.22f, 0.14f}; c.rockType = 0;
@@ -1588,9 +2579,9 @@ Character character(Region r) {
         land(60.0f, 2.4f, 0.0004f, 0.0016f, 30.0f, 1.0f, 12.0f, 0.0f, 150.0f, 1.0f, 6);
         c.seaShare = 0.3f;
         c.rivers = 1; c.brooks = 2; c.river = rivergen::Preset::River; c.brook = rivergen::Preset::Brook;
-        c.towns = 1; c.villages = 2; c.town = cityplan::Preset::SmallTown; c.village = cityplan::Preset::Village;
-        c.farms = 6; c.farmHouse = housegen::Preset::Cottage; c.siteSlope = 0.08f;
-        c.roadWidth = 7.0f; c.maxGrade = 0.08f; c.extraRoads = 0.3f; c.exits = 2;
+        c.urbanity = 0.35f; c.farmland = 0.8f; c.town = cityplan::Preset::SmallTown; c.village = cityplan::Preset::Village;
+        c.farmHouse = housegen::Preset::Cottage; c.siteSlope = 0.08f;
+        c.roadWidth = 7.0f; c.maxGrade = 0.08f; c.extraRoads = 0.3f; c.exits = 2; c.motorways = 1;
         c.forest = 0.35f; c.treeLine = 0.0f; c.rocks = 0.35f; c.rockSlope = 0.5f;
         c.facade = {0.95f, 0.95f, 0.93f}; c.roof = {0.58f, 0.24f, 0.15f}; c.rockType = 0;
         c.trees = {{"Scots pine", 0.5f}, {"Birch", 0.3f}, {"Shrub", 0.2f}};
@@ -1600,8 +2591,8 @@ Character character(Region r) {
         land(120.0f, 2.0f, 0.00035f, 0.0016f, 200.0f, 1.5f, 80.0f, 0.0f, 150.0f, 1.2f, 7);
         c.seaShare = 0.25f;
         c.rivers = 1; c.brooks = 2; c.river = rivergen::Preset::MountainStream; c.brook = rivergen::Preset::Brook;
-        c.towns = 0; c.villages = 2; c.village = cityplan::Preset::Village;
-        c.farms = 3; c.farmHouse = housegen::Preset::Cottage; c.siteSlope = 0.16f;
+        c.urbanity = 0.1f; c.farmland = 0.4f; c.village = cityplan::Preset::Village;
+        c.farmHouse = housegen::Preset::Cottage; c.siteSlope = 0.16f;
         c.villageScale = 0.65f;
         c.roadWidth = 6.0f; c.maxGrade = 0.11f; c.extraRoads = 0.0f; c.exits = 1;
         c.forest = 0.6f; c.treeLine = 220.0f; c.rocks = 0.9f; c.rockSlope = 0.42f;
@@ -1616,8 +2607,8 @@ Character character(Region r) {
         // the mesa has to climb in fifteen metres.
         land(60.0f, 1.0f, 0.0004f, 0.0015f, 25.0f, 1.0f, 90.0f, 0.5f, 120.0f, 1.0f, 6);
         c.rivers = 1; c.brooks = 0; c.river = rivergen::Preset::River; c.brook = rivergen::Preset::Creek;
-        c.towns = 0; c.villages = 2; c.village = cityplan::Preset::Village;
-        c.farms = 2; c.farmHouse = housegen::Preset::Bungalow; c.siteSlope = 0.09f;
+        c.urbanity = 0.1f; c.farmland = 0.25f; c.village = cityplan::Preset::Village;
+        c.farmHouse = housegen::Preset::Bungalow; c.siteSlope = 0.09f;
         c.roadWidth = 7.0f; c.maxGrade = 0.09f; c.extraRoads = 0.0f; c.exits = 2;
         c.forest = 0.08f; c.treeLine = 0.0f; c.rocks = 1.0f; c.rockSlope = 0.38f;
         c.facade = {0.80f, 0.60f, 0.44f}; c.roof = {0.66f, 0.34f, 0.20f}; c.rockType = 1;
@@ -1629,8 +2620,8 @@ Character character(Region r) {
         c.island = 0.8f;
         c.seaShare = 0.5f;
         c.rivers = 1; c.brooks = 1; c.river = rivergen::Preset::Creek; c.brook = rivergen::Preset::Brook;
-        c.towns = 0; c.villages = 2; c.village = cityplan::Preset::Village;
-        c.farms = 4; c.farmHouse = housegen::Preset::Cottage; c.siteSlope = 0.1f;
+        c.urbanity = 0.12f; c.farmland = 0.5f; c.village = cityplan::Preset::Village;
+        c.farmHouse = housegen::Preset::Cottage; c.siteSlope = 0.1f;
         c.roadWidth = 6.0f; c.maxGrade = 0.09f; c.extraRoads = 0.5f; c.exits = 0;
         c.forest = 0.45f; c.treeLine = 0.0f; c.rocks = 0.45f; c.rockSlope = 0.48f;
         c.facade = {0.95f, 0.94f, 0.90f}; c.roof = {0.62f, 0.30f, 0.18f}; c.rockType = 3;
@@ -1809,7 +2800,9 @@ Plan plan(const Params& p, const fitzel::TerrainSettings& current, float current
 
     planRivers(out, p, c, groundAt);
     planTowns(out, p, c);
+    planMotorways(out, p, c);
     planRoads(out, p, c);
+    separateGrades(out);
     dropUnreached(out, p);
     planFarms(out, p, c, groundAt);
     planRocks(out, p, c, groundAt);
@@ -1821,10 +2814,21 @@ Plan plan(const Params& p, const fitzel::TerrainSettings& current, float current
         (rv.brook ? r.brooks : r.rivers)++;
         r.riverKm += rv.length / 1000.0f;
     }
-    for (const Town& t : out.towns) (t.village ? r.villages : r.towns)++;
+    for (const Town& t : out.towns)
+        switch (t.tier) {
+        case Tier::City:    ++r.cities; break;
+        case Tier::Suburb:  ++r.suburbs; break;
+        case Tier::Town:    ++r.towns; break;
+        case Tier::Village: ++r.villages; break;
+        }
     for (const Road& rd : out.roads) {
-        ++r.roads;
         r.bridges += static_cast<int>(rd.bridges.size());
+        if (rd.motorway) {
+            ++r.motorways;
+            r.motorwayKm += rd.length / 1000.0f;
+            continue;
+        }
+        ++r.roads;
         r.roadKm += rd.length / 1000.0f;
         r.steepestRoad = std::max(r.steepestRoad, rd.maxGrade);
     }
@@ -1977,11 +2981,14 @@ void save(nlohmann::json& j, const Params& p) {
     l["backdrop"] = c.backdrop; l["island"] = c.island;
     l["seaShare"] = c.seaShare; l["rivers"] = c.rivers; l["brooks"] = c.brooks;
     l["river"] = static_cast<int>(c.river); l["brook"] = static_cast<int>(c.brook);
+    l["urbanity"] = c.urbanity; l["ownCounts"] = c.ownCounts; l["farmland"] = c.farmland;
+    l["cities"] = c.cities; l["city"] = static_cast<int>(c.city); l["suburbs"] = c.suburbs;
     l["towns"] = c.towns; l["villages"] = c.villages;
     l["town"] = static_cast<int>(c.town); l["village"] = static_cast<int>(c.village);
     l["farms"] = c.farms; l["farmHouse"] = static_cast<int>(c.farmHouse);
     l["siteSlope"] = c.siteSlope; l["villageScale"] = c.villageScale;
     l["roadWidth"] = c.roadWidth; l["maxGrade"] = c.maxGrade; l["extraRoads"] = c.extraRoads; l["exits"] = c.exits;
+    l["motorways"] = c.motorways;
     l["forest"] = c.forest; l["treeLine"] = c.treeLine; l["rocks"] = c.rocks; l["rockSlope"] = c.rockSlope;
     putVec(l, "facade", c.facade); putVec(l, "roof", c.roof); l["rockType"] = c.rockType;
     nlohmann::json trees = nlohmann::json::array();
@@ -2040,6 +3047,17 @@ void load(const nlohmann::json& j, Params& p) {
     getEnum("river", c.river, static_cast<int>(rivergen::Preset::Count));
     getEnum("brook", c.brook, static_cast<int>(rivergen::Preset::Count));
     get(l, "towns", c.towns); get(l, "villages", c.villages);
+    // A recipe from before the urbanity counted its places by hand: they stay
+    // its own, or the world it made would come back settled differently.
+    if (l.contains("urbanity")) {
+        get(l, "urbanity", c.urbanity); get(l, "ownCounts", c.ownCounts);
+    } else if (l.contains("towns")) {
+        c.ownCounts = true;
+        c.cities = 0; c.suburbs = 0;
+    }
+    get(l, "farmland", c.farmland);
+    get(l, "cities", c.cities); get(l, "suburbs", c.suburbs);
+    getEnum("city", c.city, static_cast<int>(cityplan::Preset::Count));
     getEnum("town", c.town, static_cast<int>(cityplan::Preset::Count));
     getEnum("village", c.village, static_cast<int>(cityplan::Preset::Count));
     get(l, "farms", c.farms);
@@ -2047,6 +3065,9 @@ void load(const nlohmann::json& j, Params& p) {
     get(l, "siteSlope", c.siteSlope); get(l, "villageScale", c.villageScale);
     get(l, "roadWidth", c.roadWidth); get(l, "maxGrade", c.maxGrade); get(l, "extraRoads", c.extraRoads);
     get(l, "exits", c.exits);
+    // None in a recipe saved before them: it plans the world it planned then.
+    c.motorways = 0;
+    get(l, "motorways", c.motorways);
     get(l, "forest", c.forest); get(l, "treeLine", c.treeLine); get(l, "rocks", c.rocks); get(l, "rockSlope", c.rockSlope);
     getVec(l, "facade", c.facade); getVec(l, "roof", c.roof); get(l, "rockType", c.rockType);
     if (const auto it = l.find("place"); it != l.end() && it->is_object()) {

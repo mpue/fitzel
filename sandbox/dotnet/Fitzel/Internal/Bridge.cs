@@ -55,6 +55,10 @@ namespace Fitzel.Internal
         static readonly Dictionary<int, Live> live = new Dictionary<int, Live>();
         static int nextHandle = 1;
 
+        // In the browser (Fitzel.Web) there is no function table to swap: the
+        // engine is another WebAssembly module, Browser.cs is the way in and
+        // these entry points are plain methods it calls.
+#if !BROWSER
         [UnmanagedCallersOnly]
         public static int Init(NativeApi* native, ManagedApi* managed)
         {
@@ -69,6 +73,7 @@ namespace Fitzel.Internal
             managed->Scan = &Scan;
             return Version;
         }
+#endif
 
         // --- Reporting ------------------------------------------------------
         internal static void Log(string s)
@@ -90,8 +95,10 @@ namespace Fitzel.Internal
         }
 
         // --- The assembly ---------------------------------------------------
+#if !BROWSER
         [UnmanagedCallersOnly]
-        static int Load(byte* dll, int dllLen, byte* pdb, int pdbLen)
+#endif
+        internal static int Load(byte* dll, int dllLen, byte* pdb, int pdbLen)
         {
             try
             {
@@ -116,8 +123,10 @@ namespace Fitzel.Internal
             }
         }
 
+#if !BROWSER
         [UnmanagedCallersOnly]
-        static void Unload()
+#endif
+        internal static void Unload()
         {
             try { DropAll(); } catch (Exception e) { Report(e, "unload"); }
         }
@@ -184,8 +193,10 @@ namespace Fitzel.Internal
             m == null ? null : (Action)Delegate.CreateDelegate(typeof(Action), b, m);
 
         // --- Behaviours -----------------------------------------------------
+#if !BROWSER
         [UnmanagedCallersOnly]
-        static int Create(int entity, byte* cls)
+#endif
+        internal static int Create(int entity, byte* cls)
         {
             string name = Utf8.From(cls);
             try
@@ -223,8 +234,10 @@ namespace Fitzel.Internal
             }
         }
 
+#if !BROWSER
         [UnmanagedCallersOnly]
-        static int Call(int h, int fn, float dt, float time)
+#endif
+        internal static int Call(int h, int fn, float dt, float time)
         {
             if (!live.TryGetValue(h, out var l)) return 0;
             var a = fn == 0 ? l.Start : l.Update;
@@ -243,8 +256,10 @@ namespace Fitzel.Internal
             }
         }
 
+#if !BROWSER
         [UnmanagedCallersOnly]
-        static void Destroy(int h)
+#endif
+        internal static void Destroy(int h)
         {
             if (!live.Remove(h, out var l)) return;
             try { l.OnDestroy?.Invoke(); }
@@ -279,8 +294,10 @@ namespace Fitzel.Internal
             return -1;
         }
 
+#if !BROWSER
         [UnmanagedCallersOnly]
-        static void SetParam(int h, byte* nameP, int type, double num, int b, byte* str, float* vec)
+#endif
+        internal static void SetParam(int h, byte* nameP, int type, double num, int b, byte* str, float* vec)
         {
             if (!live.TryGetValue(h, out var l)) return;
             string name = Utf8.From(nameP);
@@ -307,8 +324,10 @@ namespace Fitzel.Internal
             }
         }
 
+#if !BROWSER
         [UnmanagedCallersOnly]
-        static int Scan(byte* cls, void* ctx, delegate* unmanaged<void*, byte*, int, double, int, byte*, float*, void> sink)
+#endif
+        internal static int Scan(byte* cls, void* ctx, delegate* unmanaged<void*, byte*, int, double, int, byte*, float*, void> sink)
         {
             string name = Utf8.From(cls);
             try

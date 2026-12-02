@@ -569,6 +569,10 @@ public:
     bool      slide     = false;             // slide (translate) vs swing (rotate)
     float     angle     = 90.0f;             // swing angle (degrees, around Y)
     glm::vec3 offset{0.0f, 0.0f, 2.0f};      // slide travel
+    // Swing: where the hinge axis (vertical) runs, from the entity's centre in its
+    // own closed frame. Zero turns the door about its middle, as before; a door
+    // leaf modelled on its own wants its hinge edge here, so it swings like one.
+    glm::vec3 hinge{0.0f};
     float     speed     = 2.5f;              // open/close rate (1/sec)
     bool      startOpen = false;             // initial state at Play start
 
@@ -908,6 +912,33 @@ public:
     // Water: an object with a Wet component that "gets wet" soaks up these
     // particles while they fall inside its box (a shower on a figure).
     bool      wets       = false;
+
+    // --- Sprite sheet ----------------------------------------------------------
+    // A sprite laid out as columns x rows of frames, read left to right and top
+    // to bottom: a flipbook. Filmed fire or smoke on black, cut into frames, is
+    // what makes a flame read as a flame -- a soft dot cannot, however many of
+    // them there are. Neighbouring frames are blended, so 24 frames a second of
+    // footage plays smoothly at any frame rate. 1 x 1 is a plain sprite.
+    float     sheetCols  = 1.0f;      // whole numbers carried as floats (see burst)
+    float     sheetRows  = 1.0f;
+    // Frames a second; 0 plays the whole sheet once over a particle's life.
+    float     frameRate  = 0.0f;
+    // Start each particle somewhere else in the sheet -- where it still has its
+    // whole life to play before the sheet runs out, so a sequence that does not
+    // loop never jumps back to its first frame in front of the camera.
+    bool      frameRandom = false;
+    bool      mirror     = false;     // mirror every other particle left to right
+    float     aspect     = 1.0f;      // the quad's width over its height
+    // Fraction of a particle's life over which it fades in from nothing: a big
+    // flame or smoke sprite that appears at full strength pops.
+    float     fadeIn     = 0.0f;
+    // Metres over which a particle fades out where the scene stands just behind
+    // it, so a flame meets the coals it burns on and smoke the wall it drifts
+    // along without the hard line a flat quad cuts through them. 0 = off.
+    float     soft       = 0.0f;
+    // A wandering push in m/s^2, different for every particle: embers that rise
+    // in straight lines read as a fountain.
+    float     turbulence = 0.0f;
 
     std::unique_ptr<ComponentBase> clone() const override {
         return std::make_unique<ParticleComponent>(*this);
@@ -1599,8 +1630,10 @@ public:
     // SHOOTS one -- it cuts between the moves an advert is made of instead of
     // holding a single angle (see MultiShot.hpp); Cockpit is BOLTED to the thing
     // it hangs on -- no easing, no aiming, no level horizon, the view from the
-    // seat.
-    enum Mode { Static = 0, Follow = 1, Multishot = 2, Cockpit = 3 };
+    // seat. Rts is the strategy game's eye: it looks down at a point on the
+    // ground, and the keyboard, the screen's edge and the wheel move that point,
+    // not the camera.
+    enum Mode { Static = 0, Follow = 1, Multishot = 2, Cockpit = 3, Rts = 4 };
 
     int   mode          = Static;
     float fov           = 60.0f; // vertical field of view (degrees)
@@ -1660,6 +1693,40 @@ public:
     // to catch up with (stiffness), nothing to keep in frame (lookHeight) and no
     // horizon to hold level (rollWith): the window and the world have to agree
     // exactly, or the craft appears to slide about inside its own cockpit.
+
+    // --- RTS ------------------------------------------------------------------
+    // WHAT IS STEERED IS A POINT ON THE GROUND, not the camera. WASD, the arrow
+    // keys and the screen's edge slide that point along the ground in the view's
+    // own heading, the wheel brings the eye closer to it or further off, Q/E and
+    // the middle mouse swing the eye round it -- and the eye follows the ground
+    // under the point up and down the hills, so a valley and a ridge look the
+    // same from the same zoom. The cursor stays free: the left and right buttons
+    // belong to the game (select, order), and game.mouseRay finds the ground.
+    //
+    // WHERE IT OPENS is where the camera is put and how it is aimed: the point
+    // its view meets the ground is the first focus, the distance to it the first
+    // zoom, so "Align to view" in the editor is how the opening shot is chosen.
+    // A camera looking at the horizon (the Add menu's) opens on the ground under
+    // itself instead, half-way through its zoom.
+    //
+    // The tilt follows the zoom, as in every modern strategy game: close in, the
+    // view leans toward the horizon and shows the houses' fronts; far out, it
+    // looks down on the map. The middle mouse leans it further for a while, and
+    // Home puts everything back to the opening shot.
+    float rtsPanSpeed  = 1.0f;   // ground speed, in its own distances per second
+    float rtsMinDist   = 20.0f;  // closest zoom (metres from the focus)
+    float rtsMaxDist   = 500.0f; // furthest zoom
+    float rtsPitchNear = 35.0f;  // degrees below the horizon at the closest zoom
+    float rtsPitchFar  = 65.0f;  // ...and at the furthest
+    float rtsTurnSpeed = 90.0f;  // Q/E, degrees per second
+    bool  rtsEdgeScroll = true;  // the pointer at the view's edge pans
+    float rtsEdgeMargin = 12.0f; // ...within this many pixels of it
+    float rtsSmooth    = 8.0f;   // how fast the view catches up (1/s; higher = snappier)
+    // The map: the focus stays inside this square (side `rtsMapSize`, centred on
+    // `rtsMapX/Z`), so the view cannot wander off into the void past the level.
+    // 0 = no edge. In the world's coordinates rather than round the opening
+    // focus, because the map is where it is, wherever the game opens on it.
+    float rtsMapX = 0.0f, rtsMapZ = 0.0f, rtsMapSize = 0.0f;
 
     // --- Multishot ------------------------------------------------------------
     // WHOSE camera this is, is a QUESTION AGAIN here, and it has to be, because
@@ -1892,6 +1959,12 @@ public:
     bool  getsWet = true;    // soaks up water from emitters that wet
     float soakTime = 4.0f;   // seconds under a full shower to be wet through
     float dryTime  = 90.0f;  // seconds to dry from wet through
+    // In the weather's rain, as a road takes it (lit.frag): how hard the drops
+    // ring on it, and how much its wet film mirrors the probe. The mirror is 0
+    // unless asked for -- only what should shine like a wet road should; a whole
+    // scene mirroring in the rain reads as varnish (see lit.frag, uWetReflect).
+    float rainRings  = 1.0f;
+    float wetReflect = 0.0f;
 
     std::unique_ptr<ComponentBase> clone() const override {
         return std::make_unique<WetComponent>(*this);

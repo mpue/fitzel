@@ -198,7 +198,9 @@ void generateTile(std::int32_t tx, std::int32_t tz, glm::vec2 origin, float size
     for (float lz = 0.0f; lz < size; lz += spacing) {
         for (float lx = 0.0f; lx < size; lx += spacing) {
             const float wx = origin.x + lx, wz = origin.y + lz;
-            if (roadDistanceSq(road, wx, wz) < roadClear * roadClear) continue;
+            if ((f.roadIndex ? f.roadIndex->distanceSq(wx, wz, roadClear)
+                             : roadDistanceSq(road, wx, wz)) < roadClear * roadClear)
+                continue;
             // How far the nearest brook is: in one, on its bank, or near enough
             // to drink from it.
             const float gap = discGap(wet, wx, wz, kRiparian);

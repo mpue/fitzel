@@ -145,6 +145,8 @@ Argument) kommt als `InvalidOperationException` an.
 | `game.padCount()`, `padDown/padPressed(p, b)`, `padAxis(p, a)`, `padName(p)` | `Input.PadCount`, `Input.GetPadButton(pad, PadButton.A)` / `GetPadButtonDown(…)`, `Input.GetPadAxis(pad, PadAxis.LeftX)`, `Input.PadName(pad)` — in C# zählen die Pads ab **0** |
 | `game.cameraPos/Dir()`, `setCameraPos/Dir/Fov` | `Camera.Position`, `Camera.Direction`, `Camera.FieldOfView` |
 | `game.setCamera(id)`, `setFocus(n, f)`, `screenSize()`, `orbitFrame(…)` | `Camera.Use(e)`, `Camera.SetFocus(n, f)` / `ResetFocus()`, `Camera.ScreenSize`, `Camera.OrbitFrame(…)` |
+| `game.setTiltShift(an [, position])` | `Camera.SetTiltShift(an)` / `SetTiltShift(an, position)`, `Camera.ResetTiltShift()` |
+| `game.rtsCamera()`, `rtsFocus(x, z, abstand, yaw)` | `Camera.Rts` (`RtsView?`: `Focus`, `Distance`, `Yaw`, `Pitch`), `Camera.RtsFocus(x, z, abstand, yaw)` |
 | `game.spawn{…}`, `spawnPrefab`, `clone`, `destroy` | `Entity.Spawn(new SpawnInfo{…, Lifetime = s})`, `Entity.SpawnPrefab(name, pos, yaw, lifetime)`, `e.Clone()`, `e.Destroy()` / `e.Destroy(sekunden)` |
 | `game.find`, `findAll`, `entities`, `entityInfo` | `Entity.Find`, `Entity.FindAll`, `Entity.All()`, `e.Info` |
 | `game.getPos/setPos`, `getRot/setRot`, `getScale/setScale` | `e.WorldPosition`, `e.WorldRotation`, `e.HalfExtents` |
@@ -158,6 +160,7 @@ Argument) kommt als `InvalidOperationException` an.
 | `game.spawnVehicle`, `driveVehicle`, `leaveVehicle`, `drivenVehicle` | `e.SpawnVehicle()`, `e.DriveVehicle()`, `Vehicle.Leave()`, `Vehicle.Driven` |
 | `game.animTrigger/animBool/animNumber`, `animState` | `e.AnimTrigger`, `e.AnimSetBool`, `e.AnimSetNumber`, `e.AnimState` |
 | `game.bones`, `bonePos`, `attach`, `detach`, `boneScale`, `rayFigure`, `reach`, `skeleton`, `setPose` | `e.Bones`, `e.BonePose(b)`, `obj.AttachTo(figur, b, …)`, `obj.Detach()`, `e.BoneScale`, `e.RayFigure`, `e.Reach(seite, ziel, w)`, `e.Skeleton`, `e.SetPose(liste)` |
+| `game.push`, `pushAngle` | `e.Push(knochen, punkt, tempo, gelenke, hz, dämpfung, maxWinkel, nachziehen)`, `e.PushAngle(knochen)` |
 | `game.emit`, `game.door`, `game.decal`, `game.shatter` | `e.Emit()`, `e.Door(offen?)`, `World.Decal(…)`, `World.Shatter(…)` |
 | `game.collectibles`, `collectible` | `Entity.Collectibles()`, `e.Collectible` |
 | `game.setLight`, `getLight` | `e.Light = new LightSettings{…}` / `e.Light` |
@@ -208,8 +211,19 @@ C#-Menü die Tasten, sehen Lua- und andere C#-Skripte keine, und umgekehrt.
 
 *File → Export Game* packt **nur die übersetzte `Assembly-CSharp.dll`** ins Spiel
 (keine Quellen, keine Solution), legt `dotnet/Fitzel.dll` neben die exe und meldet
-im Status, dass der Zielrechner die .NET 10 Runtime braucht. Im **Web-Export**
-laufen C#-Skripte nicht (nur Lua).
+im Status, dass der Zielrechner die .NET 10 Runtime braucht.
+
+Im **Web-Export** laufen C#-Skripte auf .NETs WebAssembly-Runtime: Der Export
+legt `_framework/` neben die Seite (Runtime, Framework und `Fitzel.dll` für den
+Browser, ~26 MB, mit Brotli ~8 MB), und die Seite startet sie vor dem Spiel neben
+der Engine. Die Engine ist dort ein eigenes WebAssembly-Modul mit eigenem
+Speicher. Beide treffen sich in JavaScript (`web/fitzel-dotnet.js`), und die
+Skripte merken davon nichts. Gebaut wird `_framework/` von `web/build-web.sh`
+(bzw. `.bat`) aus `sandbox/dotnet/Fitzel.Web` mit dem .NET SDK, ohne Workload.
+Ohne SDK fehlt der Ordner, und der Export meldet, dass die C#-Skripte nicht laufen
+werden. Im Browser gibt es keine Umgebungsvariablen und kein Dateisystem außer
+dem des Spiels (`Game.SaveData` geht), und Zahlen werden nach der Sprache des
+Browsers formatiert.
 
 ## 6. Gut zu wissen
 

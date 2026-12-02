@@ -26,6 +26,10 @@ set(SANDBOX_RUNTIME_SOURCES
     src/SandboxMath.cpp
     # The sun from a place, a date and a clock (the player lights its scenes too).
     src/SunPosition.cpp
+    # Custom shaders (.fshader): a material's surface or a post pass, typed or
+    # drawn as a node graph. Runtime: a shipped game draws its custom materials,
+    # and a graph's code is made again from the graph on load.
+    src/CustomShader.cpp src/ShaderGraph.cpp
     src/CameraPath.cpp
     src/ScriptSystem.cpp
     # C# scripts beside Lua: .NET hosted in-process, the game's .cs files one
@@ -197,6 +201,11 @@ set(SANDBOX_RUNTIME_SOURCES
     # The small things of a street: signs, bins, adverts, manholes, house numbers.
     src/StreetProps.cpp
     src/CitySystem.cpp
+    # The city game: a real place's towns taken over as a town to run -- the
+    # simulation, the buildings and sites in the world, the HUD and tools.
+    src/CityGame.cpp
+    src/CityGameScene.cpp
+    src/CityGameUi.cpp
     # The towns as somewhere to go: named places and a way on foot over the
     # pavements (game.townPlaces / townPath / streetAt).
     src/TownNav.cpp
@@ -225,6 +234,14 @@ set(SANDBOX_RUNTIME_SOURCES
     src/SpiderWeb.cpp
     src/WinterStencil.cpp
     src/TerrainModel.cpp
+    # Parametric designs (CadDesign.hpp): expressions with units, sketches and
+    # their constraint solver, distance-field solids and their mesher. A placed
+    # part keeps its design on its root (CadComponent), which the player must load.
+    src/CadExpr.cpp
+    src/CadSketch.cpp
+    src/CadSdf.cpp
+    src/CadMesh.cpp
+    src/CadDesign.cpp
     # The towns' traffic: the simulation (runtime, the player drives it too) and
     # its drawing.
     src/TrafficSim.cpp
@@ -267,6 +284,7 @@ set(SANDBOX_RUNTIME_SOURCES
     src/CameraTexture.cpp
     src/LimbIK.cpp
     src/SpringBones.cpp
+    src/BonePush.cpp
     src/Decals.cpp
     src/Swing.cpp
     src/Platforms.cpp
@@ -313,6 +331,10 @@ set(SANDBOX_RUNTIME_SOURCES
 # by both -- the runtime render uses its TerrainLook/TerrainLayer structs -- but
 # TerrainPanel.cpp, the panel widget, is editor-only.)
 set(SANDBOX_EDITOR_SOURCES
+    # The Shader Editor: custom shaders as GLSL (with completion and live
+    # errors) or as node graphs, with the renderer's own preview.
+    src/ShaderEditor.cpp src/ShaderGraphCanvas.cpp src/ShaderParamsUi.cpp
+    src/ShaderPreview.cpp src/GlslLanguage.cpp src/ShaderGraphExamples.cpp
     # Crash recovery: the periodic scene snapshot and the dialog that offers it
     # back. Editor-only -- the player has no unsaved work to lose.
     src/Autosave.cpp
@@ -526,6 +548,9 @@ set(SANDBOX_EDITOR_SOURCES
     src/SpiderWebPanel.cpp
     src/WinterStencilPanel.cpp
     src/TerrainModelPanel.cpp
+    src/CadPanel.cpp
+    src/CadSketchView.cpp
+    src/CadIcons.cpp
     src/TreeGen.cpp
     src/TreeGlb.cpp
     src/TreePreview.cpp
@@ -579,6 +604,10 @@ set(SANDBOX_EDITOR_SOURCES
     src/StrahlComplete.cpp
     src/StrahlPrelude.cpp
     src/StrahlPrint.cpp
+    # POV-Ray scenes into Strahl (PovImport.hpp).
+    src/PovParse.cpp
+    src/PovEmit.cpp
+    src/PovQuery.cpp
     src/StrahlPanel.cpp
     # Everything the viewport draws that the render queue does not carry --
     # forest, flowers, water, far terrain, wildlife, particles, rain, clouds,
@@ -653,9 +682,13 @@ if(EMSCRIPTEN)
         # The page decides when main() runs: after game.fpak has arrived.
         "-sINVOKE_RUN=0"
         "-sEXIT_RUNTIME=0"
+        # C# scripts: the engine's half of the way to the .NET runtime the
+        # page starts beside it (CSharpHost.cpp, sandbox/dotnet/Fitzel.Web).
+        "--js-library=${CMAKE_SOURCE_DIR}/web/fitzel-dotnet.js"
         $<$<CONFIG:Debug>:-sASSERTIONS=2>
         $<$<NOT:$<CONFIG:Debug>>:-sASSERTIONS=1>)
-    set_target_properties(player PROPERTIES SUFFIX ".js")
+    set_target_properties(player PROPERTIES SUFFIX ".js"
+        LINK_DEPENDS ${CMAKE_SOURCE_DIR}/web/fitzel-dotnet.js)
     return()
 endif()
 
@@ -835,6 +868,26 @@ endif()
 add_executable(shadercheck tools/shadercheck.cpp)
 target_link_libraries(shadercheck PRIVATE fitzel)
 
+# Custom shaders against a real device (sandbox/tools/customshadercheck.cpp):
+# every template and every graph node compiles, messages land on the user's
+# line, a material and a post pass draw. Run it under FITZEL_RHI=vulkan as well.
+add_executable(customshadercheck tools/customshadercheck.cpp
+                                 src/CustomShader.cpp src/ShaderGraph.cpp src/ShaderGraphExamples.cpp
+                                 src/ShaderPreview.cpp src/Primitives.cpp)
+target_link_libraries(customshadercheck PRIVATE fitzel stb_headers nlohmann_json::nlohmann_json)
+add_dependencies(customshadercheck sandbox_assets)   # lit.frag and custom/ next to it
+
+# The shader editor's node canvas, driven by a simulated mouse and keyboard in a
+# headless ImGui context (sandbox/tools/shadergraphcanvascheck.cpp). No GPU.
+add_executable(shadergraphcanvascheck tools/shadergraphcanvascheck.cpp
+                                      src/ShaderGraphCanvas.cpp src/ShaderGraph.cpp
+                                      src/ShaderGraphExamples.cpp
+                                      src/CustomShader.cpp src/UiStyle.cpp
+                                      src/ShaderEditor.cpp src/ShaderParamsUi.cpp
+                                      src/ShaderPreview.cpp src/GlslLanguage.cpp
+                                      src/CodeEditor.cpp src/Primitives.cpp)
+target_link_libraries(shadergraphcanvascheck PRIVATE fitzel imgui nlohmann_json::nlohmann_json)
+
 # The browser's point shadows look their cube faces up by hand (cubeface.glsl);
 # this holds that lookup against the driver's own samplerCube:
 #   build/release/bin/cubefacecheck.exe sandbox/assets/shaders/cubeface.glsl
@@ -987,6 +1040,21 @@ target_link_libraries(reverbzonecheck PRIVATE fitzel nlohmann_json::nlohmann_jso
 #   build/linux/bin/treefellcheck
 add_executable(treefellcheck tools/treefellcheck.cpp src/TreeField.cpp src/Ecology.cpp src/SandboxMath.cpp)
 target_link_libraries(treefellcheck PRIVATE fitzel)
+
+# citygamecheck -- the city game's simulation (CityGame.hpp) on a made-up valley:
+# take-over, zoning along the roads (off roads, water, rails and each other,
+# stable under the brush), growth by demand, money and calendar, pulling down,
+# streets, save/load, three years without anything running away. Pure, no GL.
+# `--scene <file.fitzel>` takes a real scene's towns over and prints the numbers.
+#   build/linux/bin/citygamecheck
+add_executable(citygamecheck tools/citygamecheck.cpp src/CityGame.cpp src/CityPlan.cpp src/CivicGen.cpp
+                             src/StreetProps.cpp src/CityGen.cpp src/TownNav.cpp
+                             src/StreetSign.cpp src/PolyFill.cpp
+                             src/BuildingGen.cpp src/HouseGen.cpp
+                             src/Component.cpp src/Primitives.cpp src/EditMesh.cpp
+                             src/EditMeshTools.cpp src/EditMeshSweep.cpp
+                             src/PropertyMeta.cpp src/MultiShot.cpp)
+target_link_libraries(citygamecheck PRIVATE fitzel nlohmann_json::nlohmann_json)
 
 # towncheck -- every town preset laid out and built on synthetic ground: one
 # street per grid line, nothing solid in a carriageway, no overlapping or
@@ -1710,7 +1778,7 @@ add_executable(editorcheck tools/editorcheck.cpp
                            src/TransformGizmo.cpp src/ModelingTools.cpp src/Cursor3D.cpp
                            src/ModelMode.cpp src/ModelingKeys.cpp src/VehicleGizmo.cpp
                            src/ViewportHud.cpp src/GameSettings.cpp src/SceneOps.cpp src/PrefabSystem.cpp src/ProjectIO.cpp
-                           src/AnimGraph.cpp src/Areas.cpp src/AreaTree.cpp src/ToolbarIcons.cpp src/WindowIcons.cpp
+                           src/AnimGraph.cpp src/Areas.cpp src/AreaTree.cpp src/ToolbarIcons.cpp src/WindowIcons.cpp src/CadIcons.cpp
                            src/IconEmbed.cpp src/InstallerBuild.cpp src/WebBudget.cpp
                            src/AssetsPanel.cpp src/AssetDrop.cpp src/VideoImport.cpp
                            src/UnityImportPanel.cpp src/FolderDialog.cpp
@@ -1906,6 +1974,38 @@ add_executable(gridfinitycheck tools/gridfinitycheck.cpp src/Gridfinity.cpp src/
                                src/PropertyMeta.cpp src/MultiShot.cpp)
 target_link_libraries(gridfinitycheck PRIVATE fitzel stb_headers tinyexr_dep nlohmann_json::nlohmann_json)
 
+# cadcheck -- parametric designs (CadDesign.hpp): expressions and units, the
+# sketch solver (degrees of freedom, drags, redundant and contradicting
+# constraints), regions of crossing and nested curves, and whole designs --
+# extrusions, revolutions, holes, shells, patterns, mirrors, fillets, faces
+# sketched on -- rebuilt after parameter and variant changes, every body a
+# closed manifold of the volume worked out by hand, saved and loaded the same.
+# With an out dir: a .3mf per design.
+#   build/linux/bin/cadcheck [outdir]
+add_executable(cadcheck tools/cadcheck.cpp src/CadExpr.cpp src/CadSketch.cpp src/CadSdf.cpp src/CadMesh.cpp src/PolyFill.cpp
+                        src/CadDesign.cpp src/Export3mf.cpp src/Export3mfWrite.cpp
+                        src/Modifiers.cpp src/EditMeshModifiers.cpp src/MeshSimplify.cpp src/SceneGraph.cpp
+                        src/ModelLibrary.cpp src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
+                        src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp
+                        src/PropertyMeta.cpp src/MultiShot.cpp)
+target_link_libraries(cadcheck PRIVATE fitzel stb_headers tinyexr_dep nlohmann_json::nlohmann_json)
+
+# cadpanelcheck (sandbox/tools/cadpanelcheck.cpp): the Parametric design window
+# driven by mouse and key events -- a face picked in the 3D view, a sketch on it,
+# a rectangle, a dimension typed as a new parameter, an inferred horizontal, a
+# circle, a fillet, a drag, a delete, a cut through the block measured, undo in
+# the scene followed -- and a picture of it.
+#   cd build/linux/bin && ./cadpanelcheck out.png
+add_executable(cadpanelcheck tools/cadpanelcheck.cpp src/CadPanel.cpp src/CadSketchView.cpp src/CadIcons.cpp src/Pictogram.cpp
+                             src/CadExpr.cpp src/Selection.cpp
+                             src/CadSketch.cpp src/CadSdf.cpp src/CadMesh.cpp src/CadDesign.cpp src/PolyFill.cpp
+                             src/Export3mf.cpp src/Export3mfWrite.cpp src/UiStyle.cpp
+                             src/Modifiers.cpp src/EditMeshModifiers.cpp src/MeshSimplify.cpp src/SceneGraph.cpp
+                             src/ModelLibrary.cpp src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
+                             src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp
+                             src/PropertyMeta.cpp src/MultiShot.cpp)
+target_link_libraries(cadpanelcheck PRIVATE fitzel imgui stb_headers tinyexr_dep nlohmann_json::nlohmann_json)
+
 # cableholdercheck -- cable holders (CableHolder.hpp): combs, desk clips, trays,
 # hooks and winders in many settings, closed (labels too) with sections that
 # never cross, and measured from the meshes -- seats and necks, the clip's gap,
@@ -1989,6 +2089,15 @@ target_link_libraries(ikcheck PRIVATE fitzel glm::glm)
 #   build/release/bin/springcheck.exe
 add_executable(springcheck tools/springcheck.cpp src/SpringBones.cpp src/LimbIK.cpp)
 target_link_libraries(springcheck PRIVATE fitzel glm::glm)
+
+# pushcheck -- pushed limbs (BonePush.hpp): a made-up arm and leg struck at the
+# hand, the forearm, the upper arm and the shin -- the joints that hold the
+# struck bone give way, the far one the most, the ones below lag; it swings back
+# past its pose and settles (or not, fully damped), never past its largest
+# angle; weights, a bone no named joint holds, a push while the figure turns. No GL.
+#   build/linux/bin/pushcheck
+add_executable(pushcheck tools/pushcheck.cpp src/BonePush.cpp src/LimbIK.cpp)
+target_link_libraries(pushcheck PRIVATE fitzel glm::glm)
 
 # camcheck -- a camera bolted to a craft: does the eye actually sit in the seat?
 # Runs the camera system in the frame ORDER the game runs it (sim writes the
@@ -2085,6 +2194,14 @@ target_link_libraries(gpucheck PRIVATE fitzel glfw glm::glm
 add_executable(pathcheck tools/pathcheck.cpp src/PathTrace.cpp src/TraceFunc.cpp src/TraceShapes.cpp)
 target_link_libraries(pathcheck PRIVATE glm::glm stb_headers)
 
+# lightgridcheck: the baked light grid -- cubic cells under the probe budget,
+# each probe's reach, a closed room staying dark through filling and smoothing,
+# and the file (FGRID1 still loads). No window; the engine only for the linker.
+#   build/linux/bin/lightgridcheck
+add_executable(lightgridcheck tools/lightgridcheck.cpp src/LightGrid.cpp src/LightGridBake.cpp
+                              src/PathTrace.cpp src/TraceFunc.cpp src/TraceShapes.cpp)
+target_link_libraries(lightgridcheck PRIVATE fitzel glm::glm stb_headers)
+
 # Strahl, the path tracer's scene language (Strahl.hpp): the command-line
 # renderer and its check. No GL -- a scene script builds a pathtrace::Scene and
 # the CPU tracer renders it. strahl defines the stb / tinyexr implementations
@@ -2094,7 +2211,8 @@ target_link_libraries(pathcheck PRIVATE glm::glm stb_headers)
 #   build/release/bin/strahl scene.strahl --3mf out.3mf [--mm 100] [--cell 0.25]
 set(STRAHL_SOURCES src/Strahl.hpp src/StrahlParse.cpp src/StrahlEval.cpp src/StrahlCompile.cpp
                    src/StrahlScene.cpp src/StrahlPrelude.cpp src/StrahlComplete.cpp
-                   src/StrahlPrint.cpp src/TraceMesh.cpp src/Export3mfWrite.cpp)
+                   src/StrahlPrint.cpp src/TraceMesh.cpp src/Export3mfWrite.cpp
+                   src/PovParse.cpp src/PovEmit.cpp src/PovQuery.cpp)
 add_executable(strahl tools/strahl.cpp ${STRAHL_SOURCES}
                       src/PathTrace.cpp src/TraceFunc.cpp src/TraceShapes.cpp)
 target_link_libraries(strahl PRIVATE glm::glm stb_headers tinyexr_dep)
@@ -2340,6 +2458,15 @@ target_link_libraries(stalkerimport PRIVATE fitzel nlohmann_json::nlohmann_json 
 add_executable(pakcheck tools/pakcheck.cpp)
 target_link_libraries(pakcheck PRIVATE fitzel)
 
+# The tools that load or draw a project through ProjectIO / SceneSubmit read and
+# apply materials' custom shaders (CustomShader.hpp), so they carry its sources.
+foreach(t assistcheck autosavecheck editorcheck prefabeditcheck projectcheck
+          splineplacecheck viewcheck)
+    if(TARGET ${t})
+        target_sources(${t} PRIVATE src/CustomShader.cpp src/ShaderGraph.cpp)
+    endif()
+endforeach()
+
 # Shader assets + Lua scripts next to the executable, so relative paths resolve at
 # runtime. This is a real build step keyed on the asset files themselves, not a
 # POST_BUILD hook on the executables: a POST_BUILD only runs when the exe relinks,
@@ -2361,7 +2488,7 @@ set(FITZEL_COMPONENT_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CardGen.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/Gridfinity.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CableHolder.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/PenHolder.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SpiderWeb.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/WinterStencil.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainModel.hpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainModel.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/CadDesign.hpp)
 add_custom_command(OUTPUT ${FITZEL_ASSET_STAMP}
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_CURRENT_SOURCE_DIR}/assets

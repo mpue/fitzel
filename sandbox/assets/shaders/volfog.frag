@@ -25,7 +25,7 @@ out vec4 FragColor;
 
 uniform sampler2D      uDepth;      // the scene depth, to stop the march
 uniform sampler3D      uNoise;      // RGBA: R/G/B value-fBm bands, A worley
-uniform sampler2DArray uShadowMap;  // the sun cascades, for the shafts
+uniform sampler2DArrayShadow uShadowMap;  // the sun cascades, for the shafts (compares: 1 = lit)
 
 uniform mat4  uInvViewProj;
 uniform vec2  uTargetSize;  // the fog buffer, to turn gl_FragCoord into NDC
@@ -248,9 +248,10 @@ int cascadeFor(float viewDepth) {
 }
 
 // Is this point in the sun, according to the same cascades the surfaces use?
-// One tap, no PCF: the march averages dozens of them along the ray and the start
-// offset is dithered per pixel, so the filtering happens for free -- a 5x5 kernel
-// here would buy a slower shaft with the same edge.
+// One tap (the sampler's bilinear 2x2 of comparisons), no PCF: the march averages
+// dozens of them along the ray and the start offset is dithered per pixel, so the
+// filtering happens for free -- a wide kernel here would buy a slower shaft with
+// the same edge.
 float sunVisibility(vec3 p) {
     if (uShafts == 0 || uCascadeCount == 0) return 1.0;
     int l = cascadeFor(dot(p - uCamPos, uCamFwd));
@@ -259,8 +260,7 @@ float sunVisibility(vec3 p) {
     if (pr.z > 1.0 || any(lessThan(pr.xy, vec2(0.0))) ||
         any(greaterThan(pr.xy, vec2(1.0))))
         return 1.0;   // outside the cascade: unshadowed rather than black
-    float closest = texture(uShadowMap, vec3(pr.xy, float(l))).r;
-    return (pr.z - 0.0015 > closest) ? 0.0 : 1.0;
+    return texture(uShadowMap, vec4(pr.xy, float(l), pr.z - 0.0015));
 }
 
 void main() {

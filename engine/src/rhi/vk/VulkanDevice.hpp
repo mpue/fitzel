@@ -115,6 +115,11 @@ struct VkProg {
     VkPipelineLayout      layout = VK_NULL_HANDLE;
     VkPipeline            computePipeline = VK_NULL_HANDLE;
 
+    // Never the same for two programs: what is cached per program (its
+    // descriptor sets) is keyed by this, not by the slot, which a program made
+    // after this one is destroyed is handed again.
+    std::uint64_t serial = 0;
+
     std::uint32_t uboBinding = UINT32_MAX;   // the default uniform block, if any
     std::vector<std::uint8_t> uniforms;      // its CPU copy
     bool          dirty = true;
@@ -414,6 +419,7 @@ private:
     Pool<VkTex>    m_textures;
     Pool<VkFb>     m_framebuffers;
     Pool<VkProg>   m_programs;
+    std::uint64_t  m_programSerial = 0;   // the last VkProg::serial handed out
     Pool<VkVao>    m_vertexArrays;
     Pool<VkQuery>  m_queries;
     Pool<VkFenceH> m_fences;

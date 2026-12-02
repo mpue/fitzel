@@ -128,7 +128,11 @@ void submit(const Context& c, Scratch& scratch) {
     scratch.clear();
     scratch.gpuMats.reserve(c.materials.size());
     for (const MaterialDef& md : c.materials) {
-        Material& m = scratch.gpuMats.emplace_back(c.lit);
+        // A custom shader's program when it has one that compiles; the plain
+        // lit program otherwise (none set, or it failed: the material keeps its
+        // standard look rather than vanishing).
+        fitzel::Shader* custom = c.shaders ? c.shaders->surfaceProgram(md.shaderId) : nullptr;
+        Material& m = scratch.gpuMats.emplace_back(custom ? *custom : c.lit);
         m.set("uWaterLevel", -1.0e4f)
          .set("uWetness", c.roadWetness)
          .set("uReflectivity", md.reflectivity)
@@ -202,6 +206,12 @@ void submit(const Context& c, Scratch& scratch) {
         // shared program hands the last painted object's flag to the next
         // thing drawn with the same shader.
         m.set("uMeshPaint", 0);
+        // The custom shader's parameters, this material's values (or their
+        // defaults), its textures on the units CustomShader.hpp reserves.
+        if (custom)
+            if (const customshader::Library::Entry* e = c.shaders->find(md.shaderId))
+                customshader::Library::applyToMaterial(*e, md.shaderValues, m, c.shaderTexture,
+                                                       scratch.shaderTex);
     }
     // Per-drawn-piece copies for the modelled meshes somebody has painted: the
     // layer textures and the flag are per OBJECT, while scratch.gpuMats is shared
@@ -222,10 +232,29 @@ void submit(const Context& c, Scratch& scratch) {
              .set("uDissolveCell", dissolveStyle.cell).set("uDissolveBand", dissolveStyle.band)
              .set("uDissolveFront", dissolveStyle.front);
         };
+        // In the rain a thing with a Wet component takes it as a road does: the
+        // drops ring on its sky-facing film (lit.frag rainRings), as hard as its
+        // own dial says, and its film mirrors if it is asked to.
+        const auto* wcRain   = b.components.get<WetComponent>();
+        const float ringAmt  = wcRain ? c.rainRings * wcRain->rainRings : 0.0f;
+        const bool  ringsOn  = ringAmt > 0.002f && c.rainDensity > 0.002f;
+        const bool  mirrorOn = wcRain && wcRain->wetReflect > 0.001f && c.roadWetness > 0.02f;
+        const bool  rings    = ringsOn || mirrorOn;
+        auto ringing = [&](Material& m) {
+            if (ringsOn)
+                m.set("uRainRings", ringAmt)
+                 .set("uRainDensity", c.rainDensity)
+                 .set("uTime", static_cast<float>(c.time));
+            if (mirrorOn) m.set("uWetReflect", std::min(wcRain->wetReflect, 1.0f));
+        };
+        // A copy of the material when this object needs one of its own: coming
+        // apart, or ringing in the rain. (The modelled meshes and the primitives
+        // draw through this; a model through `worn` below.)
         auto dissolving = [&](const Material& base) -> const Material& {
-            if (!dissolveOn) return base;
+            if (!dissolveOn && !rings) return base;
             Material dm = base;
-            dissolveInto(dm);
+            if (dissolveOn) dissolveInto(dm);
+            if (rings) ringing(dm);
             scratch.paintMats.push_back(std::move(dm));
             return scratch.paintMats.back();
         };
@@ -302,10 +331,11 @@ void submit(const Context& c, Scratch& scratch) {
             const wounds::List* holes = c.woundsOf ? c.woundsOf(b.id) : nullptr;
             auto worn = [&](int mi) -> const Material& {
                 const bool onGlass = drops && c.materials[mi].glass;
-                if (wet <= 0.001f && !onGlass && !dissolveOn && !holes) return scratch.gpuMats[mi];
+                if (wet <= 0.001f && !rings && !onGlass && !dissolveOn && !holes) return scratch.gpuMats[mi];
                 Material wm = scratch.gpuMats[mi];
                 if (holes) wounds::dress(wm, *holes);
                 if (wet > 0.001f) wm.set("uBodyWet", std::min(wet, 1.0f));
+                if (rings) ringing(wm);
                 if (dissolveOn) dissolveInto(wm);
                 if (onGlass) {
                     wm.set("uGlassDrops", 1)

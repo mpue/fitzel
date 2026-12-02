@@ -43,6 +43,17 @@ struct Ramp {
     glm::vec3 lookup(float t) const;
 };
 
+// One part of a metaball field: a ball, or a rod with round ends (a != b), in
+// a space of its own when it has been scaled or turned.
+struct Ball {
+    glm::vec3 a{0.0f}, ab{0.0f};
+    float     abInv = 0.0f;       // 1 / |ab|^2, 0 for a ball
+    float     rInv2 = 1.0f;       // 1 / radius^2
+    float     strength = 1.0f;
+    bool      moved = false;
+    glm::mat4 toLocal{1.0f};      // when moved
+};
+
 class Func {
 public:
     enum class Op : std::uint8_t {
@@ -58,8 +69,13 @@ public:
         // way vectors are built and taken apart (constructors, swizzles).
         Combine,
         Noise, Fbm, Turbulence, Voronoi, VoronoiId, Hash, Checker,  // imm = width
+        Crackle,     // imm = width
+        DTurbulence, // imm = width; b = (octaves, omega, lambda)
+        Polygon,     // imm = index into polygons; a = the point in the plane
+        Metaballs,   // imm = index into balls
         Ramp,       // imm = index into ramps
         Texture,    // imm = index into images; a = uv
+        TextureAlpha,
         Jump,       // to imm
         JumpIfZero, // to imm when a.x == 0
         Select,     // dst = a.x != 0 ? b : c
@@ -80,6 +96,8 @@ public:
     int                    resultWidth = 3; // 1 scalar, 2, 3
     std::vector<Ramp>      ramps;
     std::vector<std::shared_ptr<const Image>> images;
+    std::vector<std::vector<glm::vec4>>       polygons;   // edges, (ax, ay, bx, by)
+    std::vector<std::vector<Ball>>            balls;
 
     static constexpr int kMaxRegisters = 1024;
     // In `imm` of an element-wise maths instruction (Pow .. Fract): its
@@ -104,6 +122,15 @@ float voronoi(const glm::vec3& p);               // distance to the nearest feat
 float voronoiId(const glm::vec3& p);             // [0, 1), constant per cell
 float hash(const glm::vec3& p);                  // [0, 1), of the exact value
 float checker(const glm::vec3& p);               // 0 / 1
+float crackle(const glm::vec3& p);               // second-nearest minus nearest feature point
+// A displacement: vector noise summed over octaves, each `lambda` times finer
+// and `omega` times weaker -- what POV-Ray's turbulence moves a point by.
+glm::vec3 dturbulence(const glm::vec3& p, int octaves, float omega, float lambda);
+// The signed distance from a point in the plane to polygons, negative inside
+// (even-odd, so a ring in a ring is a hole).
+float polygon(const glm::vec2& q, const std::vector<glm::vec4>& edges);
+// The sum of the balls' influences: strength * (1 - (d / radius)^2)^2 each.
+float metaballs(const glm::vec3& p, const std::vector<Ball>& balls);
 } // namespace fn
 
 } // namespace pathtrace

@@ -88,13 +88,15 @@ int dotTexture(pathtrace::Scene& scene, F profile) {
 }
 
 // Two triangles: a quad with corners a, b, c, d (in order around it).
+// `uv` is the texture's rectangle on the quad: (u, v) at a, (u, v) at c.
 void addQuad(std::vector<pathtrace::Triangle>& out, const glm::vec3& a, const glm::vec3& b,
-             const glm::vec3& c, const glm::vec3& d, const glm::vec3& n, int material) {
+             const glm::vec3& c, const glm::vec3& d, const glm::vec3& n, int material,
+             const glm::vec4& uv = {0.0f, 0.0f, 1.0f, 1.0f}) {
     pathtrace::Triangle t0, t1;
     t0.p0 = a; t0.p1 = b; t0.p2 = c;
-    t0.uv0 = {0, 0}; t0.uv1 = {1, 0}; t0.uv2 = {1, 1};
+    t0.uv0 = {uv.x, uv.y}; t0.uv1 = {uv.z, uv.y}; t0.uv2 = {uv.z, uv.w};
     t1.p0 = a; t1.p1 = c; t1.p2 = d;
-    t1.uv0 = {0, 0}; t1.uv1 = {1, 1}; t1.uv2 = {0, 1};
+    t1.uv0 = {uv.x, uv.y}; t1.uv1 = {uv.z, uv.w}; t1.uv2 = {uv.x, uv.w};
     t0.n0 = t0.n1 = t0.n2 = t1.n0 = t1.n1 = t1.n2 = n;
     t0.material = t1.material = material;
     out.push_back(t0);
@@ -662,7 +664,8 @@ void addParticles(pathtrace::Scene& scene, MaterialTable& mats, const Sources& s
         for (const ParticleSystem::Batch& b : src.particles->batches()) {
             const int tex = b.tex ? pathcapture::addTexture(scene, b.tex.get(), 512, texCache)
                                   : dot();
-            for (std::size_t i = 0; i + 11 < b.data.size(); i += 12) {
+            constexpr std::size_t kStride = ParticleSystem::kStride;
+            for (std::size_t i = 0; i + kStride <= b.data.size(); i += kStride) {
                 const float* p = &b.data[i];
                 const glm::vec3 pos(p[0], p[1], p[2]);
                 const float size = p[3], rot = p[4];
@@ -671,7 +674,19 @@ void addParticles(pathtrace::Scene& scene, MaterialTable& mats, const Sources& s
                 const glm::vec3 vel(p[9], p[10], p[11]);
                 if (size <= 0.0f || a <= 0.002f) continue;
                 glm::vec3 right = camRight, up = camUp;
-                float sx = size, sy = size;
+                float sx = size * b.aspect, sy = size;
+                // The nearest frame of a sprite sheet (particle.vert blends two),
+                // in the same rows-from-the-top order, mirrored when it is.
+                glm::vec4 uv(0.0f, 0.0f, 1.0f, 1.0f);
+                if (b.cols * b.rows > 1) {
+                    const int f   = static_cast<int>(std::lround(p[12])) % (b.cols * b.rows);
+                    const float c = static_cast<float>(f % b.cols), r = static_cast<float>(f / b.cols);
+                    const float fc = static_cast<float>(b.cols), fr = static_cast<float>(b.rows);
+                    const bool  up0 = b.tex && b.tex->bottomUp();
+                    uv = glm::vec4(c / fc, up0 ? 1.0f - (r + 1.0f) / fr : r / fr,
+                                   (c + 1.0f) / fc, up0 ? 1.0f - r / fr : (r + 1.0f) / fr);
+                }
+                if (p[13] > 0.5f) std::swap(uv.x, uv.z);
                 if (b.stretch > 0.0f && glm::length(vel) > 1e-4f) {
                     // Stretched along the velocity, as the shader stretches it.
                     up = glm::normalize(vel);
@@ -695,7 +710,7 @@ void addParticles(pathtrace::Scene& scene, MaterialTable& mats, const Sources& s
                 const int mi = mats.get(m);
                 const glm::vec3 hx = right * (0.5f * sx), hy = up * (0.5f * sy);
                 addQuad(scene.triangles, pos - hx - hy, pos + hx - hy, pos + hx + hy,
-                        pos - hx + hy, glm::normalize(eye - pos), mi);
+                        pos - hx + hy, glm::normalize(eye - pos), mi, uv);
                 ++n;
             }
         }

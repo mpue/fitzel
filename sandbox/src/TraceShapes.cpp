@@ -552,7 +552,8 @@ void Shapes::finalize() {
                 s.hi = glm::max(s.hi, c.hi);
             }
             break;
-        case K::Intersection: {
+        case K::Intersection:
+        case K::Clip: {
             s.bounded = false;
             for (int i = 0; i < s.count; ++i) {
                 const ShapeNode& c = nodes[static_cast<std::size_t>(ch[i])];
@@ -589,6 +590,7 @@ bool Shapes::inside(int ni, const glm::vec3& p) const {
         for (int i = 0; i < s.count; ++i) if (inside(ch[i], p)) return true;
         return false;
     case K::Intersection:
+    case K::Clip:
         for (int i = 0; i < s.count; ++i) if (!inside(ch[i], p)) return false;
         return s.count > 0;
     case K::Difference:
@@ -617,52 +619,88 @@ bool Shapes::closest(int ni, const glm::vec3& o, const glm::vec3& d, float tMin,
         return any;
     }
 
+    if (s.kind == K::Clip) {
+        // Only the first operand has a surface here: its crossings, as far as
+        // the others hold them.
+        float from = tMin;
+        for (int iter = 0; iter < 1024 && s.count > 0; ++iter) {
+            if (!closest(ch[0], o, d, from, tMax, hit)) return false;
+            const glm::vec3 P = o + d * hit.t;
+            bool ok = true;
+            for (int j = 1; j < s.count && ok; ++j) ok = inside(ch[j], P);
+            if (ok) return true;
+            from = resumeAfter(hit.t);
+            if (!(from < tMax)) return false;
+        }
+        return false;
+    }
+
     // Each operand's next crossing, kept between rounds: when a candidate is
     // rejected only the operand it came from has to look further, and an
     // isosurface operand is not marched again from scratch every time some
     // other operand's crossing turns out to be inside it.
     constexpr int kCache = 32;
-    ShapeHit next[kCache];
-    std::uint8_t state[kCache];   // 0 not asked yet, 1 next[i] valid, 2 nothing further
-    const bool cached = s.count <= kCache;
-    if (cached) for (int i = 0; i < s.count; ++i) state[i] = 0;
+    ShapeHit     nextHere[kCache];
+    std::uint8_t stateHere[kCache];   // 0 not asked yet, 1 next[i] valid, 2 nothing further
+    float        fromHere[kCache];    // where to look on from, each for itself
+    std::vector<ShapeHit>     nextMore;
+    std::vector<std::uint8_t> stateMore;
+    std::vector<float>        fromMore;
+    ShapeHit*     next  = nextHere;
+    std::uint8_t* state = stateHere;
+    float*        from  = fromHere;
+    if (s.count > kCache) {
+        const std::size_t n = static_cast<std::size_t>(s.count);
+        nextMore.resize(n);
+        stateMore.resize(n);
+        fromMore.resize(n);
+        next  = nextMore.data();
+        state = stateMore.data();
+        from  = fromMore.data();
+    }
+    for (int i = 0; i < s.count; ++i) { state[i] = 0; from[i] = tMin; }
 
-    float from = tMin;
-    for (int iter = 0; iter < 1024; ++iter) {
+    for (int iter = 0; iter < 4096; ++iter) {
         ShapeHit best;
         int which = -1;
         for (int i = 0; i < s.count; ++i) {
-            if (cached) {
-                if (state[i] == 1 && !(next[i].t > from)) state[i] = 0;
-                if (state[i] == 0)
-                    state[i] = closest(ch[i], o, d, from, tMax, next[i]) ? 1 : 2;
-                if (state[i] == 1 && (which < 0 || next[i].t < best.t)) { best = next[i]; which = i; }
-                continue;
-            }
-            ShapeHit h;
-            if (closest(ch[i], o, d, from, which >= 0 ? best.t : tMax, h)) { best = h; which = i; }
+            if (state[i] == 0)
+                state[i] = from[i] < tMax && closest(ch[i], o, d, from[i], tMax, next[i]) ? 1 : 2;
+            if (state[i] == 1 && (which < 0 || next[i].t < best.t)) { best = next[i]; which = i; }
         }
         if (which < 0) return false;
-        if (cached) state[which] = 0;
+        // Only the operand it was looks further: another's crossing a hair
+        // behind this one (a ball's, just inside the rod it ends) is not
+        // skipped with it.
+        state[which] = 0;
+        from[which]  = resumeAfter(best.t);
         const glm::vec3 P = o + d * best.t;
+        // Not the point on the surface but one a hair to the side that counts:
+        // just within it where the solid must go on, just outside it where
+        // nothing else may be. On the surface itself two that touch (the ball
+        // on the end of a rod, a face two boxes share) answer by rounding,
+        // and both can come out hidden by the other.
+        const glm::vec3 aP = glm::abs(P);
+        const float hair = 4e-6f * (std::fabs(best.t) * glm::length(d) + std::max(aP.x, std::max(aP.y, aP.z)));
+        const glm::vec3 in = P - best.n * hair, out = P + best.n * hair;
         bool ok = true, flip = false;
         switch (s.kind) {
         case K::Merge:
             for (int j = 0; j < s.count && ok; ++j)
-                if (j != which && inside(ch[j], P)) ok = false;
+                if (j != which && inside(ch[j], out)) ok = false;
             break;
         case K::Intersection:
             for (int j = 0; j < s.count && ok; ++j)
-                if (j != which && !inside(ch[j], P)) ok = false;
+                if (j != which && !inside(ch[j], in)) ok = false;
             break;
         case K::Difference:
             if (which == 0) {
                 for (int j = 1; j < s.count && ok; ++j)
-                    if (inside(ch[j], P)) ok = false;
+                    if (inside(ch[j], in)) ok = false;
             } else {
-                ok = inside(ch[0], P);
+                ok = inside(ch[0], out);
                 for (int j = 1; j < s.count && ok; ++j)
-                    if (j != which && inside(ch[j], P)) ok = false;
+                    if (j != which && inside(ch[j], out)) ok = false;
                 flip = true;
             }
             break;
@@ -673,8 +711,6 @@ bool Shapes::closest(int ni, const glm::vec3& o, const glm::vec3& d, float tMin,
             if (flip) hit.n = -hit.n;
             return true;
         }
-        from = resumeAfter(best.t);
-        if (!(from < tMax)) return false;
     }
     return false;
 }

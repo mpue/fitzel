@@ -260,7 +260,9 @@ bool footBlocksRoad(const std::vector<glm::vec2>& center,
 void build(const std::vector<glm::vec2>& center, const std::vector<float>& prof,
            const std::vector<float>& ground, const std::vector<float>& bank,
            const std::vector<Span>& spans, float roadWidth, const Params& p,
-           fitzel::MeshData& md) {
+           fitzel::MeshData& md,
+           const std::function<bool(glm::vec2, float, float, float&)>& blocked,
+           const std::function<float(glm::vec2)>& groundAt) {
     if (spans.empty() || center.size() < 2) return;
 
     const std::vector<float> s = arcLengths(center);
@@ -329,7 +331,26 @@ void build(const std::vector<glm::vec2>& center, const std::vector<float>& prof,
             if (footBlocksRoad(center, prof, glm::vec2(fr.pos.x, fr.pos.z), fr.pos.y,
                                roadWidth * 0.5f + p.pierWidth))
                 continue;
-            addPier(md, fr, top, gnd - kPierEmbed, p.pierWidth);
+            // The columns of this pier line, spread over the middle of the deck
+            // (each under its half of it), all or none: half a pier line is a
+            // deck about to tip.
+            const int cols = std::max(p.pierCols, 1);
+            bool clear = true;
+            std::vector<std::pair<Frame, float>> feet;   // and the ground under each
+            for (int c = 0; c < cols && clear; ++c) {
+                Frame f = fr;
+                const float off = cols > 1 ? roadWidth * 0.5f *
+                                                 ((static_cast<float>(c) + 0.5f) / cols * 2.0f - 1.0f)
+                                           : 0.0f;
+                f.pos += f.sideFlat * off;
+                const glm::vec2 foot(f.pos.x, f.pos.z);
+                const float g = (cols > 1 && groundAt) ? groundAt(foot) : gnd;
+                float floor = g;
+                if (blocked && blocked(foot, f.pos.y, p.pierWidth, floor)) clear = false;
+                if (top - g >= kMinPierHeight) feet.emplace_back(f, std::min(g, floor));
+            }
+            if (!clear) continue;
+            for (const auto& [f, g] : feet) addPier(md, f, top, g - kPierEmbed, p.pierWidth);
         }
     }
 }
@@ -353,6 +374,10 @@ bool panel(Params& p) {
         ImGui::SetTooltip("Distance between the columns holding the deck up\n"
                           "(0 = no piers, for a single clear span).");
     rc |= ImGui::SliderFloat("Pier width", &p.pierWidth, 0.2f, 5.0f, "%.2f m");
+    rc |= ImGui::SliderInt("Pier columns", &p.pierCols, 1, 4);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Columns side by side in each pier line, spread across\n"
+                          "the deck: two under an Autobahn, one under each direction.");
     return rc;
 }
 #endif

@@ -23,6 +23,12 @@ namespace {
 // colour: the device clamps to the edge there, and a sample past it reads the
 // outermost texel instead of "lit" -- the cascade pick keeps lookups inside, so
 // that costs at most a shadow smeared along the far rim.)
+//
+// Read through a shadow sampler (sampler2DArrayShadow), compared and filtered
+// by the hardware: one tap is a bilinear 2x2 of comparisons, which is what lets
+// lit.frag build a smooth penumbra out of sixteen taps where twenty-five point
+// reads only gave a dither for TAA to blur. Every shader that reads the
+// cascades declares them so (lit.frag, sunshadow.glsl, volfog.frag).
 rhi::TextureHandle allocCascadeArray(int res, int layers) {
     rhi::TextureDesc d;
     d.type   = rhi::TextureType::Tex2DArray;
@@ -30,7 +36,9 @@ rhi::TextureHandle allocCascadeArray(int res, int layers) {
     d.width  = res;
     d.height = res;
     d.depth  = layers;
-    d.sampler = rhi::SamplerDesc::nearestClamp();
+    d.sampler = rhi::SamplerDesc::linearClamp();
+    d.sampler.compare   = true;
+    d.sampler.compareOp = rhi::CompareOp::LessEqual;   // 1 = lit
     d.sampler.wrapU = d.sampler.wrapV = rhi::Wrap::ClampToBorder;
     d.sampler.borderColor = glm::vec4(1.0f);
     return rhi::device().createTexture(d);

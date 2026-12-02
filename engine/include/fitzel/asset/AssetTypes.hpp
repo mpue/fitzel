@@ -16,7 +16,10 @@ enum class AssetType {
     // .fvid -- the engine's own video container (see VideoTexture). Source
     // videos (mp4/mov/...) are NOT assets: the editor transcodes them into a
     // .fvid on import, so the runtime only ever meets one format.
-    Video
+    Video,
+    // .fshader -- a custom shader: a material's surface or a post-process pass,
+    // as GLSL or as a node graph (sandbox CustomShader.hpp).
+    Shader
 };
 
 // Map a lowercase-or-mixed file extension (with or without leading '.') to a
@@ -30,6 +33,7 @@ inline const char* assetTypeName(AssetType t) {
         case AssetType::Sound:    return "Sound";
         case AssetType::Material: return "Material";
         case AssetType::Video:    return "Video";
+        case AssetType::Shader:   return "Shader";
         case AssetType::Unknown:  return "Unknown";
     }
     return "Unknown";

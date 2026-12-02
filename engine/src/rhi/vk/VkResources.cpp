@@ -408,7 +408,7 @@ const TextureDesc& VulkanDevice::textureDesc(TextureHandle h) const {
 
 VkSampler VulkanDevice::sampler(const SamplerDesc& s) {
     struct Key {
-        std::uint32_t minF, magF, mip, u, v, w, maxLevel, border;
+        std::uint32_t minF, magF, mip, u, v, w, maxLevel, border, cmp;
         float aniso;
     } k{};
     k.minF = static_cast<std::uint32_t>(s.minFilter);
@@ -422,6 +422,7 @@ VkSampler VulkanDevice::sampler(const SamplerDesc& s) {
     const float lum = s.borderColor.r + s.borderColor.g + s.borderColor.b;
     k.border = s.borderColor.a < 0.5f ? 0u : (lum > 1.5f ? 2u : 1u);
     k.aniso = std::clamp(s.anisotropy, 1.0f, m_maxAniso);
+    k.cmp = s.compare ? 1u + static_cast<std::uint32_t>(s.compareOp) : 0u;
     std::uint64_t hash = 1469598103934665603ull;
     const auto* p = reinterpret_cast<const unsigned char*>(&k);
     for (std::size_t i = 0; i < sizeof(k); ++i) { hash ^= p[i]; hash *= 1099511628211ull; }
@@ -446,6 +447,8 @@ VkSampler VulkanDevice::sampler(const SamplerDesc& s) {
     ci.addressModeW = wrap(s.wrapW);
     ci.anisotropyEnable = k.aniso > 1.0f;
     ci.maxAnisotropy = k.aniso;
+    ci.compareEnable = s.compare ? VK_TRUE : VK_FALSE;
+    ci.compareOp = s.compare ? compareOf(s.compareOp) : VK_COMPARE_OP_ALWAYS;
     ci.minLod = 0.0f;
     // No mip filter: level 0 only, as OpenGL samples a texture whose minifying
     // filter names no mip level.

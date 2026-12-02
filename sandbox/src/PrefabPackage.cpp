@@ -63,7 +63,7 @@ bool isTextureExt(const std::string& e) {
 bool isAssetExt(const std::string& e) {
     return isTextureExt(e) || e == ".gltf" || e == ".glb" || e == ".dae" || e == ".fbx" ||
            e == ".wav" || e == ".ogg" || e == ".mp3" || e == ".flac" || e == ".fmat" ||
-           e == ".fvid";
+           e == ".fvid" || e == ".fshader";
 }
 
 bool readBytes(const fs::path& p, std::string& out) {

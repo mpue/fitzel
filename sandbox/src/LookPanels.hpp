@@ -7,8 +7,11 @@
 
 #include "Ocean.hpp"
 #include "PostLook.hpp"
+#include "ShaderValues.hpp"
 #include "VolumetricFog.hpp"
 #include "WeatherPreset.hpp"
+
+namespace customshader { class Library; }
 
 namespace fitzel { class AssetDatabase; class EnvironmentIBL; class Renderer; }
 
@@ -38,6 +41,14 @@ struct PostPanelState {
     bool&     postFx;            // the viewport's Post FX switch (Toolbar)
     bool      playMode = false;  // Play always shows the look: the switch is off
     float     autoExposureScale = 1.0f; // what auto exposure is doing now (PostChain)
+    // The scene's custom post stack (CustomShader.hpp): its entries, the
+    // library they name, the asset database for their textures, and the shader
+    // editor to open one in / a new post shader to make (returns its id).
+    std::vector<customshader::PostEntry>* postShaders = nullptr;
+    const customshader::Library*          shaders     = nullptr;
+    fitzel::AssetDatabase*                assetDb     = nullptr;
+    std::function<void(fitzel::AssetId)>  editShader;
+    std::function<fitzel::AssetId(const std::string&)> newShader;
 };
 void drawPostPanel(const PostPanelState& s);
 
@@ -60,6 +71,12 @@ struct EnvironmentPanelState {
     bool&                   iblSkybox;     // draw it as the sky background
     float&                  iblIntensity;
     bool&                   iblAbsolute;   // its own brightness, not normalised
+    // The sky light (Renderer::setSkyLight): the live sky lights the ambient
+    // when no HDRI does -- by day as bright as it really is (skyLightReal) or
+    // as the scene's tuned ambient -- times the strength.
+    bool&                   skyLight;
+    bool&                   skyLightReal;
+    float&                  skyLightStrength;
 };
 void drawEnvironmentPanel(const EnvironmentPanelState& s);
 

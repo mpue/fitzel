@@ -412,6 +412,8 @@ public:
     }
 
     int loadedChunkCount()  const { return static_cast<int>(m_chunks.size()); }
+    // Is the chunk at chunk coordinate `c` built and drawn (not merely queued)?
+    bool isLoaded(glm::ivec2 c) const { return m_chunks.count(key(c)) != 0; }
     int pendingChunkCount() const { return static_cast<int>(m_pending.size()); }
 
 private:

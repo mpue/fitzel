@@ -19,6 +19,7 @@
 #include <fitzel/asset/Vfs.hpp>
 
 #include "CameraTexture.hpp"   // camtex::save / load
+#include "CustomShader.hpp"    // a material's shader values
 #include "GameSettings.hpp"
 #include "PropertyMeta.hpp"
 
@@ -112,7 +113,22 @@ nlohmann::json materialJson(const MaterialDef& md) {
         m["ormMap"]  = md.ormTexId.toString();
         m["ormMean"] = vec2Json(md.ormMean);
     }
+    // A custom shader, and this material's values for it. Absent reads back as
+    // the standard material.
+    if (md.shaderId.valid()) {
+        m["shader"] = md.shaderId.toString();
+        if (!md.shaderValues.empty()) m["shaderValues"] = customshader::valuesJson(md.shaderValues);
+    }
     return m;
+}
+
+// A material's custom shader and its values (see materialJson), shared by the
+// two readers.
+void readShader(const nlohmann::json& m, MaterialDef& md) {
+    md.shaderId = (m.contains("shader") && m["shader"].is_string())
+                ? AssetId::fromString(m["shader"].get<std::string>()) : AssetId{};
+    md.shaderValues = m.contains("shaderValues") ? customshader::valuesFromJson(m["shaderValues"])
+                                                 : customshader::Values{};
 }
 
 // Serialise one material to <dir>/<name>-<guid8>.fmat (+ its .meta).
@@ -149,6 +165,25 @@ void savePrefs(const Context& ctx) {
 // mixed separators / a trailing slash / a "." segment compares equal.
 static std::string normProjectPath(const std::string& folder) {
     return std::filesystem::path(folder).lexically_normal().generic_string();
+}
+
+// A model a scene names by file alone ("modelFile", no GUID). The engine's
+// models folder first, as always; a file that is not there is looked for in
+// the open project's own models folders -- a project that brought its models
+// along must not depend on the engine content of the machine it was made on.
+static std::string resolveModelFile(const Context& ctx, const std::string& file) {
+    namespace fs = std::filesystem;
+    const std::string engine = ctx.modelDir + "/" + file;
+    std::error_code ec;
+    if (fs::exists(engine, ec)) return engine;
+    for (const auto& src : ctx.assetDb.sources()) {
+        if (src.kind != fitzel::AssetSourceKind::Project) continue;
+        for (const char* sub : {"content/models", "models"}) {
+            const fs::path p = src.root / sub / file;
+            if (fs::exists(p, ec)) return p.generic_string();
+        }
+    }
+    return engine; // not found anywhere: keep the old path, for its error message
 }
 
 // Collapse a recent-projects list to one entry per folder, newest kept, order
@@ -291,7 +326,7 @@ Entity readEntityJson(Context& ctx, const nlohmann::json& e) {
                              AssetId::fromString(cj["model"].get<std::string>()))
                              .string();
                 if (mp.empty() && cj.contains("modelFile"))
-                    mp = ctx.modelDir + "/" + cj["modelFile"].get<std::string>();
+                    mp = resolveModelFile(ctx, cj["modelFile"].get<std::string>());
                 if (!mp.empty()) {
                     mc->modelPath = mp;
                     // Structure-preserving import: a group root (node < 0 with no
@@ -496,6 +531,7 @@ bool loadMaterialFile(Context& ctx, const std::string& file, MaterialDef& md) {
             md.emissionTexId = AssetId::fromString(m["emissionMap"].get<std::string>());
             if (md.emissionTexId.valid()) md.emissionTex = ctx.assetDb.loadTexture(md.emissionTexId);
         }
+        readShader(m, md);
     }
     return true;
 }
@@ -592,6 +628,7 @@ static void loadInlineMaterials(Context& ctx, const nlohmann::json& j) {
             md.opacityTexId = AssetId::fromString(m["opacityMap"].get<std::string>());
             if (md.opacityTexId.valid()) md.opacityTex = ctx.assetDb.loadTexture(md.opacityTexId);
         }
+        readShader(m, md);
         ctx.materials.push_back(std::move(md));
     }
     if (ctx.materials.empty()) ctx.seedDefaultMaterials();
@@ -638,7 +675,7 @@ static void loadLegacyTextScene(Context& ctx, const std::string& content, int& m
         if (!b.name.empty() && b.name[0] == ' ') b.name.erase(0, 1);
         if (b.type == EntityType::Model && modelTok != "-") {
             auto mc = std::make_unique<ModelComponent>();
-            mc->modelPath = ctx.modelDir + "/" + modelTok;
+            mc->modelPath = resolveModelFile(ctx, modelTok);
             mc->modelId   = ctx.importModel(mc->modelPath);
             b.components.items.push_back(std::move(mc));
         }
@@ -1152,6 +1189,13 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
                              : std::string("game");
     const auto rec = fs::copy_options::recursive |
                      fs::copy_options::overwrite_existing;
+    const bool csGame = fs::exists(projDir / "Assembly-CSharp.csproj", ec);
+    // The browser's .NET for a C# game: the runtime and Fitzel.dll compiled
+    // for it (sandbox/dotnet/Fitzel.Web), which web/build-web.bat publishes
+    // into web/_framework/ beside the player. Loose next to the page, like the
+    // player: the browser fetches it file by file.
+    const fs::path webFramework = exeDir / "web" / "_framework";
+    const bool     webDotnet    = web && csGame && fs::exists(webFramework / "dotnet.js", ec);
     // The browser's player: compiled once by web/build-web.bat, which puts it
     // and the page around it into web/ next to the editor. The same two files
     // serve every game, as player.exe does; only index.html learns the title.
@@ -1216,7 +1260,14 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
         }
         if (const std::size_t at = page.find("/*%STYLE%*/"); at != std::string::npos)
             page.replace(at, 11, style);
+        // A C# game: the page starts .NET beside the engine.
+        if (const std::size_t at = page.find("/*%DOTNET%*/false"); at != std::string::npos && webDotnet)
+            page.replace(at, 17, "true");
         std::ofstream(out / "index.html", std::ios::binary) << page;
+        // Replaced whole, never merged: its file names carry their hashes, and
+        // a previous export's would stay beside them.
+        fs::remove_all(out / "_framework", ec);
+        if (webDotnet) fs::copy(webFramework, out / "_framework", rec, ec);
     }
 
     // Ship the editor-free player, not the editor itself. It lives next to the
@@ -1317,9 +1368,10 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
     // C# scripts ship compiled: the game's assembly, not the sources, the
     // solution around them or the build's leftovers -- and the engine's half
     // (dotnet/Fitzel.dll) loose beside the exe, where .NET is started from, not
-    // in the archive. The player's machine needs the .NET 10 runtime.
+    // in the archive. The player's machine needs the .NET 10 runtime; a
+    // browser gets its own beside the page (_framework/, above).
     std::string csNote;
-    if (fs::exists(projDir / "Assembly-CSharp.csproj", ec)) {
+    if (csGame) {
         std::error_code e2;
         const fs::path proj = out / "project";
         std::vector<fs::path> gone;
@@ -1338,7 +1390,17 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
         if (!fs::exists(proj / "Library" / "ScriptAssemblies" / "Assembly-CSharp.dll", e2))
             csNote += " - C# scripts are not built, they will not run";
         if (web) {
-            csNote += " - C# scripts do not run in the browser (only Lua does)";
+#ifdef _WIN32
+            const char* frameworkHint = "web\\build-web.bat";
+#else
+            const char* frameworkHint = "web/build-web.sh";
+#endif
+            if (webDotnet)
+                csNote += " - C# scripts run on .NET's WebAssembly runtime (_framework/)";
+            else
+                csNote += std::string(" - the web player has no .NET runtime (") +
+                          webFramework.generic_string() + ") - run " + frameworkHint +
+                          " with the .NET SDK installed: C# scripts will not run";
         } else if (fs::exists(exeDir / "dotnet" / "Fitzel.dll", e2)) {
             fs::copy(exeDir / "dotnet", out / "dotnet", rec, e2);
             // The C# editor's language service is the editor's, not the game's.

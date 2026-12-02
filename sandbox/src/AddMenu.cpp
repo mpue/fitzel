@@ -30,6 +30,14 @@ void mainCamera(Entity& e) {
 void followCamera(Entity& e) {
     if (auto* c = e.components.get<CameraComponent>()) c->mode = CameraComponent::Follow;
 }
+// The strategy game's eye, and the game's: Play is seen through it from the
+// start (an RTS camera as the view stands the walking player aside).
+void rtsCamera(Entity& e) {
+    if (auto* c = e.components.get<CameraComponent>()) {
+        c->mode = CameraComponent::Rts;
+        c->activeOnStart = true;
+    }
+}
 void dynamicBody(Entity& e) {
     if (auto* p = e.components.get<PhysicsComponent>()) p->dynamic = true;
 }
@@ -154,6 +162,12 @@ const std::vector<Item>& catalog() {
          "which opens with it.",
          "terrain landscape map relief topographic contour model world mountains 3d print",
          T::Empty, {0.5f, 0.5f, 0.5f}, false, 0.0f, nullptr, nullptr, S::TerrainModel},
+        {"3D Print", "Parametric part", "A part made the way Fusion 360 makes one: sketches with constraints, "
+         "extrusions, holes, shells, patterns and fillets on a timeline, every number an expression over "
+         "named parameters. Edited in the Parametric design window, which opens with it.",
+         "cad parametric fusion design sketch extrude revolve fillet hole shell pattern mirror constraint "
+         "dimension part bracket mechanical 3d print",
+         T::Empty, {0.5f, 0.5f, 0.5f}, false, 0.0f, nullptr, nullptr, S::CadPart},
 
         // --- Lights -----------------------------------------------------------
         {"Lights", "Point light", "Shines in every direction, 2.5 m above the ground.",
@@ -174,6 +188,10 @@ const std::vector<Item>& catalog() {
          T::Empty, {0.5f, 0.5f, 0.5f}, false, 1.2f, "camera", mainCamera},
         {"Cameras", "Follow camera", "Trails the object it hangs under: add it as a child.",
          "chase third person", T::Empty, {0.5f, 0.5f, 0.5f}, false, 1.2f, "camera", followCamera},
+        {"Cameras", "RTS camera", "A strategy game's view of the map: WASD, the screen's edge and "
+         "the wheel move it, Q/E and the middle mouse turn it. Play starts in it.",
+         "strategy top down overview map pan zoom", T::Empty, {0.5f, 0.5f, 0.5f}, false, 1.2f,
+         "camera", rtsCamera},
         {"Cameras", "Camera switcher", "Cuts between cameras while playing.", "cut switch",
          T::Empty, {0.5f, 0.5f, 0.5f}, false, 0.0f, "camera_switcher"},
 
@@ -181,6 +199,10 @@ const std::vector<Item>& catalog() {
         {"Gameplay", "Player start", "Where the player appears when Play begins, facing "
          "its -Z.", "spawn fps begin start", T::Empty, {0.4f, 0.9f, 0.4f}, false, 0.0f,
          "player_start"},
+        {"Gameplay", "City game", "Play the scene's real place as a town to run: zone plots along "
+         "the streets, lay new ones, watch it grow. Seen through the scene's RTS camera.",
+         "city builder simulation town mayor zoning", T::Empty, {0.4f, 0.8f, 1.0f}, false, 0.0f,
+         "cityGame"},
         {"Gameplay", "Trigger", "Fires when the player walks in: messages, sounds, scripts.",
          "zone area volume event", T::Empty, {1.0f, 1.0f, 1.0f}, false, 0.0f, "trigger"},
         {"Gameplay", "Scene trigger", "Loads another scene when the player walks in.",

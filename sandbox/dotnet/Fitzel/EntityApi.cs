@@ -306,6 +306,23 @@ namespace Fitzel
             return Bool(Call("game", "setPose", Id, flat), 0);
         }
 
+        /// <summary>
+        /// Shove a limb (game.push): `bone` struck at world point `at`, that point to move
+        /// at `velocity` (units / s -- a tap is slow, a hard shove fast). The `joints`
+        /// ("lShldrBend, lForearmBend:0.5, lHand"; null = the bone and the two above it)
+        /// that hold the bone give way, the far one the most, those below it lag by `lag`;
+        /// each swings back to the pose on a spring of `frequency` Hz and `damping`, never
+        /// more than `maxAngle` degrees off it. False for an unknown bone, or when no
+        /// named joint holds it.
+        /// </summary>
+        public bool Push(string bone, Vector3 at, Vector3 velocity, string joints = null, float frequency = 1.5f,
+                         float damping = 0.35f, float maxAngle = 45f, float lag = 0.35f) =>
+            Bool(Call("game", "push", Id, bone, at.X, at.Y, at.Z, velocity.X, velocity.Y, velocity.Z,
+                      joints ?? "", frequency, damping, maxAngle, lag), 0);
+
+        /// <summary>How far the pushed figure is off its pose now, degrees: one bone, or (null) the most any joint is.</summary>
+        public float PushAngle(string bone = null) => Num(Call("game", "pushAngle", Id, bone ?? ""), 0);
+
         /// <summary>A ray against the figure's animated skin (game.rayFigure).</summary>
         public FigureHit? RayFigure(Vector3 origin, Vector3 dir, float maxDistance = 100f)
         {

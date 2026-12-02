@@ -80,14 +80,15 @@ Shader& Shader::operator=(Shader&& other) noexcept {
     return *this;
 }
 
-Shader Shader::fromSource(std::string_view vertexSrc, std::string_view fragmentSrc) {
+Shader Shader::fromSource(std::string_view vertexSrc, std::string_view fragmentSrc,
+                          std::string* log) {
     // The device takes C strings; views into a file need not end in a null.
     const std::string vs(vertexSrc), fs(fragmentSrc);
     rhi::ProgramSource src;
     src.vertex   = vs.c_str();
     src.fragment = fs.c_str();
     Shader result;
-    result.m_program = rhi::device().createProgram(src);
+    result.m_program = rhi::device().createProgram(src, log);
     return result;
 }
 

@@ -10,6 +10,7 @@
 // them inline, which instantiates the vector.
 #include <fitzel/graphics/Material.hpp>
 
+#include "CustomShader.hpp"
 #include "Document.hpp"
 #include "EditMesh.hpp"     // EditMeshCache
 #include "ModelLibrary.hpp"
@@ -110,6 +111,18 @@ struct Context {
     // viewport shows the objects' icons (overlay::icons): the icon says the same
     // as a picture, and a lamp-sized box on every light only hides what it lights.
     bool lightMarkers = true;
+    // Rain on everything that carries a Wet component -- a pavement, a yard, a
+    // car park built of objects: the drops the roads have (lit.frag rainRings),
+    // how hard they ring (the weather's standing water), how many fall, and the
+    // clock they run on. 0: dry, and no copy of a material is made for it.
+    float  rainRings   = 0.0f;
+    float  rainDensity = 0.0f;
+    double time        = 0.0;
+    // Custom shaders (CustomShader.hpp): a material naming one is drawn with its
+    // program and its parameters, the rest with `lit`. Unset: every material is
+    // drawn with `lit`. `shaderTexture` resolves a parameter's texture.
+    const customshader::Library* shaders = nullptr;
+    customshader::TextureLoader  shaderTexture = nullptr;
 };
 
 // The materials the render queue points INTO, and therefore the reason this is
@@ -119,6 +132,8 @@ struct Context {
 // caller owns them and lets them die at the end of its frame.
 struct Scratch {
     std::vector<fitzel::Material> gpuMats;   // one per library material
+    // The textures custom-shader materials point at, held for the frame.
+    std::vector<std::shared_ptr<fitzel::Texture>> shaderTex;
     // Per DRAWN PIECE of a painted mesh (its own slots). A deque, not a vector:
     // a mesh dressed face by face contributes one of these per material it wears,
     // so there is no count to reserve up front -- and a vector that outgrew its
@@ -127,7 +142,9 @@ struct Scratch {
     std::vector<fitzel::Material> lightMats; // per light marker (its own glow)
     std::deque<fitzel::Material>  enemyMats; // per Enemy box (its own colour)
 
-    void clear() { gpuMats.clear(); paintMats.clear(); lightMats.clear(); enemyMats.clear(); }
+    void clear() {
+        gpuMats.clear(); paintMats.clear(); lightMats.clear(); enemyMats.clear(); shaderTex.clear();
+    }
 };
 
 // Build the materials and submit every visible entity. Call between

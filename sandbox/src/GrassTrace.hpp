@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -9,6 +10,8 @@
 
 #include "Ecology.hpp"
 #include "PathTrace.hpp"
+
+class LineIndex;   // SandboxMath.hpp
 
 // The grass field, as data rather than as a draw call.
 //
@@ -61,6 +64,10 @@ struct Field {
 
     std::vector<glm::vec2> road;            // road centreline, a keep-out line
     float                  roadClear = 0.0f; // ...and its half width (m)
+    // The same line binned for distance queries; without one every sample walks
+    // all of `road`, which for a real place's six hundred streets is most of a
+    // tile's cost.
+    std::shared_ptr<const LineIndex> roadIndex;
     std::vector<glm::vec3> wet;             // brook discs (x, z, radius) to avoid
     std::vector<Bare>      bare;            // paved plots to keep off
 

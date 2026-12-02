@@ -8,6 +8,8 @@
   The page of a fitzel game exported for the web ("File > Export for Web...").
   Beside it: player.js + player.wasm (the engine, the same for every game),
   game.fpak (this game, packed as for the desktop) and game.json (how it boots).
+  A game scripted in C# also has _framework/: .NET's WebAssembly runtime with
+  Fitzel.dll, which starts beside the engine (web/fitzel-dotnet.js joins them).
 
   It fetches game.fpak into the player's virtual file system while the engine
   compiles, and starts the game on a click: browsers let a page make sound, go
@@ -90,7 +92,7 @@
     notSecure: "Bitte über https:// oder localhost öffnen, nicht als Datei.",
     loadFailed: "Das Spiel konnte nicht geladen werden: ", stopped: "Das Spiel wurde beendet: ",
     of: " von ", engine: "Engine startet…", noPlayer: "player.js konnte nicht geladen werden.",
-    starting: "Spiel startet…"
+    starting: "Spiel startet…", noDotnet: ".NET konnte nicht gestartet werden: "
   } : {
     loading: "Loading…", play: "Click to play", preparing: "Preparing…",
     noWebgl: "This game needs WebGL 2, which this browser does not offer.",
@@ -98,7 +100,7 @@
     notSecure: "Open this page over https:// or from localhost -- not as a file.",
     loadFailed: "Could not load the game: ", stopped: "The game stopped: ",
     of: " of ", engine: "Starting the engine…", noPlayer: "player.js could not be loaded.",
-    starting: "Starting the game…"
+    starting: "Starting the game…", noDotnet: "Could not start .NET: "
   };
   document.documentElement.lang = de ? "de" : "en";
   play.textContent = T.play;
@@ -116,6 +118,19 @@
   // --- Requirements -------------------------------------------------------
   var probe = document.createElement("canvas").getContext("webgl2");
   if (!probe) { fail(T.noWebgl); return; }
+
+  // The fast GPU of a machine with two, where the browser lets a page choose
+  // (Chrome and Edge on Windows, Safari and Chrome on macOS). The engine's
+  // GLFW asks with the default preference, which there means the built-in
+  // one. On Linux the browser draws on the GPU the desktop composites on,
+  // whatever a page asks for.
+  var gameCanvas = document.getElementById("canvas");
+  var getContext = gameCanvas.getContext;
+  gameCanvas.getContext = function (kind, attrs) {
+    if (kind === "webgl2" || kind === "webgl")
+      attrs = Object.assign({}, attrs, { powerPreference: "high-performance" });
+    return getContext.call(this, kind, attrs);
+  };
 
   // Threads need cross-origin isolation. Without it, fitzel-coi.js -- a
   // service worker that adds the two headers to every response -- is installed
@@ -141,6 +156,19 @@
 
   // --- Loading: the engine and the game at once ----------------------------
   var boot = null, pak = null, runtimeReady = false;
+
+  // A C# game (the export sets this): .NET's runtime with Fitzel.dll starts
+  // alongside, and main() waits for it -- the engine finds it as
+  // window.fitzelDotnet the first time a C# script runs.
+  var dotnetGame = /*%DOTNET%*/false;
+  var dotnetReady = !dotnetGame ? Promise.resolve() :
+    import("./_framework/dotnet.js").then(function (m) {
+      return m.dotnet.create();
+    }).then(function (runtime) {
+      return runtime.getAssemblyExports("Fitzel").then(function (x) {
+        window.fitzelDotnet = { runtime: runtime, exports: x.Fitzel.Internal.Browser };
+      });
+    });
 
   function fetchWithProgress(url, onProgress) {
     return fetch(url).then(function (res) {
@@ -226,7 +254,10 @@
         document.addEventListener("visibilitychange", persist);
       }, function (e) { fail(T.loadFailed + e.message); });
     }],
-    onRuntimeInitialized: function () { runtimeReady = true; ready(); },
+    onRuntimeInitialized: function () {
+      dotnetReady.then(function () { runtimeReady = true; ready(); },
+                       function (e) { fail(T.noDotnet + (e && e.message || e)); });
+    },
     onAbort: function (what) { fail(T.stopped + what); },
   };
 

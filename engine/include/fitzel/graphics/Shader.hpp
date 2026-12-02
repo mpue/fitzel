@@ -25,8 +25,12 @@ public:
     Shader& operator=(Shader&& other) noexcept;
 
     // Build from GLSL source strings. Returns an invalid Shader on failure
-    // (check with isValid()); compile/link errors are logged to stderr.
-    static Shader fromSource(std::string_view vertexSrc, std::string_view fragmentSrc);
+    // (check with isValid()); compile/link errors are logged to stderr, and
+    // handed back in `log` as well when one is given ("<stage>: <driver text>",
+    // the wording the backend's compiler has -- a custom shader's editor reads
+    // its line numbers out of it).
+    static Shader fromSource(std::string_view vertexSrc, std::string_view fragmentSrc,
+                             std::string* log = nullptr);
 
     // Build from files on disk.
     static Shader fromFiles(const std::string& vertexPath, const std::string& fragmentPath);
