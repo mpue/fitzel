@@ -263,9 +263,19 @@ RoadSystem& RoadSet::slotForLoad(int n) {
 void RoadSet::load(const nlohmann::json& j) {
     int n = 0;
     if (j.contains("roads") && j["roads"].is_array()) {
+        // The textures a new road starts with -- asphalt, its grain, the deck's
+        // concrete, the setts -- held while the scene's roads are made. Each new
+        // road loads them and its saved surface replaces them right after,
+        // which let go of the last hold on them: the asset cache forgot them,
+        // and the next road decoded the same 4K images again. 0.9 s a road; a
+        // real place's six hundred streets took ten minutes to open.
+        std::vector<std::shared_ptr<fitzel::Texture>> starting;
         for (const nlohmann::json& one : j["roads"]) {
             if (!one.is_object()) continue;
-            slotForLoad(n++).load(one);
+            const bool fresh = n >= static_cast<int>(m_slots.size());
+            RoadSystem& road = slotForLoad(n++);
+            if (fresh && starting.empty()) starting = road.heldTextures();
+            road.load(one);
         }
     } else if (j.contains("road") && j["road"].is_object()) {
         // A scene from before roads could be plural: one road, as it was saved.

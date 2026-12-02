@@ -455,6 +455,9 @@ public:
     const std::vector<glm::vec3>&     collVerts()   const { return m_collVerts; }
     const std::vector<std::uint32_t>& collIndices() const { return m_collIndices; }
     const std::vector<glm::vec2>&     centerline()  const { return m_centerline; }
+    // Every texture the road holds right now (null ones left out). RoadSet keeps
+    // a new road's defaults alive while a scene's roads are made -- see load().
+    std::vector<std::shared_ptr<fitzel::Texture>> heldTextures() const;
     // Road surface height per centreline sample -- the DECK top over a bridged
     // stretch, not the ground far below. Parallel to centerline() (same length
     // once the road is built), so anything already walking the centreline by arc
@@ -846,6 +849,7 @@ private:
     std::vector<glm::vec3>       m_collVerts;   // road + bridge geometry for physics
     std::vector<std::uint32_t>   m_collIndices;
     std::vector<glm::vec2>       m_centerline;  // sampled centre (for veg masking)
+    glm::vec4                    m_centerlineBox{1e30f, 1e30f, -1e30f, -1e30f}; // its min xz, max xz
     std::vector<float>           m_centerlineY; // road surface height per sample (deck over bridges)
     std::vector<float>           m_centerlineBank; // cross-fall per sample (degrees)
     std::vector<float>           m_centerlineCrown; // crown's rise at the middle per sample (m)

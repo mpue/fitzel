@@ -1350,6 +1350,179 @@ int main(int argc, char** argv) {
         ImGui::DestroyContext();
     }
 
+    // --- An Autobahn (RoadSystem::Kind::Motorway) ---------------------------------
+    // A kilometre of it across the hills: on its grade line it climbs no more
+    // than 4 %, each carriageway falls from the median outward, the barrier
+    // stands in the median, the cuttings and banks keep to 1:1.5, it builds the
+    // same twice, a lane crossing it on the level is no junction, a bridge
+    // carrying a lane over it keeps its columns off the carriageway, and the
+    // vegetation keeps off its whole width while the lanes keep theirs.
+    {
+        RoadSet rs(lit, assetDb, streamer, FITZEL_TEXTURE_DIR);
+        RoadSystem& m = rs.active();
+        constexpr float kZ = -900.0f;
+        setRoad(m, "A 7", acrossRun(kZ, -500.0f, 500.0f, 26), 25.5f);
+        m.applyKind(RoadSystem::Kind::Motorway);
+        fitzel::TerrainEditField e;
+        glm::vec2 a, b;
+        rs.buildAll(e, a, b);
+        char buf[240];
+
+        // 1. The grade line, measured over 30 m as the world generator measures.
+        const std::vector<glm::vec2>& cl = m.centerline();
+        const std::vector<float>& cy = m.centerlineY();
+        float steepest = 0.0f, deepest = 0.0f;
+        std::size_t j = 0;
+        for (std::size_t i = 0; i < cl.size(); ++i) {
+            while (j < cl.size() && glm::length(cl[j] - cl[i]) < 30.0f) ++j;
+            if (j >= cl.size()) break;
+            steepest = std::max(steepest, std::fabs(cy[j] - cy[i]) / glm::length(cl[j] - cl[i]));
+            deepest = std::max(deepest, std::fabs(cy[i] - terrainBaseHeight(ts, cl[i].x, cl[i].y)));
+        }
+        std::snprintf(buf, sizeof buf, "steepest %.2f %% over 30 m, %.1f m of cut or fill at most",
+                      steepest * 100.0f, deepest);
+        check(steepest <= 0.043f && deepest > 1.0f, "an Autobahn keeps to its grade line through the hills", buf);
+
+        // 2. The median is the ridge: the outer edges stand lower by the fall.
+        float ym = 0.0f, yl = 0.0f, yr = 0.0f;
+        const bool got = m.surfaceHeightAt({0.0f, kZ}, m.surfaceHalf(), ym) &&
+                         m.surfaceHeightAt({0.0f, kZ - 12.5f}, m.surfaceHalf(), yl) &&
+                         m.surfaceHeightAt({0.0f, kZ + 12.5f}, m.surfaceHalf(), yr);
+        const float want = 0.025f * (12.5f - 1.75f);
+        std::snprintf(buf, sizeof buf, "median %.3f / %.3f m over the edges (want %.3f)", ym - yl, ym - yr, want);
+        check(got && std::fabs((ym - yl) - want) < 0.01f && std::fabs((ym - yr) - want) < 0.01f,
+              "each carriageway falls from the median outward", buf);
+
+        // 3. The barrier: concrete standing 0.81 m over the median, nowhere else.
+        int wall = 0, astray = 0;
+        for (const glm::vec3& v : m.collVerts()) {
+            float y = 0.0f;
+            if (!m.surfaceHeightAt({v.x, kZ}, 1.0f, y)) continue;
+            if (std::fabs(v.y - (y + 0.81f)) < 0.03f) {
+                if (std::fabs(v.z - kZ) < 0.2f) ++wall; else ++astray;
+            }
+        }
+        std::snprintf(buf, sizeof buf, "%d barrier-top vertices in the median, %d elsewhere", wall, astray);
+        check(m.hasBridges() && m.hasLines() && wall > 100 && astray == 0,
+              "a concrete barrier stands down the median", buf);
+
+        // 4. The side slopes, out past the verge: no steeper than 1:1.5 (with the
+        //    cell grid's own say in it).
+        // Measured against the hill's own slope there: where the land is
+        // steeper than 1:1.5 already, a cutting meeting it cannot be gentler.
+        float worstOver = 0.0f, worstSlope = 0.0f;
+        glm::vec2 worstAt(0.0f);
+        for (float x = -400.0f; x <= 400.0f; x += 20.0f)
+            for (float s : {-1.0f, 1.0f})
+                for (float off = 15.0f; off < m.gradeReach(); off += 1.0f) {
+                    // Over 3 m: a slope, not the roughness of the ground on it.
+                    const float g0 = groundAfterCut(ts, e, {x, kZ + s * off});
+                    const float g1 = groundAfterCut(ts, e, {x, kZ + s * (off + 3.0f)});
+                    const float n0 = terrainBaseHeight(ts, x, kZ + s * off);
+                    const float n1 = terrainBaseHeight(ts, x, kZ + s * (off + 3.0f));
+                    if (std::fabs(g0 - n0) < 0.5f && std::fabs(g1 - n1) < 0.5f) continue;
+                    const float allowed = std::max(1.0f / 1.5f, std::fabs(n1 - n0) / 3.0f);
+                    const float over = std::fabs(g1 - g0) / 3.0f / allowed;
+                    if (over > worstOver) { worstOver = over; worstSlope = std::fabs(g1 - g0) / 3.0f; worstAt = {x, kZ + s * off}; }
+                }
+        std::snprintf(buf, sizeof buf, "steepest earthwork 1:%.2f at %.0f,%.0f (%.2f of what the land allows), reach %.0f m",
+                      worstSlope > 0.0f ? 1.0f / worstSlope : 99.0f, worstAt.x, worstAt.y, worstOver, m.gradeReach());
+        check(worstOver <= 1.15f, "its cuttings and banks keep to 1:1.5", buf);
+        if (std::getenv("RC_SLOPE"))
+            for (float off = 0.0f; off < 30.0f; off += 0.5f) {
+                const float sz = worstAt.y > kZ ? 1.0f : -1.0f;
+                float ry = 0.0f;
+                m.surfaceHeightAt({worstAt.x, kZ}, 1.0f, ry);
+                std::printf("      %5.1f  graded %7.2f  land %7.2f  road %7.2f\n", off,
+                            groundAfterCut(ts, e, {worstAt.x, kZ + sz * off}),
+                            terrainBaseHeight(ts, worstAt.x, kZ + sz * off), ry);
+            }
+
+        // 5. Built twice, the same corridor.
+        const auto first = e.deltas;
+        rs.buildAll(e, a, b);
+        float worst = 0.0f;
+        bool same = first.size() == e.deltas.size();
+        for (const auto& [k, d] : first) {
+            const auto it = e.deltas.find(k);
+            if (it == e.deltas.end()) { same = false; break; }
+            worst = std::max(worst, std::fabs(it->second - d));
+        }
+        std::snprintf(buf, sizeof buf, "%zu cells, worst %.6f m", first.size(), worst);
+        check(same && worst == 0.0f, "an Autobahn's second Build is identical", buf);
+
+        // 6. A lane drawn across it on the level: no junction -- it vetoes them.
+        const int iLane = rs.add("Feldweg");
+        setRoad(rs.at(iLane), "Feldweg", straightRun(-200.0f, kZ - 100.0f, kZ + 100.0f, 5), 4.0f);
+        rs.buildAll(e, a, b);
+        std::snprintf(buf, sizeof buf, "%zu junction(s)", rs.junctions().size());
+        check(rs.junctions().empty(), "an Autobahn meets no road on the level", buf);
+
+        // 7. A lane carried over it on a bridge: up its ramps, a deck over the
+        //    whole corridor, and no column on the carriageway.
+        rs.remove(iLane);
+        const int iOver = rs.add("Overpass");
+        RoadSystem& o = rs.at(iOver);
+        float ymo = 0.0f;
+        m.surfaceHeightAt({100.0f, kZ}, 1.0f, ymo);
+        const float zs[] = {kZ - 160.0f, kZ - 110.0f, kZ - 30.0f, kZ + 30.0f, kZ + 110.0f, kZ + 160.0f};
+        o.clearPoints();
+        for (float z : zs) {
+            const float deck = ymo + 6.2f - terrainBaseHeight(ts, 100.0f, z);
+            const bool onDeck = std::fabs(z - kZ) < 40.0f;
+            o.insertPoint(static_cast<int>(o.roadPts.size()), {100.0f, z}, onDeck ? std::max(deck, 0.0f) : 0.0f);
+        }
+        o.applyKind(RoadSystem::Kind::Country);
+        o.bridgeStyle.pierSpacing = 14.0f;
+        o.bridges.push_back({2, 3});
+        rs.buildAll(e, a, b);
+        int onWay = 0;
+        for (const glm::vec3& v : o.collVerts())
+            if (std::fabs(v.z - kZ) < m.surfaceHalf() && v.y < ymo + 2.0f) ++onWay;
+        float yo = 0.0f;
+        const bool over = o.surfaceHeightAt({100.0f, kZ}, 3.5f, yo);
+        std::snprintf(buf, sizeof buf, "deck %.1f m over the Autobahn, %d concrete vertices on its carriageway, "
+                      "%zu junction(s)", yo - ymo, onWay, rs.junctions().size());
+        check(over && yo - ymo > 5.0f && o.hasBridges() && onWay == 0 && rs.junctions().empty(),
+              "a bridge over it keeps its piers off the carriageway", buf);
+
+        // 9. One direction of a real place's Autobahn on its own: it falls to
+        //    the hard shoulder on the driver's right. The section's positive
+        //    side is the driver's left, so drive along +Z and the right is -X.
+        {
+            RoadSet one(lit, assetDb, streamer, FITZEL_TEXTURE_DIR);
+            RoadSystem& c = one.active();
+            setRoad(c, "Richtungsfahrbahn", straightRun(1300.0f, -150.0f, 150.0f, 5), 10.5f);
+            c.applyKind(RoadSystem::Kind::Motorway);
+            c.width  = 10.5f;
+            c.median = 0.0f;
+            c.oneway = true;
+            fitzel::TerrainEditField e1;
+            glm::vec2 a1, b1;
+            one.buildAll(e1, a1, b1);
+            const glm::vec2 fwd(0.0f, 1.0f), rightOfDriver(-fwd.y, fwd.x);   // up x forward is the left
+            float yl = 0.0f, yr = 0.0f;
+            const bool ok = c.surfaceHeightAt(glm::vec2(1300.0f, 0.0f) - rightOfDriver * 5.0f, 6.0f, yl) &&
+                            c.surfaceHeightAt(glm::vec2(1300.0f, 0.0f) + rightOfDriver * 5.0f, 6.0f, yr);
+            std::snprintf(buf, sizeof buf, "left edge %.3f m over the right (want %.3f); hard shoulder from %.2f m",
+                          yl - yr, 0.025f * 10.5f * (10.0f / 10.5f), c.laneEnd());
+            check(ok && std::fabs((yl - yr) - 0.25f) < 0.01f && c.laneEnd() < 0.0f,
+                  "one direction alone falls to the hard shoulder on the right", buf);
+        }
+
+        // 8. The vegetation: the Autobahn's run is widened past the lanes' clearance.
+        const std::vector<glm::vec2> lines = rs.centerlines();
+        const float clear = rs.maxWidth() * 0.5f + 3.0f;
+        const float dm = std::sqrt(roadDistanceSq(lines, 0.0f, kZ + m.surfaceHalf() + 1.0f));
+        const float dl = std::sqrt(roadDistanceSq(lines, 100.0f + 6.0f, kZ - 140.0f));
+        LineIndex idx(lines);
+        const float dmi = std::sqrt(idx.distanceSq(0.0f, kZ + m.surfaceHalf() + 1.0f, clear));
+        std::snprintf(buf, sizeof buf, "clearance %.1f m; at the Autobahn's verge %.1f (index %.1f), "
+                      "6 m off the lane %.1f", clear, dm, dmi, dl);
+        check(dm < clear && std::fabs(dm - dmi) < 1e-3f && dl > 6.0f - 1e-3f - 0.0f && dl < clear,
+              "trees keep off an Autobahn's whole width and lanes keep their own", buf);
+    }
+
     std::printf(g_fails ? "\nroadcheck: %d FAILED\n" : "\nroadcheck: all good\n",
                 g_fails);
     return g_fails ? 1 : 0;

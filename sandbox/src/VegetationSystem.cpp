@@ -339,6 +339,7 @@ bool VegetationSystem::updateGrass(glm::vec2 camXZ, const std::vector<glm::vec2>
         m_field.density    = gd;
         m_field.chaos      = gc;
         m_field.road       = road;
+        m_field.roadIndex  = roadIndex(road);
         m_field.roadClear  = rc;
         m_field.wet        = wet;
         m_field.bare       = bare;
@@ -1322,6 +1323,14 @@ static std::uint32_t treeCellHash(int gx, int gz) {
     return h ? h : 1u;
 }
 
+std::shared_ptr<const LineIndex> VegetationSystem::roadIndex(const std::vector<glm::vec2>& road) {
+    if (!m_roadIndex || road != m_indexedRoad) {
+        m_indexedRoad = road;
+        m_roadIndex   = std::make_shared<const LineIndex>(road);
+    }
+    return m_roadIndex;
+}
+
 void VegetationSystem::regenTrees(glm::vec2 cc, const std::vector<glm::vec2>& road,
                                   float roadWidth, float waterLevel, float snowLevel) {
     for (TreeSpecies& sp : m_species) sp.inst.clear();
@@ -1352,12 +1361,13 @@ void VegetationSystem::regenTrees(glm::vec2 cc, const std::vector<glm::vec2>& ro
         const int gz1 = static_cast<int>(std::ceil ((cc.y + m_treeRadius) / spacing));
         const float roadClear = roadWidth * 0.5f + 3.0f; // keep trees clear
         const float R2 = m_treeRadius * m_treeRadius;
+        const std::shared_ptr<const LineIndex> roads = roadIndex(road);
         for (int gz = gz0; gz <= gz1; ++gz) {
             for (int gx = gx0; gx <= gx1; ++gx) {
                 const float wx = gx * spacing, wz = gz * spacing;
                 const float dx = wx - cc.x, dz = wz - cc.y;
                 if (dx * dx + dz * dz > R2) continue;
-                if (roadDistanceSq(road, wx, wz) < roadClear * roadClear) continue;
+                if (roads->distanceSq(wx, wz, roadClear) < roadClear * roadClear) continue;
                 if (inDiscs(wet, wx, wz)) continue;
                 const float h = m_streamer.heightAt(wx, wz);
                 if (h < waterLevel + 0.8f || h > snowLevel - 2.0f) continue;
@@ -1416,6 +1426,7 @@ void VegetationSystem::updateTrees(glm::vec2 camXZ, const std::vector<glm::vec2>
     in.waterLevel = waterLevel;
     in.snowLevel  = snowLevel;
     in.road       = road;
+    in.roadIndex  = roadIndex(road);
     in.roadClear  = roadWidth * 0.5f + 3.0f;
     in.wet        = wet;
     in.wet.insert(in.wet.end(), treeClearings.begin(), treeClearings.end());
@@ -2567,7 +2578,7 @@ static glm::vec3 flowerColor(std::mt19937& rng) {
 // pass swept a c-relative grid with one running RNG, so every camera-follow
 // regen re-placed the whole field and the flowers appeared to jump around.)
 static std::vector<float> computeFlowers(
-    fitzel::TerrainSettings s, glm::vec2 c, std::vector<glm::vec2> road,
+    fitzel::TerrainSettings s, glm::vec2 c, std::shared_ptr<const LineIndex> road,
     float roadWidth, float waterLevel, float snowLevel, float R, float flowerDensity,
     std::vector<float> treeInst, std::vector<glm::vec3> wet, std::vector<grassfield::Bare> bare) {
     std::vector<float> out;
@@ -2584,7 +2595,7 @@ static std::vector<float> computeFlowers(
             const float wx = gx * spacing, wz = gz * spacing;
             const float dx = wx - c.x, dz = wz - c.y;
             if (dx * dx + dz * dz > R * R) continue;
-            if (roadDistanceSq(road, wx, wz) < clear * clear) continue;
+            if (road->distanceSq(wx, wz, clear) < clear * clear) continue;
             // Not on a brook's bed either: the water line cannot see a channel
             // cut above it, and a daisy under a metre of clear water shows.
             // Nor on a town's paved plots.
@@ -2636,7 +2647,7 @@ void VegetationSystem::regenFlowers(glm::vec2 c, const std::vector<glm::vec2>& r
     if (m_flowerPending) return; // one regen at a time; the next drift retriggers
     m_flowerPending = true;
     m_flowerFuture = std::async(std::launch::async, &computeFlowers,
-                                m_streamer.settings(), c, road, roadWidth, waterLevel,
+                                m_streamer.settings(), c, roadIndex(road), roadWidth, waterLevel,
                                 snowLevel, grassRadiusNow(), flowerDensity, m_treeInst, wet, bare);
 }
 

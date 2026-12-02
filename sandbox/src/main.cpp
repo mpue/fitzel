@@ -11858,6 +11858,7 @@ static int appMain(int argc, char** argv) {
                 if (raumStage.diorama())
                     viewers = {raumStage.worldCentre(), camera.position()};
                 if (haveView2) viewers.push_back(camera2.position());
+                FZ_ZONE("terrain stream");
                 streamer.update(viewers);
             }
             // ...and the ground past it, framing exactly the square the chunks

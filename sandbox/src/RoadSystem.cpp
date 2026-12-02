@@ -188,6 +188,15 @@ RoadSystem::RoadSystem(fitzel::Shader& lit, fitzel::AssetDatabase& assetDb,
     applyWetness();
 }
 
+std::vector<std::shared_ptr<fitzel::Texture>> RoadSystem::heldTextures() const {
+    std::vector<std::shared_ptr<fitzel::Texture>> out;
+    for (const std::shared_ptr<fitzel::Texture>& t :
+         {m_tex, m_normTex, m_emisTex, m_wetTex, m_junctionTex, m_junctionGlowTex,
+          m_bridgeTex, m_settsTex, m_settsNormTex})
+        if (t) out.push_back(t);
+    return out;
+}
+
 void RoadSystem::syncJunctionSurface() {
     // Without an image of its own the apron follows the carriageway's surface --
     // it IS the carriageway where two of them meet, and asphalt that changed on
@@ -1306,6 +1315,10 @@ void RoadSystem::loft(const std::vector<glm::vec2>& center,
                       const roadjunction::Plan* jp) {
     fitzel::MeshData md;
     m_centerline = center; // flat centre for vegetation masking
+    m_centerlineBox = glm::vec4(1e30f, 1e30f, -1e30f, -1e30f);
+    for (const glm::vec2& c : center)
+        m_centerlineBox = glm::vec4(glm::min(glm::vec2(m_centerlineBox), c),
+                                    glm::max(glm::vec2(m_centerlineBox.z, m_centerlineBox.w), c));
     m_centerlineY = height; // road surface height per sample (deck top over bridges)
     m_centerlineBank = bank;
     m_centerlineBank.resize(center.size(), 0.0f);
@@ -2108,6 +2121,14 @@ bool RoadSystem::surfaceHeightAt(const glm::vec2& xz, float halfWidth, float& ou
                                  float maxY, float* outDist2) const {
     const std::size_t n = m_centerline.size();
     if (n < 2 || m_centerlineY.size() != n) return false;
+    // Nowhere near the line at all: every segment lies in its box, so none of
+    // them is within halfWidth of a point that far outside it. RoadSet asks
+    // every road in turn, and a real place has six hundred of them -- the
+    // town traffic asking every two metres of every lane walked all their
+    // segments for each, eighteen seconds of a project's opening.
+    if (xz.x < m_centerlineBox.x - halfWidth || xz.x > m_centerlineBox.z + halfWidth ||
+        xz.y < m_centerlineBox.y - halfWidth || xz.y > m_centerlineBox.w + halfWidth)
+        return false;
     const std::size_t segs = closed ? n : n - 1;
     const float lim = halfWidth * halfWidth;
     // NEAREST among the surfaces at or below the ceiling. Both halves of that are
@@ -2192,6 +2213,7 @@ void RoadSystem::clearGeometry() {
     m_wallMd = fitzel::MeshData();
     m_junctions.clear();
     m_collVerts.clear(); m_collIndices.clear(); m_centerline.clear();
+    m_centerlineBox = glm::vec4(1e30f, 1e30f, -1e30f, -1e30f);
     m_centerlineY.clear();
     m_centerlineBank.clear();
     m_centerlineCrown.clear();

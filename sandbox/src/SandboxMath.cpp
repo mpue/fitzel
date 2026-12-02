@@ -107,6 +107,95 @@ std::vector<float> gradeLine(const std::vector<float>& arc, const std::vector<fl
     return out;
 }
 
+LineIndex::LineIndex(const std::vector<glm::vec2>& line) {
+    glm::vec2 lo(1e30f), hi(-1e30f);
+    float pad = 0.0f;
+    for (std::size_t i = 0; i + 1 < line.size(); ++i) {
+        const glm::vec2 a = line[i], b = line[i + 1];
+        if (isLineBreak(a)) pad = isLineWiden(a) ? std::max(a.y, 0.0f) : 0.0f;
+        if (isLineBreak(a) || isLineBreak(b)) continue;
+        m_segs.emplace_back(a, b);
+        m_pads.push_back(pad);
+        m_maxPad = std::max(m_maxPad, pad);
+        lo = glm::min(lo, glm::min(a, b));
+        hi = glm::max(hi, glm::max(a, b));
+    }
+    if (m_segs.empty()) return;
+    // A cell of 8 m, coarser only for a line so long that the grid would pass
+    // half a million cells (a 4 km track still gets its 8 m).
+    const glm::vec2 ext = hi - lo;
+    m_cell   = std::max(8.0f, std::max(ext.x, ext.y) / 512.0f);
+    m_origin = lo;
+    m_nx = static_cast<int>(ext.x / m_cell) + 1;
+    m_nz = static_cast<int>(ext.y / m_cell) + 1;
+    const std::size_t cells = static_cast<std::size_t>(m_nx) * static_cast<std::size_t>(m_nz);
+
+    // Every cell a segment passes through, found by walking it in steps no
+    // longer than a cell: each step's box spans at most 2 x 2 of them. A box
+    // around the whole segment would put a long diagonal in hundreds of cells
+    // it never touches.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> hits;   // cell, segment
+    hits.reserve(m_segs.size() * 3);
+    std::vector<std::uint32_t> last(cells, UINT32_MAX);           // no repeats per cell
+    const auto cellOf = [&](float v, float o, int n) {
+        return std::clamp(static_cast<int>((v - o) / m_cell), 0, n - 1);
+    };
+    for (std::uint32_t s = 0; s < m_segs.size(); ++s) {
+        const glm::vec2 a(m_segs[s].x, m_segs[s].y), b(m_segs[s].z, m_segs[s].w);
+        const int steps = std::max(1, static_cast<int>(std::ceil(glm::length(b - a) / m_cell)));
+        for (int k = 0; k < steps; ++k) {
+            const glm::vec2 p = glm::mix(a, b, static_cast<float>(k) / steps);
+            const glm::vec2 q = glm::mix(a, b, static_cast<float>(k + 1) / steps);
+            const int x0 = cellOf(std::min(p.x, q.x), m_origin.x, m_nx), x1 = cellOf(std::max(p.x, q.x), m_origin.x, m_nx);
+            const int z0 = cellOf(std::min(p.y, q.y), m_origin.y, m_nz), z1 = cellOf(std::max(p.y, q.y), m_origin.y, m_nz);
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x) {
+                    const std::uint32_t c = static_cast<std::uint32_t>(z * m_nx + x);
+                    if (last[c] == s) continue;
+                    last[c] = s;
+                    hits.emplace_back(c, s);
+                }
+        }
+    }
+    // Counted into place, cell by cell.
+    m_start.assign(cells + 1, 0);
+    for (const auto& h : hits) ++m_start[h.first + 1];
+    for (std::size_t c = 0; c < cells; ++c) m_start[c + 1] += m_start[c];
+    m_items.resize(hits.size());
+    std::vector<std::uint32_t> fill(m_start.begin(), m_start.end() - 1);
+    for (const auto& h : hits) m_items[fill[h.first]++] = h.second;
+}
+
+float LineIndex::distanceSq(float x, float z, float reach) const {
+    if (m_segs.empty() || !(reach > 0.0f)) return 1e30f;
+    // A widened run answers from `pad` further out than the caller asks.
+    reach += m_maxPad;
+    // The cells the disc of `reach` touches. A segment that comes within reach
+    // of the point passes through one of them, so it is in one of their lists.
+    const float fx0 = (x - reach - m_origin.x) / m_cell, fx1 = (x + reach - m_origin.x) / m_cell;
+    const float fz0 = (z - reach - m_origin.y) / m_cell, fz1 = (z + reach - m_origin.y) / m_cell;
+    if (fx1 < 0.0f || fz1 < 0.0f || fx0 >= m_nx || fz0 >= m_nz) return 1e30f;
+    const int x0 = std::max(0, static_cast<int>(fx0)), x1 = std::min(m_nx - 1, static_cast<int>(fx1));
+    const int z0 = std::max(0, static_cast<int>(fz0)), z1 = std::min(m_nz - 1, static_cast<int>(fz1));
+    const glm::vec2 p(x, z);
+    float best = 1e30f;
+    for (int cz = z0; cz <= z1; ++cz)
+        for (int cx = x0; cx <= x1; ++cx) {
+            const std::size_t c = static_cast<std::size_t>(cz) * m_nx + cx;
+            for (std::uint32_t i = m_start[c]; i < m_start[c + 1]; ++i) {
+                // The same arithmetic as roadDistanceSq, so the same answer.
+                const glm::vec4& sg = m_segs[m_items[i]];
+                const glm::vec2 a(sg.x, sg.y), ab = glm::vec2(sg.z, sg.w) - a;
+                const float len2 = glm::dot(ab, ab);
+                float t = len2 > 1e-8f ? glm::dot(p - a, ab) / len2 : 0.0f;
+                t = glm::clamp(t, 0.0f, 1.0f);
+                const glm::vec2 d = p - (a + ab * t);
+                best = std::min(best, padded(glm::dot(d, d), m_pads[m_items[i]]));
+            }
+        }
+    return best;
+}
+
 bool inDiscs(const std::vector<glm::vec3>& discs, float x, float z) {
     for (const glm::vec3& d : discs) {
         const float dx = x - d.x, dz = z - d.y;

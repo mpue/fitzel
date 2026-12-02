@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -44,6 +45,32 @@ float roadDistanceSq(const std::vector<glm::vec2>& line, float x, float z);
 // same line will need before any road exists.
 std::vector<float> gradeLine(const std::vector<float>& arc, const std::vector<float>& ground,
                              float maxGrade, float round);
+
+// The same question for a line of thousands of segments -- every road of a
+// real place, one after another. Asking roadDistanceSq that walks all of them
+// per point: a tree lattice of nine hundred points over a town's sixty
+// thousand segments was 170 ms on the render thread, every 25 m of flight. So
+// the segments are binned on a grid once, and a query only reads the cells
+// within `reach` of the point. Built from a copy, read from any thread.
+class LineIndex {
+public:
+    LineIndex() = default;
+    explicit LineIndex(const std::vector<glm::vec2>& line);
+
+    // roadDistanceSq(line, x, z) wherever that is under reach^2; otherwise
+    // something at least reach^2 -- every caller only asks "closer than this?".
+    float distanceSq(float x, float z, float reach) const;
+
+private:
+    float m_cell = 8.0f;
+    glm::vec2 m_origin{0.0f};
+    int m_nx = 0, m_nz = 0;
+    float m_maxPad = 0.0f;                // the widest lineWiden, so a query reaches it
+    std::vector<glm::vec4>     m_segs;    // a.xy, b.xy
+    std::vector<float>         m_pads;    // per segment, from its run's lineWiden
+    std::vector<std::uint32_t> m_start;   // first entry of each cell in m_items, then the end
+    std::vector<std::uint32_t> m_items;   // segment indices, cell by cell
+};
 
 // Is (x,z) inside one of a list of keep-out discs, given as (x, z, radius)? The
 // brooks and ponds vegetation must not stand in. Linear, because the list is a

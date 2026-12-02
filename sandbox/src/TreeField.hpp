@@ -16,6 +16,8 @@
 
 #include "Ecology.hpp"
 
+class LineIndex;   // SandboxMath.hpp
+
 // --- The procedural forest, out to the horizon ----------------------------------
 //
 // Where every procedurally planted tree stands, streamed in 96 m tiles out to a
@@ -42,6 +44,8 @@ public:
         float                   waterLevel = -1000.0f;
         float                   snowLevel  = 1e9f;
         std::vector<glm::vec2>  road;          // centre lines (kLineBreak between runs)
+        // ...binned (see GrassTrace's Field). Derived from `road`, so not compared.
+        std::shared_ptr<const LineIndex> roadIndex;
         float                   roadClear = 0.0f;
         std::vector<glm::vec3>  wet;           // discs nothing grows in
         std::vector<Species>    species;
