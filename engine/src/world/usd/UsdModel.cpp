@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <thread>
 #include <unordered_map>
@@ -221,6 +222,8 @@ struct Material {
     glm::vec3   emissive{0.0f};
     TexRef      emisTex;
     TexRef      normalTex;
+    float       normalScale = 1.0f;
+    bool        normalDown = false;     // DirectX's normal map: green points down
     float       ior = 1.5f;
     std::string opacityMode = "transparent";
     bool        transmissive = false;   // a shader that says glass outright
@@ -398,6 +401,16 @@ private:
         const Prim* mat = st_.find(path);
         if (!mat) return m;
         m.name = mat->name;
+        // "Material" says nothing -- Character Creator calls every one so, each
+        // under the GeomSubset that wears it, which is named after it. The
+        // subset's name then, or the name of the file it came in from.
+        if (m.name == "Material" || m.name == "material") {
+            const Prim* up = mat->parent > 0 ? &st_.prims[static_cast<std::size_t>(mat->parent)] : nullptr;
+            if (up && up->typeName == "GeomSubset")
+                m.name = up->name;
+            else if (!mat->typeLayer.empty() && mat->typeLayer != st_.rootId)
+                m.name = std::filesystem::path(mat->typeLayer).stem().string();
+        }
         // The surface: the universal output, else a render context's.
         const Property* out = mat->prop("outputs:surface");
         if (!out || out->targets.empty()) out = mat->prop("outputs:mtlx:surface");
@@ -467,7 +480,8 @@ private:
                 if (const Prim* nm = producer(np, o); nm && idOf(*nm).compare(0, 12, "ND_normalmap") == 0)
                     take(input(*nm, "in"), m.normalTex);
             }
-        } else if (id == "OmniPBR" || id == "OmniPBR_Opacity" || id == "OmniSurface" || id == "OmniGlass") {
+        } else if (id == "OmniPBR" || id == "OmniPBR_Opacity" || id == "OmniSurface" || id == "OmniGlass" ||
+                   id == "OmniRLPbr") {
             const Input base = input(*shader, "diffuse_color_constant");
             m.base = color(base, glm::vec3(0.2f));
             take(input(*shader, "diffuse_texture"), m.baseTex);
@@ -508,6 +522,36 @@ private:
                 m.ior  = scalar(input(*shader, "glass_ior"), 1.491f);
                 m.base = color(input(*shader, "glass_color"), glm::vec3(1.0f));
             }
+            if (id == "OmniRLPbr") {
+                // Reallusion's MDL (Character Creator, iClone): OmniPBR's names,
+                // its own sums. Roughness is the map (or 1) times a multiplier,
+                // metalness the map times its influence, the normal map is
+                // DirectX's mixed in at bump_factor, and the opacity -- the
+                // multiplier times the map, or the multiplier squared without
+                // one -- is cut at the threshold.
+                if (!m.baseTex.valid()) m.base = color(input(*shader, "diffuse_color_constant"), glm::vec3(1.0f));
+                const float rough = scalar(input(*shader, "roughness_multiplier"), 1.2f);
+                m.roughTex.scale = glm::vec4(rough);
+                m.roughness = std::min(1.0f, rough);
+                m.metalTex.scale = glm::vec4(scalar(input(*shader, "metallic_texture_influence"), 1.0f));
+                m.normalDown  = true;
+                m.normalScale = scalar(input(*shader, "bump_factor"), 0.7f);
+                take(input(*shader, "opacity_texture"), m.opacityTex);
+                asset("opacity_texture", m.opacityTex);
+                const float mult = scalar(input(*shader, "opacity_multiplier"), 1.0f);
+                const bool  cut  = scalar(input(*shader, "enable_opacity_cutout"), 1.0f) != 0.0f;
+                const float at   = scalar(input(*shader, "opacity_threshold"), 0.2f);
+                if (m.opacityTex.valid()) {
+                    m.opacityTex.channel = 0;
+                    m.threshold = cut ? at / std::max(mult, 1e-3f) : 0.0f;
+                } else {
+                    m.opacity = cut ? (mult * mult >= at ? 1.0f : 0.0f) : mult * mult;
+                }
+                take(input(*shader, "emissive_texture"), m.emisTex);
+                asset("emissive_texture", m.emisTex);
+                if (m.emisTex.valid())
+                    m.emisTex.scale = glm::vec4(color(input(*shader, "emissive_color"), glm::vec3(1.0f)), 1.0f);
+            }
         } else {
             m.found = false;
         }
@@ -539,6 +583,9 @@ struct Part {
     bool               hasColor = false;
     bool               doubleSided = false;
     std::vector<float> v;
+    // The mesh point each corner came from (a skin weight or a blend shape's
+    // offset is by point); empty for a primitive shape.
+    std::vector<std::int32_t> point;
 };
 
 struct Primvar {
@@ -829,6 +876,7 @@ private:
                 st = uvTransform(mat, st);
                 part.v.insert(part.v.end(), {static_cast<float>(pos.x), static_cast<float>(pos.y), static_cast<float>(pos.z),
                                              static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z), st.x, st.y});
+                part.point.push_back(static_cast<std::int32_t>(pt));
             }
         }
         parts.erase(std::remove_if(parts.begin(), parts.end(), [](const Part& x) { return x.v.empty(); }), parts.end());
@@ -1087,6 +1135,395 @@ glm::dmat4 stageToFitzel(const Stage& st) {
     return m;
 }
 
+// --- Skeletons (UsdSkel) ---------------------------------------------------------------
+//
+// A skinned mesh names its Skeleton (skel:skeleton, on itself or an ancestor)
+// and carries, per point, the joints that move it and by how much
+// (primvars:skel:jointIndices / jointWeights, elementSize of them a point, or
+// one set for the whole mesh when the interpolation is constant). The Skeleton
+// lists its joints as paths ("Hips/Spine"), their rest pose (local to the
+// parent) and bind pose (skeleton space); the SkelAnimation bound to it
+// (skel:animationSource) gives translation, rotation and scale per joint over
+// time. That is glTF's skin in other words, so it lands in the same ModelData:
+// one joint list for every skeleton, one clip on the stage's clock.
+//
+// Two rules of UsdSkel's that are easy to get wrong. A skinned mesh's own
+// transform does not count: geomBindTransform takes its points into the
+// skeleton's space and the skeleton's transform places the result. And a
+// skeleton without an animation stands in its REST pose, not its bind pose.
+
+struct Skel {
+    int                      prim  = -1;
+    int                      first = 0;          // its first joint in ModelData::skeleton
+    std::vector<std::string> joints;             // as it names them: "Hips/Spine"
+    std::vector<int>         parent;             // within this skeleton, -1 for a root
+    std::vector<glm::dmat4>  bind;               // skeleton space
+    std::vector<glm::dmat4>  rest;               // local to the parent joint
+    glm::dmat4               world{1.0};         // the skeleton's own transform, stage space
+    int                      anim = -1;          // its SkelAnimation prim
+};
+
+// One blend shape of a skinned gprim: its channel, and how far it moves the
+// points it moves, in the gprim's own space.
+struct Shape {
+    int                       channel = 0;       // into Rig::channels
+    std::vector<std::int32_t> points;            // empty: every point, in order
+    std::vector<glm::dvec3>   offsets, normals;  // normals may be empty
+};
+
+// How one gprim is skinned.
+struct Binding {
+    int                     skel = -1;           // into Rig::skels
+    glm::dmat4              geomBind{1.0};
+    std::vector<VertexSkin> points;              // one per point, or one for all (rigid)
+    bool                    rigid = false;
+    std::vector<Shape>      shapes;
+};
+
+struct Rig {
+    std::vector<Skel>                skels;
+    std::unordered_map<int, Binding> bound;      // by gprim
+    int                              joints = 0;
+    // Blend-shape channels an animation drives, by skeleton and name.
+    std::vector<std::string>                   channels;
+    std::map<std::pair<int, std::string>, int> channelOf;
+};
+
+// A prim's transform in the stage, whatever is drawn or not.
+glm::dmat4 worldOf(const Stage& st, int ix, double t) {
+    std::vector<int> chain;
+    for (int i = ix; i > 0; i = st.prims[static_cast<std::size_t>(i)].parent) chain.push_back(i);
+    glm::dmat4 m(1.0);
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        bool reset = false;
+        const glm::dmat4 local = localTransform(st.prims[static_cast<std::size_t>(*it)], t, reset);
+        m = (reset ? glm::dmat4(1.0) : m) * local;
+    }
+    return m;
+}
+
+// What a relationship of the prim's -- or of its nearest ancestor that has
+// one -- points at: skeleton bindings are inherited down namespace.
+int inheritedTarget(const Stage& st, int ix, const char* rel) {
+    for (int i = ix; i > 0; i = st.prims[static_cast<std::size_t>(i)].parent) {
+        const Property* r = st.prims[static_cast<std::size_t>(i)].prop(rel);
+        if (!r || r->targets.empty()) continue;
+        const auto it = st.byPath.find(r->targets.front());
+        return it == st.byPath.end() ? -1 : it->second;
+    }
+    return -1;
+}
+
+// The Skeleton prim `ix` in the rig (added the first time), -1 when it is none.
+int skeletonOf(const Stage& st, int ix, double t, Rig& rig) {
+    for (std::size_t k = 0; k < rig.skels.size(); ++k)
+        if (rig.skels[k].prim == ix) return static_cast<int>(k);
+    const Prim& p = st.prims[static_cast<std::size_t>(ix)];
+    const Value* jv = valueOf(p, "joints", t);
+    if (p.typeName != "Skeleton" || !jv || jv->str.empty()) return -1;
+    Skel s;
+    s.prim   = ix;
+    s.joints = jv->str;
+    const std::size_t J = s.joints.size();
+    std::unordered_map<std::string, int> byName;
+    for (std::size_t j = 0; j < J; ++j) byName.emplace(s.joints[j], static_cast<int>(j));
+    s.parent.assign(J, -1);
+    for (std::size_t j = 0; j < J; ++j) {
+        const std::size_t slash = s.joints[j].rfind('/');
+        if (slash == std::string::npos) continue;
+        const auto it = byName.find(s.joints[j].substr(0, slash));
+        if (it != byName.end() && it->second != static_cast<int>(j)) s.parent[j] = it->second;
+    }
+    s.bind.assign(J, glm::dmat4(1.0));
+    if (const Value* b = valueOf(p, "bindTransforms", t); b && b->num.size() >= J * 16)
+        for (std::size_t j = 0; j < J; ++j) s.bind[j] = matrixOf(*b, j * 16);
+    s.rest.resize(J);
+    const Value* r = valueOf(p, "restTransforms", t);
+    for (std::size_t j = 0; j < J; ++j) {
+        if (r && r->num.size() >= J * 16) s.rest[j] = matrixOf(*r, j * 16);
+        else   // no rest pose: the bind pose, made local
+            s.rest[j] = s.parent[j] >= 0 ? glm::inverse(s.bind[static_cast<std::size_t>(s.parent[j])]) * s.bind[j]
+                                         : s.bind[j];
+    }
+    s.world = worldOf(st, ix, t);
+    s.anim  = inheritedTarget(st, ix, "skel:animationSource");
+    if (s.anim >= 0 && st.prims[static_cast<std::size_t>(s.anim)].typeName != "SkelAnimation") s.anim = -1;
+    s.first = rig.joints;
+    rig.joints += static_cast<int>(J);
+    rig.skels.push_back(std::move(s));
+    return static_cast<int>(rig.skels.size()) - 1;
+}
+
+// The joints that move gprim `ix`'s points: its own primvars, or an ancestor's
+// constant ones (a rigid binding handed down). False when it is not skinned.
+bool influences(const Stage& st, int ix, double t, const Rig& rig, Binding& b) {
+    const Skel& s = rig.skels[static_cast<std::size_t>(b.skel)];
+    const Property* ji = nullptr;
+    const Property* jw = nullptr;
+    int holder = -1;
+    for (int i = ix; i > 0; i = st.prims[static_cast<std::size_t>(i)].parent) {
+        const Prim& p = st.prims[static_cast<std::size_t>(i)];
+        const Property* a = p.prop("primvars:skel:jointIndices");
+        if (a && a->authored()) {
+            if (i != ix && a->interpolation != "constant") return false;
+            ji = a;
+            jw = p.prop("primvars:skel:jointWeights");
+            holder = i;
+            break;
+        }
+        if (p.typeName == "SkelRoot") break;
+    }
+    if (!ji || !jw || !jw->authored()) return false;
+    const Value& iv = ji->at(t);
+    const Value& wv = jw->at(t);
+    const std::size_t n = static_cast<std::size_t>(std::max(1, ji->elementSize));
+    const std::size_t count = std::min(iv.num.size(), wv.num.size()) / n;
+    if (count == 0) return false;
+
+    // A mesh may count the joints in an order of its own.
+    std::vector<int> order;
+    if (const Value* mj = valueOf(st.prims[static_cast<std::size_t>(holder)], "skel:joints", t)) {
+        std::unordered_map<std::string, int> byName;
+        for (std::size_t j = 0; j < s.joints.size(); ++j) byName.emplace(s.joints[j], static_cast<int>(j));
+        for (const std::string& name : mj->str) {
+            const auto it = byName.find(name);
+            order.push_back(it == byName.end() ? -1 : it->second);
+        }
+    }
+    const int J = static_cast<int>(s.joints.size());
+    b.rigid = ji->interpolation == "constant";
+    b.points.assign(b.rigid ? 1 : count, VertexSkin{});
+    for (std::size_t k = 0; k < b.points.size(); ++k) {
+        // Fitzel skins with four: the strongest, their weights summing to one.
+        std::pair<double, int> best[4] = {{0.0, -1}, {0.0, -1}, {0.0, -1}, {0.0, -1}};
+        for (std::size_t e = 0; e < n; ++e) {
+            const double w = wv.num[k * n + e];
+            int j = static_cast<int>(iv.num[k * n + e]);
+            if (!order.empty()) j = j >= 0 && j < static_cast<int>(order.size()) ? order[static_cast<std::size_t>(j)] : -1;
+            if (j < 0 || j >= J || !(w > 0.0)) continue;
+            for (int m = 0; m < 4; ++m)
+                if (w > best[m].first) {
+                    for (int q = 3; q > m; --q) best[q] = best[q - 1];
+                    best[m] = {w, j};
+                    break;
+                }
+        }
+        const double sum = best[0].first + best[1].first + best[2].first + best[3].first;
+        VertexSkin& vs = b.points[k];
+        for (int m = 0; m < 4; ++m) {
+            vs.joints[m]  = s.first + std::max(0, best[m].second);
+            vs.weights[m] = sum > 0.0 ? static_cast<float>(best[m].first / sum) : 0.0f;
+        }
+    }
+    for (int i = ix; i > 0; i = st.prims[static_cast<std::size_t>(i)].parent) {
+        if (const Value* g = valueOf(st.prims[static_cast<std::size_t>(i)], "primvars:skel:geomBindTransform", t)) {
+            b.geomBind = matrixOf(*g);
+            break;
+        }
+        if (i == holder) break;
+    }
+    return true;
+}
+
+// Every drawn gprim bound to a skeleton, with its skeleton.
+void rigOf(const Stage& st, const std::vector<Piece>& pieces, double t, Rig& rig) {
+    for (const Piece& piece : pieces) {
+        if (piece.instanced || rig.bound.count(piece.prim)) continue;
+        const int sp = inheritedTarget(st, piece.prim, "skel:skeleton");
+        if (sp < 0) continue;
+        Binding b;
+        b.skel = skeletonOf(st, sp, t, rig);
+        if (b.skel >= 0 && influences(st, piece.prim, t, rig, b)) rig.bound.emplace(piece.prim, std::move(b));
+    }
+}
+
+// A local transform as Fitzel's joints keep it: translation, rotation, scale.
+void trs(const glm::dmat4& m, glm::vec3& T, glm::quat& R, glm::vec3& S) {
+    T = glm::vec3(m[3]);
+    glm::dvec3 c[3] = {glm::dvec3(m[0]), glm::dvec3(m[1]), glm::dvec3(m[2])};
+    glm::dvec3 s(glm::length(c[0]), glm::length(c[1]), glm::length(c[2]));
+    if (glm::determinant(glm::dmat3(m)) < 0.0) s.x = -s.x;
+    for (int k = 0; k < 3; ++k)
+        if (std::abs(s[k]) > 1e-12) c[k] /= s[k];
+    S = glm::vec3(s);
+    R = glm::quat(glm::normalize(glm::quat_cast(glm::dmat3(c[0], c[1], c[2]))));
+}
+
+// The rig's joints in Fitzel's space: each root hangs from its skeleton's
+// transform (stage units and up axis included), so the clip's translations
+// stay in the file's units and the palette lands in metres.
+std::vector<SkeletonJoint> jointsOf(const Rig& rig, const glm::dmat4& toFitzel) {
+    std::vector<SkeletonJoint> out;
+    out.reserve(static_cast<std::size_t>(rig.joints));
+    for (const Skel& s : rig.skels) {
+        const glm::dmat4 M    = toFitzel * s.world;
+        const glm::dmat4 back = glm::inverse(M);
+        for (std::size_t j = 0; j < s.joints.size(); ++j) {
+            SkeletonJoint sj;
+            const std::size_t slash = s.joints[j].rfind('/');
+            sj.name        = slash == std::string::npos ? s.joints[j] : s.joints[j].substr(slash + 1);
+            sj.parent      = s.parent[j] >= 0 ? s.first + s.parent[j] : -1;
+            sj.inverseBind = glm::mat4(glm::inverse(s.bind[j]) * back);
+            sj.baseParent  = glm::mat4(M);
+            trs(s.rest[j], sj.restT, sj.restR, sj.restS);
+            out.push_back(std::move(sj));
+        }
+    }
+    return out;
+}
+
+// An attribute's time samples in time order (one at time 0 when it only has a
+// default), each as (time code, value).
+std::vector<std::pair<double, const Value*>> keysOf(const Property* a) {
+    std::vector<std::pair<double, const Value*>> out;
+    if (!a || !a->authored()) return out;
+    if (a->samples.more && !a->samples.more->samples.empty()) {
+        for (const auto& [time, v] : a->samples.more->samples)
+            if (v.kind == Value::Kind::Number) out.emplace_back(time, &v);
+        std::stable_sort(out.begin(), out.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    } else if (a->value.kind == Value::Kind::Number) {
+        out.emplace_back(std::numeric_limits<double>::quiet_NaN(), &a->value);
+    }
+    return out;
+}
+
+// Every skeleton's animation as one clip on the stage's clock: seconds from the
+// earliest sample of them all, as long as the joints move. Blend-shape weights
+// that run on past them are cut there -- iClone writes its idle blinking for
+// the project's whole timeline, three times as long as the motion. Only where
+// no joint moves do the weights say how long the clip is. `moves` when
+// anything is sampled over time at all: an animation of defaults is a pose.
+AnimationClip clipOf(const Stage& st, Rig& rig, bool& moves) {
+    AnimationClip clip;
+    clip.tracks.resize(static_cast<std::size_t>(rig.joints));
+    moves = false;
+    static const char* kAttrs[3] = {"translations", "rotations", "scales"};
+    double t0 = std::numeric_limits<double>::infinity(), t1 = -t0;
+    double w0 = t0, w1 = t1;
+    for (const Skel& s : rig.skels) {
+        if (s.anim < 0) continue;
+        const Prim& a = st.prims[static_cast<std::size_t>(s.anim)];
+        for (const char* attr : kAttrs)
+            for (const auto& [time, v] : keysOf(a.prop(attr)))
+                if (!std::isnan(time)) {
+                    t0 = std::min(t0, time);
+                    t1 = std::max(t1, time);
+                }
+        for (const auto& [time, v] : keysOf(a.prop("blendShapeWeights")))
+            if (!std::isnan(time)) {
+                w0 = std::min(w0, time);
+                w1 = std::max(w1, time);
+            }
+        if (clip.name.empty()) {
+            // An animation is called after its file when it came in from another
+            // one (a motion layer: "Walk_Cycle.usd"), else after the prim.
+            clip.name = a.typeLayer.empty() || a.typeLayer == st.rootId
+                            ? a.name
+                            : std::filesystem::path(a.typeLayer).stem().string();
+        }
+    }
+    if (!(t1 > t0) && w1 > w0) {   // only the weights move
+        t0 = std::min(t0, w0);
+        t1 = std::max(t1, w1);
+    }
+    if (t0 > t1) t0 = t1 = 0.0;
+    else moves = t1 > t0;
+    const double tcps = st.timeCodesPerSecond > 0.0 ? st.timeCodesPerSecond : 24.0;
+    const auto seconds = [&](double time) { return std::isnan(time) ? 0.0f : static_cast<float>((time - t0) / tcps); };
+    clip.duration = static_cast<float>((t1 - t0) / tcps);
+
+    for (const Skel& s : rig.skels) {
+        if (s.anim < 0) continue;
+        const Prim& a = st.prims[static_cast<std::size_t>(s.anim)];
+        const Value* aj = valueOf(a, "joints", st.startTime);
+        if (!aj) continue;
+        std::unordered_map<std::string, int> byName;
+        for (std::size_t j = 0; j < s.joints.size(); ++j) byName.emplace(s.joints[j], static_cast<int>(j));
+        std::vector<int> to;   // the animation's joint -> the rig's
+        for (const std::string& name : aj->str) {
+            const auto it = byName.find(name);
+            to.push_back(it == byName.end() ? -1 : s.first + it->second);
+        }
+        for (int attr = 0; attr < 3; ++attr) {
+            const std::size_t w = attr == 1 ? 4 : 3;
+            for (const auto& [time, v] : keysOf(a.prop(kAttrs[attr]))) {
+                const float sec = seconds(time);
+                for (std::size_t k = 0; k < to.size() && (k + 1) * w <= v->num.size(); ++k) {
+                    if (to[k] < 0) continue;
+                    JointTrack& tr = clip.tracks[static_cast<std::size_t>(to[k])];
+                    if (attr == 1) {
+                        // Value keeps (w, x, y, z).
+                        const glm::quat q(static_cast<float>(v->num[k * 4]), static_cast<float>(v->num[k * 4 + 1]),
+                                          static_cast<float>(v->num[k * 4 + 2]), static_cast<float>(v->num[k * 4 + 3]));
+                        tr.rTimes.push_back(sec);
+                        tr.rVals.push_back(glm::length(q) > 1e-8f ? glm::normalize(q) : glm::quat(1, 0, 0, 0));
+                    } else {
+                        const glm::vec3 x(static_cast<float>(v->num[k * 3]), static_cast<float>(v->num[k * 3 + 1]),
+                                          static_cast<float>(v->num[k * 3 + 2]));
+                        (attr == 0 ? tr.tTimes : tr.sTimes).push_back(sec);
+                        (attr == 0 ? tr.tVals : tr.sVals).push_back(x);
+                    }
+                }
+            }
+        }
+
+        // The blend shapes it weights: a channel each, unless it stays at 0.
+        const Value* names = valueOf(a, "blendShapes", st.startTime);
+        const auto keys = keysOf(a.prop("blendShapeWeights"));
+        if (!names || keys.empty()) continue;
+        const int si = static_cast<int>(&s - rig.skels.data());
+        for (std::size_t c = 0; c < names->str.size(); ++c) {
+            MorphTrack mt;
+            bool used = false;
+            for (const auto& [time, v] : keys) {
+                const float w = static_cast<float>(v->number(c, 0.0));
+                mt.times.push_back(seconds(time));
+                mt.values.push_back(w);
+                used = used || w != 0.0f;
+            }
+            if (!used) continue;
+            const auto [it, fresh] = rig.channelOf.try_emplace({si, names->str[c]}, static_cast<int>(rig.channels.size()));
+            if (fresh) rig.channels.push_back(names->str[c]);
+            mt.channel = it->second;
+            clip.morphs.push_back(std::move(mt));
+        }
+    }
+    return clip;
+}
+
+// The blend shapes of every skinned gprim that a channel drives: the mesh names
+// them (skel:blendShapes, as the animation calls them) and points at the
+// BlendShape prims that hold them (skel:blendShapeTargets), one for one.
+// In-between shapes are not read: a shape goes straight to its full offsets.
+void shapesOf(const Stage& st, double t, Rig& rig) {
+    if (rig.channels.empty()) return;
+    for (auto& [ix, b] : rig.bound) {
+        const Prim& p = st.prims[static_cast<std::size_t>(ix)];
+        const Value* names = valueOf(p, "skel:blendShapes", t);
+        const Property* targets = p.prop("skel:blendShapeTargets");
+        if (!names || !targets) continue;
+        for (std::size_t k = 0; k < names->str.size() && k < targets->targets.size(); ++k) {
+            const auto ch = rig.channelOf.find({b.skel, names->str[k]});
+            const auto tp = st.byPath.find(targets->targets[k]);
+            if (ch == rig.channelOf.end() || tp == st.byPath.end()) continue;
+            const Prim& bs = st.prims[static_cast<std::size_t>(tp->second)];
+            const Value* off = valueOf(bs, "offsets", t);
+            if (!off || off->num.size() < 3) continue;
+            Shape sh;
+            sh.channel = ch->second;
+            const std::size_t n = off->num.size() / 3;
+            for (std::size_t i = 0; i < n; ++i) sh.offsets.push_back(vec3(*off, i));
+            if (const Value* ni = valueOf(bs, "normalOffsets", t); ni && ni->num.size() == off->num.size())
+                for (std::size_t i = 0; i < n; ++i) sh.normals.push_back(vec3(*ni, i));
+            if (const Value* pi = valueOf(bs, "pointIndices", t)) {
+                if (pi->num.size() != n) continue;
+                for (double d : pi->num) sh.points.push_back(static_cast<std::int32_t>(d));
+            }
+            b.shapes.push_back(std::move(sh));
+        }
+    }
+}
+
 // --- Materials into ModelPrimitive -----------------------------------------------------
 
 struct Images {
@@ -1198,9 +1635,16 @@ ModelPrimitive materialTemplate(const Material& m, const Images& images) {
     if (!mp.alphaCutout && base && textureAlphaCutsHoles(mp.texPixels)) mp.alphaCutout = true;
 
     if (const Image* n = images.get(m.normalTex)) {
-        mp.normalPixels = n->px;
+        if (m.normalDown) {   // Fitzel's normal maps are OpenGL's: green up
+            std::vector<std::uint8_t> px(n->px.data(), n->px.data() + n->px.size());
+            for (std::size_t i = 1; i < px.size(); i += 4) px[i] = static_cast<std::uint8_t>(255 - px[i]);
+            mp.normalPixels = SharedPixels(std::move(px));
+        } else {
+            mp.normalPixels = n->px;
+        }
         mp.normalWidth  = n->w;
         mp.normalHeight = n->h;
+        mp.normalScale  = m.normalScale;
     }
     if (const Image* e = images.get(m.emisTex)) {
         mp.emissionPixels = e->px;
@@ -1242,6 +1686,12 @@ struct Loaded {
     std::unordered_map<int, std::vector<Part>>       geom;       // by gprim
     std::unordered_map<std::string, ModelPrimitive>  templates;  // by material path
     glm::dmat4                                       toFitzel{1.0};
+    Rig                                              rig;
+    std::vector<SkeletonJoint>                       joints;     // the rig in Fitzel's space
+    AnimationClip                                    clip;
+    bool                                             moves = false;
+
+    bool skinned() const { return !rig.bound.empty(); }
 };
 
 bool load(const std::string& path, Loaded& out, StageReport* rep) {
@@ -1281,6 +1731,13 @@ bool load(const std::string& path, Loaded& out, StageReport* rep) {
     images.decodeAll(st, files);
     for (const std::string& m : mats) out.templates.emplace(m, materialTemplate(shading.material(m), images));
 
+    rigOf(st, out.pieces, t, out.rig);
+    if (out.skinned()) {
+        out.joints = jointsOf(out.rig, out.toFitzel);
+        out.clip   = clipOf(st, out.rig, out.moves);
+        shapesOf(st, t, out.rig);
+    }
+
     if (rep) {
         rep->ok = true;
         rep->upAxis = st.upAxis;
@@ -1299,6 +1756,11 @@ bool load(const std::string& path, Loaded& out, StageReport* rep) {
                     rep->meshHi = glm::max(rep->meshHi, w);
                 }
             }
+        rep->skeletons = static_cast<int>(out.rig.skels.size());
+        rep->joints    = out.rig.joints;
+        rep->skinned   = static_cast<int>(out.rig.bound.size());
+        rep->clip        = out.clip.name;
+        rep->clipSeconds = out.moves ? out.clip.duration : 0.0;
         rep->warnings = st.warnings;
         if (!st.metersAuthored)
             rep->warnings.push_back("no metersPerUnit: centimetres, as USD says");
@@ -1308,12 +1770,17 @@ bool load(const std::string& path, Loaded& out, StageReport* rep) {
 }
 
 // One piece's parts placed in Fitzel's space, appended to `prims` (merged into
-// the primitive of the same material when `merge`).
+// the primitive of the same material when `merge`). A skinned piece stands in
+// its bind pose, where the skeleton puts it rather than its own transform; with
+// `skin` every vertex gets its joints (none, for what no skeleton moves).
 void place(const Loaded& L, const Piece& piece, std::vector<ModelPrimitive>& prims,
-           std::unordered_map<std::string, std::size_t>* merge) {
+           std::unordered_map<std::string, std::size_t>* merge, bool skin) {
     const auto git = L.geom.find(piece.prim);
     if (git == L.geom.end()) return;
-    const glm::dmat4 m = L.toFitzel * piece.world;
+    const auto bit = piece.instanced ? L.rig.bound.end() : L.rig.bound.find(piece.prim);
+    const Binding* bound = bit == L.rig.bound.end() ? nullptr : &bit->second;
+    const glm::dmat4 m = bound ? L.toFitzel * L.rig.skels[static_cast<std::size_t>(bound->skel)].world * bound->geomBind
+                               : L.toFitzel * piece.world;
     const glm::dmat3 nm = glm::inverseTranspose(glm::dmat3(m));
     const bool mirrored = glm::determinant(glm::dmat3(m)) < 0.0;
     for (const Part& part : git->second) {
@@ -1350,11 +1817,79 @@ void place(const Loaded& L, const Piece& piece, std::vector<ModelPrimitive>& pri
             o[3] = static_cast<float>(n.x); o[4] = static_cast<float>(n.y); o[5] = static_cast<float>(n.z);
             o[6] = part.v[i + 6];           o[7] = part.v[i + 7];
         }
+        if (skin) {
+            const std::size_t at = first / 8, n = part.v.size() / 8;
+            mp->skin.resize(at + n);
+            if (bound)
+                for (std::size_t k = 0; k < n; ++k) {
+                    const std::size_t pt = bound->rigid ? 0
+                                         : k < part.point.size() ? static_cast<std::size_t>(part.point[k])
+                                                                 : bound->points.size();
+                    if (pt < bound->points.size()) mp->skin[at + k] = bound->points[pt];
+                }
+            // Its blend shapes, by corner as the vertices are now (a mirrored
+            // triangle has its second and third corners swapped below).
+            if (bound && !part.point.empty()) {
+                const glm::dmat3 lin(m);
+                std::vector<std::int32_t> slot;
+                for (const Shape& sh : bound->shapes) {
+                    MorphTarget mt;
+                    mt.channel = sh.channel;
+                    slot.clear();
+                    if (!sh.points.empty()) {
+                        for (std::size_t i = 0; i < sh.points.size(); ++i) {
+                            const std::int32_t q = sh.points[i];
+                            if (q < 0) continue;
+                            if (static_cast<std::size_t>(q) >= slot.size()) slot.resize(static_cast<std::size_t>(q) + 1, -1);
+                            slot[static_cast<std::size_t>(q)] = static_cast<std::int32_t>(i);
+                        }
+                    }
+                    for (std::size_t k = 0; k < n && k < part.point.size(); ++k) {
+                        const std::size_t q = static_cast<std::size_t>(part.point[k]);
+                        const std::int32_t i = sh.points.empty() ? (q < sh.offsets.size() ? static_cast<std::int32_t>(q) : -1)
+                                                                 : (q < slot.size() ? slot[q] : -1);
+                        if (i < 0) continue;
+                        std::size_t corner = k;
+                        if (mirrored && k % 3 != 0) corner = k % 3 == 1 ? k + 1 : k - 1;
+                        mt.vertex.push_back(static_cast<std::uint32_t>(at + corner));
+                        mt.offset.push_back(glm::vec3(lin * sh.offsets[static_cast<std::size_t>(i)]));
+                        if (!sh.normals.empty()) mt.normal.push_back(glm::vec3(nm * sh.normals[static_cast<std::size_t>(i)]));
+                    }
+                    if (!mt.vertex.empty()) mp->morphs.push_back(std::move(mt));
+                }
+            }
+        }
         if (mirrored)   // a mirroring transform turns the winding round
-            for (std::size_t i = first; i + 23 < mp->vertices.size(); i += 24)
+            for (std::size_t i = first; i + 23 < mp->vertices.size(); i += 24) {
                 std::swap_ranges(mp->vertices.begin() + static_cast<std::ptrdiff_t>(i + 8),
                                  mp->vertices.begin() + static_cast<std::ptrdiff_t>(i + 16),
                                  mp->vertices.begin() + static_cast<std::ptrdiff_t>(i + 16));
+                if (skin) std::swap(mp->skin[i / 8 + 1], mp->skin[i / 8 + 2]);
+            }
+    }
+}
+
+// The skeleton's pose at the clip's start baked into skinned vertices: what a
+// model whose skeleton does not move -- or a node of one -- stands in.
+void bakePose(const Loaded& L, std::vector<ModelPrimitive>& prims) {
+    ModelData rig;
+    rig.skeleton = L.joints;
+    rig.animations.push_back(L.clip);
+    rig.morphs = L.rig.channels;
+    const std::vector<glm::mat4> palette = sampleSkeleton(rig, 0, 0.0f);
+    std::vector<float> weights;
+    sampleMorphWeights(rig, 0, 0.0f, weights);
+    std::vector<Vertex> posed;
+    for (ModelPrimitive& p : prims) {
+        if (p.skin.empty()) continue;
+        skinPrimitive(p, palette, posed, &weights);
+        for (std::size_t k = 0; k < posed.size(); ++k) {
+            float* o = &p.vertices[k * 8];
+            o[0] = posed[k].position.x; o[1] = posed[k].position.y; o[2] = posed[k].position.z;
+            o[3] = posed[k].normal.x;   o[4] = posed[k].normal.y;   o[5] = posed[k].normal.z;
+        }
+        p.skin.clear();
+        p.morphs.clear();
     }
 }
 
@@ -1380,17 +1915,41 @@ StageReport inspect(const std::string& path) {
     return rep;
 }
 
+bool rigged(const std::string& path) {
+    Stage st;
+    std::string err;
+    if (!openStage(path, st, err)) return false;
+    for (std::size_t i = 1; i < st.prims.size(); ++i) {
+        const Prim& p = st.prims[i];
+        if (!isGprim(p.typeName) || !p.prop("primvars:skel:jointIndices")) continue;
+        const int sk = inheritedTarget(st, static_cast<int>(i), "skel:skeleton");
+        if (sk >= 0 && st.prims[static_cast<std::size_t>(sk)].typeName == "Skeleton") return true;
+    }
+    return false;
+}
+
 } // namespace usd
 
-ModelData loadUsd(const std::string& path) {
+ModelData loadUsd(const std::string& path, bool keepRig) {
     ModelData md;
     usd::Loaded L;
     if (!usd::load(path, L, nullptr)) return md;
     std::unordered_map<std::string, std::size_t> merge;
-    for (const usd::Piece& p : L.pieces) usd::place(L, p, md.primitives, &merge);
+    for (const usd::Piece& p : L.pieces) usd::place(L, p, md.primitives, &merge, L.skinned());
     md.primitives.erase(std::remove_if(md.primitives.begin(), md.primitives.end(),
                                        [](const ModelPrimitive& p) { return p.vertices.empty(); }),
                         md.primitives.end());
+    if (L.skinned()) {
+        if (L.moves) {
+            md.skeleton = L.joints;
+            md.animations.push_back(L.clip);
+            md.morphs = L.rig.channels;
+        } else if (keepRig) {
+            md.skeleton = L.joints;
+        } else {
+            usd::bakePose(L, md.primitives);
+        }
+    }
     usd::bounds(md);
     return md;
 }
@@ -1403,7 +1962,8 @@ std::vector<ModelNode> loadUsdNodes(const std::string& path) {
         ModelNode mn;
         mn.name = p.name;
         std::unordered_map<std::string, std::size_t> merge;
-        usd::place(L, p, mn.data.primitives, &merge);
+        usd::place(L, p, mn.data.primitives, &merge, L.skinned());
+        if (L.skinned()) usd::bakePose(L, mn.data.primitives);
         glm::vec3 lo(1e30f), hi(-1e30f);
         for (const ModelPrimitive& mp : mn.data.primitives)
             for (std::size_t i = 0; i + 7 < mp.vertices.size(); i += 8) {

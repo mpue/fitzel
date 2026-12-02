@@ -16,7 +16,9 @@
 // The editor's "Retarget animations" window (Assets menu): give a character the
 // motions of another skeleton.
 //
-//   * pick the character (a rigged .glb in the project, or the selected one),
+//   * pick the character (a rigged .glb in the project, or the selected one --
+//     a rigged USD file becomes a .glb beside it first, the figure alone:
+//     RigGlb.hpp),
 //   * add motions -- a file dialog, files dropped on the window, a click in
 //     the motion library (a folder of FBX/BVH/glb files, auditioned by a click
 //     before they are added), or ticked in the list of another character's

@@ -14,6 +14,11 @@
 //                 [--noref] [--out dir]
 //   retargetcheck --bake char.glb    -- write a character's recipe into it, as
 //                                       the window's Write button does
+//   retargetcheck --usd char.usd [out.glb] -- a USD character written as the
+//                                       .glb the window would make of it (into
+//                                       the temp folder unless out is given),
+//                                       posed beside the USD and compared
+// The USD character part (RigGlb.hpp) always runs, on a little file of its own.
 // Exit code 0 when every check passed.
 
 #include <algorithm>
@@ -21,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -29,9 +35,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <fitzel/world/Model.hpp>
+#include <fitzel/world/Usd.hpp>
 
 #include "../src/Blender.hpp"
 #include "../src/Retarget.hpp"
+#include "../src/RigGlb.hpp"
 
 namespace fs = std::filesystem;
 using namespace retarget;
@@ -181,6 +189,216 @@ void namingTests() {
 
 } // namespace
 // Write `model`'s recipe into it -- the window's Write button without the window.
+// --- A USD character as a .glb ----------------------------------------------------------
+
+// Per material: the mean and the bounds of every corner a joint moves, the model
+// posed at `sec` (joints and blend shapes). Corners no joint moves -- a stage --
+// are left out: the .glb leaves them out too.
+struct Posed { glm::dvec3 sum{0.0}; std::size_t n = 0; glm::dvec3 lo{1e30}, hi{-1e30}; };
+std::map<std::string, Posed> posedGroups(const fitzel::ModelData& md, float sec) {
+    std::map<std::string, Posed> out;
+    const std::vector<glm::mat4> palette = fitzel::sampleSkeleton(md, 0, sec);
+    std::vector<float> weights;
+    fitzel::sampleMorphWeights(md, 0, sec, weights);
+    std::vector<fitzel::Vertex> posed;
+    for (const fitzel::ModelPrimitive& p : md.primitives) {
+        if (p.skin.size() != static_cast<std::size_t>(p.vertexCount())) continue;
+        fitzel::skinPrimitive(p, palette, posed, &weights);
+        Posed& g = out[p.materialName];
+        for (std::size_t t = 0; t + 2 < posed.size(); t += 3) {
+            bool moved = false;
+            for (std::size_t c = t; c < t + 3; ++c) {
+                const fitzel::VertexSkin& s = p.skin[c];
+                moved = moved || s.weights[0] + s.weights[1] + s.weights[2] + s.weights[3] > 0.0f;
+            }
+            if (!moved) continue;
+            for (std::size_t c = t; c < t + 3; ++c) {
+                const glm::dvec3 v(posed[c].position);
+                g.sum += v;
+                ++g.n;
+                g.lo = glm::min(g.lo, v);
+                g.hi = glm::max(g.hi, v);
+            }
+        }
+    }
+    return out;
+}
+
+// The worst difference (metres) between the USD and its .glb at `secs`, every
+// material's mean and bounds; `groups` counts what was compared.
+double poseDifference(const fitzel::ModelData& usd, const fitzel::ModelData& glb, const std::vector<float>& secs,
+                      int& groups, std::string& worstAt) {
+    double worst = 0.0;
+    groups = 0;
+    for (float sec : secs) {
+        const auto a = posedGroups(usd, sec), b = posedGroups(glb, sec);
+        for (const auto& [name, ga] : a) {
+            if (ga.n == 0) continue;
+            const auto it = b.find(name);
+            if (it == b.end() || it->second.n != ga.n) {
+                worst = 1e9;
+                worstAt = name + " missing or of another size in the .glb";
+                continue;
+            }
+            const Posed& gb = it->second;
+            const glm::dvec3 d[3] = {ga.sum / double(ga.n) - gb.sum / double(gb.n), ga.lo - gb.lo, ga.hi - gb.hi};
+            for (const glm::dvec3& v : d) {
+                const double m = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
+                if (m > worst) {
+                    worst = m;
+                    worstAt = name + " at " + std::to_string(sec) + " s";
+                }
+            }
+            ++groups;
+        }
+    }
+    return worst;
+}
+
+// Two joints, A and A/B, in a SkelRoot that stands 10 m along X -- Z up and in
+// centimetres, so the .glb must turn and scale its root; a triangle on B whose
+// third corner a blend shape lifts; the clip turns B 90 degrees about Z and
+// weights the shape up and back. A cube beside it moves with no joint: a stage.
+const char* kUsdCharacter = R"(#usda 1.0
+(
+    upAxis = "Z"
+    metersPerUnit = 0.01
+    timeCodesPerSecond = 10
+)
+
+def SkelRoot "Figure" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{
+    double3 xformOp:translate = (1000, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Skeleton "Skel" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {
+        uniform token[] joints = ["A", "A/B"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 100, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 100, 1))]
+        rel skel:animationSource = </Figure/Skel/Anim>
+
+        def SkelAnimation "Anim"
+        {
+            uniform token[] joints = ["A/B"]
+            float3[] translations = [(0, 0, 100)]
+            quatf[] rotations.timeSamples = {
+                0: [(1, 0, 0, 0)],
+                10: [(0.70710678, 0, 0, 0.70710678)],
+            }
+            half3[] scales = [(1, 1, 1)]
+            uniform token[] blendShapes = ["lift"]
+            float[] blendShapeWeights.timeSamples = {
+                0: [0],
+                5: [1],
+                10: [0],
+            }
+        }
+    }
+
+    def Mesh "Body" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {
+        point3f[] points = [(0, 0, 100), (100, 0, 100), (0, 0, 200)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        rel skel:skeleton = </Figure/Skel>
+        int[] primvars:skel:jointIndices = [1, 1, 1] (
+            interpolation = "vertex"
+            elementSize = 1
+        )
+        float[] primvars:skel:jointWeights = [1, 1, 1] (
+            interpolation = "vertex"
+            elementSize = 1
+        )
+        uniform token[] skel:blendShapes = ["lift"]
+        rel skel:blendShapeTargets = [</Figure/Body/Lift>]
+
+        def BlendShape "Lift"
+        {
+            uniform vector3f[] offsets = [(0, 0, 50)]
+            uniform int[] pointIndices = [2]
+        }
+    }
+
+    def Cube "Stage"
+    {
+        double size = 100
+    }
+}
+)";
+
+void usdCharacterTests() {
+    std::printf("\n== a USD character as .glb\n");
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "retargetcheck_usd";
+    fs::create_directories(dir, ec);
+    const std::string usd = (dir / "figure.usda").generic_string();
+    { std::ofstream(usd, std::ios::binary) << kUsdCharacter; }
+    fs::remove(rigglb::characterGlbFor(usd), ec);
+    std::string err;
+    const bool made = rigglb::fromUsd(usd, err);
+    check(made, ("written beside it as figure.glb" + (made ? std::string() : " -- " + err)).c_str());
+    if (!made) return;
+    const std::string glb = rigglb::characterGlbFor(usd);
+    const ModelInfo info = inspect(glb);
+    check(info.ok && info.binary && info.skinned && !info.needsRepair(),
+          "the window takes it as a character: one skin, every mesh on it, nothing to repair");
+    check(info.clips.size() == 1, "its clip came along");
+    check(loadRig(glb, false).ok(), "the retargeter reads its skeleton");
+    const fitzel::ModelData a = fitzel::loadUsd(usd, true), b = fitzel::loadGltf(glb);
+    check(b.animated() && b.skeleton.size() == 2 && b.morphs.size() == 1, "two joints and the blend shape, back through glTF");
+    check(b.animated() && b.skeleton[0].baseParent == glm::mat4(1.0f) && std::abs(b.skeleton[0].restT.x - 10.0f) < 1e-4f,
+          "the root took the stage's turn and centimetres: no armature, the figure 10 m along X");
+    std::size_t tris = 0;
+    for (const fitzel::ModelPrimitive& p : b.primitives) tris += p.vertices.size() / 24;
+    check(tris == 1, "the stage no joint moves stays behind");
+    int groups = 0;
+    std::string where;
+    const double d = poseDifference(a, b, {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}, groups, where);
+    std::printf("  %d poses compared, worst %.4f mm%s%s\n", groups, d * 1000.0, where.empty() ? "" : " -- ", where.c_str());
+    check(groups == 5 && d < 1e-5, "posed as the USD poses it, blend shape and all");
+}
+
+int usdOnly(const std::string& usd, std::string out) {
+    std::error_code ec;
+    if (out.empty()) out = (fs::temp_directory_path(ec) / (fs::path(usd).stem().string() + ".glb")).generic_string();
+    const auto t0 = std::chrono::steady_clock::now();
+    const fitzel::ModelData a = fitzel::loadUsd(usd, true);
+    const auto t1 = std::chrono::steady_clock::now();
+    std::string err;
+    const bool ok = rigglb::write(a, out, err);
+    const auto t2 = std::chrono::steady_clock::now();
+    std::printf("%s -> %s: %s (read %.1f s, write %.1f s, %.1f MB)\n", usd.c_str(), out.c_str(), ok ? "written" : err.c_str(),
+                std::chrono::duration<double>(t1 - t0).count(), std::chrono::duration<double>(t2 - t1).count(),
+                ok ? static_cast<double>(fs::file_size(out, ec)) / 1e6 : 0.0);
+    if (!ok) return 1;
+    const ModelInfo info = inspect(out);
+    std::printf("  skinned %d, needs repair %d, clips:", info.skinned, info.needsRepair());
+    for (const std::string& c : info.clips) std::printf(" \"%s\"", c.c_str());
+    std::printf("\n");
+    const fitzel::ModelData b = fitzel::loadGltf(out);
+    const Rig rig = loadRig(out, false);
+    std::printf("  back through glTF: %zu joints, %zu clips, %zu blend-shape channels; retargeter: %d joints, %d of %d mapped\n",
+                b.skeleton.size(), b.animations.size(), b.morphs.size(), rig.jointCount(), mappedCount(autoMap(rig)),
+                SlotCount);
+    if (!a.animated() || !b.animated()) return info.skinned ? 0 : 1;
+    std::vector<float> secs;
+    const float dur = a.animations[0].duration;
+    for (int k = 0; k <= 8; ++k) secs.push_back(dur * static_cast<float>(k) / 8.0f);
+    int groups = 0;
+    std::string where;
+    const double d = poseDifference(a, b, secs, groups, where);
+    std::printf("  %d material poses compared at 9 times, worst %.4f mm%s%s\n", groups, d * 1000.0,
+                where.empty() ? "" : " -- ", where.c_str());
+    return d < 1e-4 ? 0 : 1;
+}
+
 int bakeOnly(const std::string& model) {
     Recipe r;
     if (!loadRecipe(model, r)) { std::printf("no recipe beside %s\n", model.c_str()); return 1; }
@@ -209,6 +427,8 @@ int bakeOnly(const std::string& model) {
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--bake") return bakeOnly(argv[i + 1]);
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::string(argv[i]) == "--usd") return usdOnly(argv[i + 1], i + 2 < argc ? argv[i + 2] : "");
     std::string src = "D:/models/Motion/walk_normal_f.fbx";
     std::string target = "D:/fitzel_projects/treetest/models/vicky.glb.vor-claude-backup";
     std::string ref = "D:/fitzel_projects/treetest/models/vicky.glb", refClip = "walk_f";
@@ -222,6 +442,7 @@ int main(int argc, char** argv) {
         else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
     }
     namingTests();
+    usdCharacterTests();
 
     std::printf("\n== Blender\n");
     const blender::Install& bl = blender::find();

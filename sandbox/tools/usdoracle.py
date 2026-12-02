@@ -14,6 +14,10 @@ Runs inside Blender, whose Python carries Pixar's pxr module:
   check FILE...      open a file Fitzel wrote: does it compose, what do
                      OpenUSD's validators say, what does Blender import
   convert IN OUT     one layer exported by OpenUSD into the format OUT names
+  pose FILE CODE...  every skinned mesh as UsdSkel poses it at those time codes
+                     (blend shapes, then joints; --no-shapes: joints alone),
+                     per material subset the mean and bounds of its corners,
+                     in the format `usdcheck --pose` prints
 
 Output goes to stdout as lines starting "ORACLE " so it can be picked out of
 Blender's own chatter.
@@ -24,7 +28,7 @@ import math
 import os
 import sys
 
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdUtils
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, UsdUtils, Vt
 
 
 def say(*parts):
@@ -356,6 +360,72 @@ def blender_import(path):
         "images", len(imgs), " ".join(sorted(imgs)))
 
 
+def pose(path, codes, shapes=True):
+    """Every skinned mesh posed by UsdSkel at the given time codes (blend
+    shapes first, then the joints), in Fitzel's space: per material subset (or
+    per mesh without subsets) the mean and the bounds of its triangle corners,
+    which is what `usdcheck --pose` prints for Fitzel's model."""
+    stage = Usd.Stage.Open(path)
+    if not stage:
+        say("pose", path, "cannot open")
+        return
+    conv = to_fitzel(stage)
+    say("clock", stage.GetTimeCodesPerSecond(), stage.GetStartTimeCode(), stage.GetEndTimeCode())
+    cache = UsdSkel.Cache()
+    groups = {}
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdSkel.Root):
+            continue
+        root = UsdSkel.Root(prim)
+        cache.Populate(root, Usd.PrimDefaultPredicate)
+        for binding in cache.ComputeSkelBindings(root, Usd.PrimDefaultPredicate):
+            skel = binding.GetSkeleton()
+            query = cache.GetSkelQuery(skel)
+            anim = query.GetAnimQuery()
+            for target in binding.GetSkinningTargets():
+                mesh = UsdGeom.Mesh(target.GetPrim())
+                counts = mesh.GetFaceVertexCountsAttr().Get()
+                fvi = mesh.GetFaceVertexIndicesAttr().Get()
+                starts = []
+                at = 0
+                for c in counts:
+                    starts.append(at)
+                    at += c
+                subsets = [s for s in UsdGeom.Subset.GetAllGeomSubsets(mesh)
+                           if s.GetFamilyNameAttr().Get() == "materialBind"]
+                faces_of = [(s.GetPrim().GetName(), list(s.GetIndicesAttr().Get())) for s in subsets]
+                if not faces_of:
+                    faces_of = [(mesh.GetPrim().GetName(), list(range(len(counts))))]
+                bsq = None
+                if shapes and target.HasBlendShapes() and anim:
+                    bsq = UsdSkel.BlendShapeQuery(UsdSkel.BindingAPI(target.GetPrim()))
+                    shape_points = bsq.ComputeBlendShapePointIndices()
+                    sub_offsets = bsq.ComputeSubShapePointOffsets()
+                for code in codes:
+                    t = Usd.TimeCode(code)
+                    points = Vt.Vec3fArray(mesh.GetPointsAttr().Get(t))
+                    if bsq is not None:
+                        w = target.GetBlendShapeMapper().Remap(anim.ComputeBlendShapeWeights(t)) \
+                            if target.GetBlendShapeMapper() else anim.ComputeBlendShapeWeights(t)
+                        sub_w, shape_ix, sub_ix = bsq.ComputeSubShapeWeights(w)
+                        bsq.ComputeDeformedPoints(sub_w, shape_ix, sub_ix, shape_points, sub_offsets, points)
+                    xf = query.ComputeSkinningTransforms(t)
+                    target.ComputeSkinnedPoints(xf, points, t)
+                    to_world = UsdGeom.Xformable(skel.GetPrim()).ComputeLocalToWorldTransform(t) * conv
+                    for name, faces in faces_of:
+                        acc = groups.setdefault((code, name), [[0.0, 0.0, 0.0], 0, [1e30] * 3, [-1e30] * 3])
+                        for f in faces:
+                            for k in range(counts[f]):
+                                p = to_world.Transform(Gf.Vec3d(points[fvi[starts[f] + k]]))
+                                for a in range(3):
+                                    acc[0][a] += p[a]
+                                    acc[2][a] = min(acc[2][a], p[a])
+                                    acc[3][a] = max(acc[3][a], p[a])
+                            acc[1] += counts[f]
+    for (code, name), (s, n, lo, hi) in sorted(groups.items()):
+        say("pose", code, name, *(f"{v / n:.5f}" for v in s), *(f"{v:.5f}" for v in lo), *(f"{v:.5f}" for v in hi))
+
+
 def convert(src, dst):
     layer = Sdf.Layer.FindOrOpen(src)
     if not layer:
@@ -383,6 +453,10 @@ def main():
             check(a)
     elif mode == "convert":
         convert(args[0], args[1])
+    elif mode == "pose":
+        shapes = "--no-shapes" not in args
+        args = [a for a in args if a != "--no-shapes"]
+        pose(args[0], [float(a) for a in args[1:]], shapes)
 
 
 main()

@@ -563,6 +563,7 @@ set(SANDBOX_EDITOR_SOURCES
     src/RetargetGlb.cpp
     src/RetargetPreview.cpp
     src/RetargetPanel.cpp
+    src/RigGlb.cpp
     src/Blender.cpp
     # Hold Pose Studio: first-person arms put on a weapon by hand (HoldPose.hpp)
     src/HoldPose.cpp
@@ -1585,15 +1586,15 @@ target_link_libraries(treepanelcheck PRIVATE fitzel imgui stb_headers nlohmann_j
 # through the engine's loader.
 #   build/release/bin/retargetcheck.exe [--src motion.fbx] [--target char.glb]
 add_executable(retargetcheck tools/retargetcheck.cpp src/Retarget.cpp src/RetargetRig.cpp
-                             src/RetargetGlb.cpp src/Blender.cpp)
-target_link_libraries(retargetcheck PRIVATE fitzel cgltf_dep nlohmann_json::nlohmann_json)
+                             src/RetargetGlb.cpp src/RigGlb.cpp src/Blender.cpp)
+target_link_libraries(retargetcheck PRIVATE fitzel cgltf_dep stb_headers nlohmann_json::nlohmann_json)
 
 # retargetpanelcheck (sandbox/tools/retargetpanelcheck.cpp): the Retarget
 # animations window drawn through the editor's own Gui, written to a PNG -- on a
 # copy of a character in the temp folder, never the project's own file.
 #   cd build/release/bin && retargetpanelcheck.exe out.png [--clip 1 --time 6.8 --tab 1]
 add_executable(retargetpanelcheck tools/retargetpanelcheck.cpp src/RetargetPanel.cpp src/RetargetPreview.cpp
-                                  src/Retarget.cpp src/RetargetRig.cpp src/RetargetGlb.cpp src/Blender.cpp
+                                  src/Retarget.cpp src/RetargetRig.cpp src/RetargetGlb.cpp src/RigGlb.cpp src/Blender.cpp
                                   src/FolderDialog.cpp src/UiStyle.cpp)
 target_link_libraries(retargetpanelcheck PRIVATE fitzel imgui cgltf_dep stb_headers nlohmann_json::nlohmann_json)
 if(WIN32)

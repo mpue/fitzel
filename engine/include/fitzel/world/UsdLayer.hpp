@@ -20,8 +20,9 @@
 // the prims a USD viewer would show, with each property's strongest opinion.
 // Enough of USD for models to come in from Blender, Houdini, Omniverse, Maya,
 // Apple's Reality tools and Pixar's own sample sets; what is left out (value
-// clips, relocates, splines, the time offsets of layers) says so in
-// Stage::warnings rather than failing.
+// clips, relocates, splines) says so in Stage::warnings rather than failing.
+// Time samples arrive in the stage's time: moved by the offsets of sublayers
+// and references, rescaled between layers of other time codes per second.
 //
 // Model.hpp's loaders take the stage from here and turn its meshes into
 // ModelData (Usd.hpp); the exporter goes the other way.
@@ -264,6 +265,7 @@ struct Prim {
     std::string                path;
     std::string                typeName;
     std::string                specifier = "over";   // "def", "over", "class"
+    std::string                typeLayer;            // the layer whose opinion gave the type
     std::string                kind;
     bool                       active = true;
     bool                       instanceable = false;

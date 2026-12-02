@@ -18,8 +18,11 @@
 // OpenPBR surface, or Omniverse's OmniPBR) read into base colour, normal,
 // emission and the packed occlusion-roughness-metalness map. The geometric
 // primitives (Cube, Sphere, Cylinder, Cone, Capsule, Plane) are tessellated and
-// point instancers spread their prototypes. Skeletons and animation are not
-// read: a skinned mesh comes in standing in its bind pose.
+// point instancers spread their prototypes. A mesh skinned to a UsdSkel
+// Skeleton brings the skeleton along, and the SkelAnimations bound to it become
+// one clip on the stage's clock -- the same skin and clip the glTF and FBX
+// loaders give, so a character plays as theirs do. A skeleton that does not
+// move is baked into the points (rest pose, as USD has it).
 //
 // Out: an ExportScene -- prims with meshes, materials, images -- written as
 // .usda (text), .usdc (binary) or .usdz (one package for AR viewers, Blender,
@@ -31,7 +34,10 @@ namespace fitzel {
 bool isUsdPath(const std::string& path);
 
 // The whole stage as one model. Empty on failure, with the reason on stderr.
-ModelData loadUsd(const std::string& path);
+// With `keepRig` a skinned model keeps its skeleton even when nothing moves it
+// (standing in its bind pose, the rest pose on the joints) -- for writing it
+// out as a character that is to be given motions (RigGlb.hpp).
+ModelData loadUsd(const std::string& path, bool keepRig = false);
 
 // One ModelNode per mesh (or primitive shape, or instance of one), centred on
 // its own bounds like loadGltfNodes, so a scene arrives as its parts.
@@ -52,9 +58,18 @@ struct StageReport {
     // triangles and their bounds in Fitzel's space, as OpenUSD would count them.
     std::size_t meshTriangles = 0;
     glm::dvec3  meshLo{1e30}, meshHi{-1e30};
+    // UsdSkel: the skeletons something is skinned to, their joints, the skinned
+    // gprims, and the clip their animations make (0 s: it only poses them).
+    int         skeletons = 0, joints = 0, skinned = 0;
+    std::string clip;
+    double      clipSeconds = 0.0;
     std::vector<std::string> warnings;
 };
 StageReport inspect(const std::string& path);
+
+// Is there a mesh skinned to a Skeleton in the stage -- a character? Composes
+// the stage, reads no geometry and no image: cheap enough for a folder scan.
+bool rigged(const std::string& path);
 
 // --- Export ----------------------------------------------------------------------
 

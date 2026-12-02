@@ -659,7 +659,10 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Windows, Linux und macOS.
   Geschrieben wird in die `.glb` der Figur; das Original bleibt als `.orig`, das
   Rezept als `.retarget` daneben. Daz-Exporte werden dabei repariert (Kleidung auf
-  dem Körperskelett, Haare und Wimpern am Kopf).
+  dem Körperskelett, Haare und Wimpern am Kopf). Geriggte USD-Dateien (Character
+  Creator / iClone über Omniverse) stehen mit in der Figurenliste: ausgewählt, wird
+  daneben eine eigene `.glb` daraus – nur die Figur, mit Skelett, Materialien, Clips und
+  Blendshapes –, die dann die Bewegungen bekommt.
 - **Kameras**: Verfolger, Cockpit, Kamera-Wechsler, Kamerapfade, Split-Screen.
 - **RTS-Kamera** (Kamera-Modus *RTS*, Add-Menü *RTS camera*): die Sicht eines Strategiespiels.
   Gesteuert wird ein Punkt am Boden — WASD/Pfeile und der Bildschirmrand schieben ihn in
@@ -1016,9 +1019,12 @@ für Standbilder und ein Synthesizer für eigene Musik.
 - **USD** (`.usd`, `.usda`, `.usdc`, `.usdz`): ein Modell wie ein `.glb` -- ablegen,
   importieren, aus einem Skript laden. Die Stage wird komponiert (Sublayer, References,
   Payloads, die gewählten Varianten, Inherits), Meshes mit ihren GeomSubsets, Grundformen
-  und PointInstancer kommen an, UsdPreviewSurface / MaterialX / OpenPBR / OmniPBR werden
-  zu Farb-, Normal-, Leucht- und ORM-Map, eine durchsichtige Fläche wird Glas; Z-up und
-  Zentimeter werden Y-up und Meter. Skelette und Animation werden nicht gelesen. Umgekehrt
+  und PointInstancer kommen an, UsdPreviewSurface / MaterialX / OpenPBR / OmniPBR /
+  Reallusions OmniRLPbr werden zu Farb-, Normal-, Leucht- und ORM-Map, eine durchsichtige
+  Fläche wird Glas; Z-up und Zentimeter werden Y-up und Meter. Figuren kommen mit Skelett
+  und Bewegung (UsdSkel): die SkelAnimation wird ein Clip, ihre Blendshapes (Blinzeln,
+  Lächeln) Morph Targets -- Character-Creator-/iClone-Exporte spielen wie ein glTF.
+  Zeitversätze und Zeitraten von Sublayern und References werden angewandt. Umgekehrt
   **File > Export Selection as USD / Export Scene as USD** (auch am Hierarchie-Eintrag):
   die Hierarchie mit Materialien und Maps als `.usdz` (alles in einer Datei, für AR Quick
   Look, Blender, Omniverse), `.usdc` oder `.usda`. Eigene Leser und Schreiber, keine

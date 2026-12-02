@@ -50,11 +50,30 @@ struct JointTrack {
     std::vector<glm::quat> rIn, rOut;              // Cubic only
 };
 
-// A named animation: one track per skeleton joint, sampled over [0, duration].
+// One blend-shape channel's weight over a clip, straight lines between the keys.
+struct MorphTrack {
+    int                channel = 0;   // into ModelData::morphs
+    std::vector<float> times, values;
+};
+
+// A named animation: one track per skeleton joint, sampled over [0, duration],
+// and the weights of the blend shapes it drives (a blink, a smile).
 struct AnimationClip {
     std::string             name;
     float                   duration = 0.0f;
     std::vector<JointTrack> tracks; // sized to the skeleton's joint count
+    std::vector<MorphTrack> morphs;
+};
+
+// A blend shape of one primitive (glTF calls it a morph target): how far it
+// moves the vertices it moves, at full weight. Added to the bind pose before
+// the skin, scaled by its channel's weight -- the eyelids close, then turn
+// with the head.
+struct MorphTarget {
+    int                        channel = 0;   // into ModelData::morphs
+    std::vector<std::uint32_t> vertex;        // the vertices it moves
+    std::vector<glm::vec3>     offset;        // by how much, one per vertex
+    std::vector<glm::vec3>     normal;        // the normals' change (empty: none given)
 };
 
 // The decoded RGBA pixels of one image, shared and read-only. Every primitive
@@ -86,6 +105,7 @@ private:
 struct ModelPrimitive {
     std::vector<float>         vertices;  // 8 floats per vertex
     std::vector<VertexSkin>    skin;      // per-vertex binding (empty = static)
+    std::vector<MorphTarget>   morphs;    // its blend shapes (skinned primitives only)
     SharedPixels               texPixels; // RGBA base colour, empty if untextured
     int   texWidth    = 0;
     int   texHeight   = 0;
@@ -127,6 +147,7 @@ struct ModelData {
     std::vector<ModelPrimitive> primitives;
     std::vector<SkeletonJoint>  skeleton;   // empty for static models
     std::vector<AnimationClip>  animations; // empty for static models
+    std::vector<std::string>    morphs;     // blend-shape channels, by name
     float minY = 0.0f;
     float maxY = 0.0f;
 
@@ -152,10 +173,20 @@ std::vector<glm::mat4> sampleSkeletonBlend(const ModelData& model,
                                            int clipA, float timeA,
                                            int clipB, float timeB, float w);
 
+// The blend-shape weights of `clip` at `timeSec` into `out`, one per
+// ModelData::morphs channel (0 where the clip leaves one alone), held outside
+// the keys as sampleSkeleton holds the pose. Empty for a model without any.
+void sampleMorphWeights(const ModelData& model, int clip, float timeSec, std::vector<float>& out);
+// Two clips' weights mixed, `w` clip B's share -- sampleSkeletonBlend's fade.
+void sampleMorphWeightsBlend(const ModelData& model, int clipA, float timeA, int clipB, float timeB,
+                             float w, std::vector<float>& out);
+
 // CPU-skin a primitive's bind vertices with `palette` into `out` (ready for
 // Mesh::update). A static primitive (no skin) is copied through unchanged.
+// With `morphWeights` (sampleMorphWeights) its blend shapes are added to the
+// bind pose first.
 void skinPrimitive(const ModelPrimitive& prim, const std::vector<glm::mat4>& palette,
-                   std::vector<Vertex>& out);
+                   std::vector<Vertex>& out, const std::vector<float>* morphWeights = nullptr);
 
 // Does an RGBA base-colour map cut holes in the surface it dresses -- a
 // nearly binary alpha over a tenth of it or more, the leaf mask of a material

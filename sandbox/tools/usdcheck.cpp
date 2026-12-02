@@ -20,19 +20,26 @@
 //   build/linux/bin/usdcheck --usdc in out.usdc one layer as crate
 //   build/linux/bin/usdcheck --same a b         two files hold the same layer
 //   build/linux/bin/usdcheck --summary f...     usdoracle.py's summary line
+//   build/linux/bin/usdcheck --pose f s...      a skinned model posed at s seconds,
+//                                               as usdoracle.py's pose prints UsdSkel's
+//   build/linux/bin/usdcheck --rigged f...      which files the Retarget window lists
+//                                               as characters, and how long it takes
 //
 // Files that OpenUSD itself wrote and read are the other half of the test:
 // sandbox/tools/usdoracle.py runs inside Blender's Python, which carries pxr.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -555,6 +562,39 @@ class "_Base"
     composeStage(C, memResolver(), sc, err);
     check(sc.prims.size() == st.prims.size(), "the crate form of the root composes to as many prims",
           std::to_string(sc.prims.size()) + " vs " + std::to_string(st.prims.size()));
+
+    // Time across arcs. Samples at 0 and 10 in a layer, brought in four ways;
+    // where they land is what OpenUSD gave for the same files.
+    const auto anim = [](const char* meta) {
+        return std::string("#usda 1.0\n(\n    ") + meta + "\n)\ndef \"P\"\n{\n    double v.timeSamples = {\n"
+               "        0: 0,\n        10: 10,\n    }\n}\n";
+    };
+    files["/t/a24.usda"] = anim("upAxis = \"Y\"");
+    files["/t/a60.usda"] = anim("framesPerSecond = 60");
+    files["/t/r1.usda"] = "#usda 1.0\n(\n    framesPerSecond = 60\n    subLayers = [@a24.usda@]\n)\n";
+    files["/t/r2.usda"] = "#usda 1.0\n(\n    timeCodesPerSecond = 12\n)\ndef \"Q\" (\n"
+                          "    references = @a60.usda@</P> (offset = 5; scale = 2)\n)\n{\n}\n";
+    files["/t/mid.usda"] = "#usda 1.0\ndef \"Q\" (\n    references = @a24.usda@</P> (offset = 1)\n)\n{\n}\n";
+    files["/t/r3.usda"] = "#usda 1.0\n(\n    subLayers = [@mid.usda@ (offset = 100; scale = 3)]\n)\n";
+    files["/t/mid60.usda"] = "#usda 1.0\n(\n    framesPerSecond = 60\n)\ndef \"Q\" (\n    references = @a24.usda@</P>\n)\n{\n}\n";
+    files["/t/r4.usda"] = "#usda 1.0\n(\n    timeCodesPerSecond = 12\n    subLayers = [@mid60.usda@]\n)\n";
+    const auto times = [](const char* root, const char* prim) {
+        Stage ts;
+        std::string out;
+        if (!composeMem(root, ts) || !ts.find(prim) || !ts.find(prim)->prop("v")) return std::string("none");
+        const Property* v = ts.find(prim)->prop("v");
+        if (v->samples.more)
+            for (const auto& [t, sv] : v->samples.more->samples) out += (out.empty() ? "" : " ") + num(t);
+        return out;
+    };
+    std::string t = times("/t/r1.usda", "/P");
+    check(t == "0 25", "a sublayer at 24 time codes a second under one at 60: rescaled", t);
+    t = times("/t/r2.usda", "/Q");
+    check(t == "5 9", "a reference's offset and scale, and 60 into 12", t);
+    t = times("/t/r3.usda", "/Q");
+    check(t == "103 133", "a reference inside a sublayer: both offsets, the sublayer's outside", t);
+    t = times("/t/r4.usda", "/Q");
+    check(t == "0 5", "rescaled through a sublayer and a reference: 24 into 60 into 12", t);
 }
 
 // --- Geometry -----------------------------------------------------------------------
@@ -859,6 +899,185 @@ ExportScene exportScene() {
     return s;
 }
 
+// A skeleton of two joints, A and A/B, bind pose B one up; a triangle on B
+// whose third corner a blend shape lifts by half; the animation -- in a
+// sublayer of its own, as Character Creator writes it -- turns B 90 degrees
+// about Z and weights the shape from 0 to 1 over ten time codes, ten a second.
+// The SkelRoot stands at x = 10; the mesh's own transform (x = 100) must not
+// count, its geomBindTransform (z + 1) must. Worked by hand: at 0 s the corners
+// are (10,1,1) (11,1,1) (10,2,1); at 1 s B has turned them about (10,1) to
+// (10,1,1) (10,2,1) and the lifted (10,2.5,1) to (8.5,1,1).
+const char* kSkelRoot = R"(
+def SkelRoot "R" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{
+    double3 xformOp:translate = (10, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Skeleton "Skel" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {
+        uniform token[] joints = ["A", "A/B"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), REST_B]
+        rel skel:animationSource = </R/Skel/Anim>
+    }
+
+    def Mesh "M" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {
+        double3 xformOp:translate = (100, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        point3f[] points = [(0, 1, 0), (1, 1, 0), (0, 2, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        rel skel:skeleton = </R/Skel>
+        uniform token[] skel:joints = ["A/B", "A"]
+        int[] primvars:skel:jointIndices = [0, 1, 0, 1, 0, 1] (
+            interpolation = "vertex"
+            elementSize = 2
+        )
+        float[] primvars:skel:jointWeights = [1, 0, 1, 0, 1, 0] (
+            interpolation = "vertex"
+            elementSize = 2
+        )
+        matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 1, 1))
+        uniform token[] skel:blendShapes = ["up"]
+        rel skel:blendShapeTargets = [</R/M/Up>]
+
+        def BlendShape "Up"
+        {
+            uniform vector3f[] offsets = [(0, 0.5, 0)]
+            uniform int[] pointIndices = [2]
+        }
+    }
+STATIC}
+)";
+
+const char* kSkelMotion = R"(#usda 1.0
+(
+    upAxis = "Y"
+    timeCodesPerSecond = 10
+)
+
+over "R"
+{
+    over "Skel"
+    {
+        def SkelAnimation "Anim"
+        {
+            uniform token[] joints = ["A/B"]
+            float3[] translations = [(0, 1, 0)]
+            quatf[] rotations.timeSamples = {
+                0: [(1, 0, 0, 0)],
+                10: [(0.70710678, 0, 0, 0.70710678)],
+            }
+            half3[] scales = [(1, 1, 1)]
+            uniform token[] blendShapes = ["up", "never"]
+            float[] blendShapeWeights.timeSamples = {
+                0: [0, 0],
+                10: [1, 0],
+                30: [0, 0],
+            }
+        }
+    }
+}
+)";
+
+// The model posed at `sec`: its bounds, every primitive skinned and morphed.
+Box posedBox(const ModelData& md, float sec) {
+    const std::vector<glm::mat4> palette = sampleSkeleton(md, 0, sec);
+    std::vector<float> weights;
+    sampleMorphWeights(md, 0, sec, weights);
+    std::vector<Vertex> out;
+    Box b;
+    for (const ModelPrimitive& p : md.primitives) {
+        skinPrimitive(p, palette, out, &weights);
+        for (const Vertex& v : out) {
+            b.lo = glm::min(b.lo, v.position);
+            b.hi = glm::max(b.hi, v.position);
+        }
+        b.tris += out.size() / 3;
+    }
+    return b;
+}
+
+void testSkeleton() {
+    std::printf("\n-- Skeletons, animation, blend shapes\n");
+    const std::string ident = "((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))";
+    const auto root = [&](const std::string& name, const std::string& restB, const std::string& extra, bool motion) {
+        std::string body = kSkelRoot;
+        body.replace(body.find("REST_B"), 6, restB);
+        body.replace(body.find("STATIC"), 6, extra);
+        std::string head = "#usda 1.0\n(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n    timeCodesPerSecond = 10\n";
+        if (motion) head += "    subLayers = [@skel_motion.usda@]\n";
+        writeText(scratch / name, head + ")\n" + body);
+        return (scratch / name).string();
+    };
+    writeText(scratch / "skel_motion.usda", kSkelMotion);
+    {
+        const std::string path = root("skel.usda", ident,
+                                      "    def Cube \"Static\"\n    {\n        double size = 1\n"
+                                      "        double3 xformOp:translate = (0, -5, 0)\n"
+                                      "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n", true);
+        const ModelData md = loadUsd(path);
+        check(md.animated() && md.skeleton.size() == 2 && md.skeleton[1].parent == 0, "a Skeleton's joints, B under A",
+              std::to_string(md.skeleton.size()));
+        check(md.animated() && md.animations[0].name == "skel_motion", "the clip is named after the layer it came from",
+              md.animated() ? md.animations[0].name : "");
+        check(md.animated() && std::abs(md.animations[0].duration - 1.0f) < 1e-4f,
+              "the joints set the clip's length; the weights running on to 30 are cut",
+              md.animated() ? num(md.animations[0].duration) : "");
+        check(md.morphs.size() == 1 && md.morphs[0] == "up", "a channel the animation weights; one it leaves at 0 is none",
+              std::to_string(md.morphs.size()));
+        // The static cube shares the skinned triangle's primitive (same colour):
+        // its vertices skinned with weight 0 stay where they are.
+        if (md.animated()) {
+            const Box b0 = posedBox(md, 0.0f);
+            const Box b1 = posedBox(md, 1.0f);
+            check(nearV(b0.hi, {11, 2, 1}), "bind pose: the skeleton's place, geomBind, not the mesh's own transform",
+                  str(b0.hi));
+            // (the cube is the SkelRoot's child too: x 9.5 to 10.5)
+            check(nearV(b1.lo, {8.5f, -5.5f, -0.5f}) && nearV(b1.hi, {10.5f, 2, 1}),
+                  "a static cube in the same primitive does not move", str(b1.lo) + " " + str(b1.hi));
+            // The triangle alone at 1 s: its lifted, turned corner at x = 8.5.
+            ModelData tri = md;
+            for (ModelPrimitive& p : tri.primitives) {
+                std::vector<float> v;
+                std::vector<VertexSkin> s;
+                for (std::size_t i = 0; i < p.skin.size(); ++i)
+                    if (p.skin[i].weights[0] > 0.0f) {
+                        v.insert(v.end(), p.vertices.begin() + static_cast<std::ptrdiff_t>(i * 8),
+                                 p.vertices.begin() + static_cast<std::ptrdiff_t>(i * 8 + 8));
+                        s.push_back(p.skin[i]);
+                    }
+                // (the morph's vertex indices: the triangle was placed first)
+                p.vertices = std::move(v);
+                p.skin     = std::move(s);
+            }
+            const Box t1 = posedBox(tri, 1.0f);
+            check(nearV(t1.lo, {8.5f, 1, 1}) && nearV(t1.hi, {10, 2, 1}),
+                  "B turned 90 degrees, the blend shape at full weight before it", str(t1.lo) + " " + str(t1.hi));
+            const Box th = posedBox(tri, 0.5f);
+            // Half way: 45 degrees, the corner lifted by a quarter: (0, 2.25) about (0, 1).
+            const float r = 1.25f * std::sqrt(0.5f);
+            check(nearV(th.lo, {10 - r, 1, 1}), "half way: half the turn, half the weight", str(th.lo));
+        }
+    }
+    {
+        // No animation: the rest pose (B already turned) baked into the points.
+        const std::string restB = "((0, 1, 0, 0), (-1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))";
+        const ModelData md = loadUsd(root("skel_rest.usda", restB, "", false));
+        const Box b = boxOf(md);
+        check(!md.animated() && md.skeleton.empty(), "a skeleton without animation is no animated model");
+        check(nearV(b.lo, {9, 1, 1}) && nearV(b.hi, {10, 2, 1}), "it stands in its rest pose, not its bind pose",
+              str(b.lo) + " " + str(b.hi));
+    }
+}
+
 void testExport() {
     std::printf("\n-- Export, three ways, and back in\n");
     const ExportScene s = exportScene();
@@ -961,11 +1180,21 @@ int inspectFiles(int argc, char** argv) {
         std::printf("  up %s, %g m per unit; %d prims, %d meshes, %d shapes, %d instances, %d materials, %d maps, %zu triangles\n",
                     r.upAxis.c_str(), r.metersPerUnit, r.prims, r.meshes, r.shapes, r.instances, r.materials, r.textures,
                     r.triangles);
+        if (r.skeletons)
+            std::printf("  %d skeleton(s), %d joints, %d skinned gprims; clip \"%s\" %.3f s\n", r.skeletons, r.joints,
+                        r.skinned, r.clip.c_str(), r.clipSeconds);
         for (const std::string& w : r.warnings) std::printf("  warning: %s\n", w.c_str());
         const ModelData md = loadUsd(argv[i]);
         const Box b = boxOf(md);
         std::printf("  as a model: %zu primitives, %zu triangles, bounds %s .. %s\n", md.primitives.size(), b.tris,
                     str(b.lo).c_str(), str(b.hi).c_str());
+        if (md.animated()) {
+            std::size_t targets = 0;
+            for (const ModelPrimitive& p : md.primitives) targets += p.morphs.size();
+            std::printf("  animated: %zu joints, clip \"%s\" %.3f s, %zu blend-shape channels (%zu targets)\n",
+                        md.skeleton.size(), md.animations[0].name.c_str(), md.animations[0].duration, md.morphs.size(),
+                        targets);
+        }
         for (const ModelPrimitive& p : md.primitives)
             std::printf("    %-28s %7zu tris  colour %dx%d normal %dx%d orm %dx%d emission %dx%d  base (%.3g %.3g %.3g %.3g)%s%s\n",
                         p.materialName.empty() ? "(none)" : p.materialName.c_str(), p.vertices.size() / 24,
@@ -987,6 +1216,43 @@ int summaries(int argc, char** argv) {
         std::printf("FITZEL summary %s meshes %d triangles %zu materials %d lo %.4g %.4g %.4g hi %.4g %.4g %.4g\n",
                     std::filesystem::path(argv[i]).filename().c_str(), r.meshes, r.meshTriangles, r.materials,
                     r.meshLo.x, r.meshLo.y, r.meshLo.z, r.meshHi.x, r.meshHi.y, r.meshHi.z);
+    }
+    return 0;
+}
+
+// The model posed at each time (seconds from the clip's start): per material
+// the mean and bounds of its triangle corners, the format usdoracle.py's pose
+// prints for UsdSkel's.
+int poses(int argc, char** argv) {
+    const ModelData md = loadUsd(argv[2]);
+    if (!md.animated()) {
+        std::printf("FITZEL pose %s is not animated\n", argv[2]);
+        return 1;
+    }
+    std::vector<Vertex> posed;
+    for (int i = 3; i < argc; ++i) {
+        const float sec = std::strtof(argv[i], nullptr);
+        const std::vector<glm::mat4> palette = sampleSkeleton(md, 0, sec);
+        std::vector<float> weights;
+        sampleMorphWeights(md, 0, sec, weights);
+        std::map<std::string, std::tuple<glm::dvec3, std::size_t, glm::dvec3, glm::dvec3>> groups;
+        for (const ModelPrimitive& p : md.primitives) {
+            if (p.skin.empty()) continue;
+            skinPrimitive(p, palette, posed, &weights);
+            auto& [sum, n, lo, hi] = groups.try_emplace(p.materialName, glm::dvec3(0.0), 0, glm::dvec3(1e30), glm::dvec3(-1e30)).first->second;
+            for (const Vertex& v : posed) {
+                sum += glm::dvec3(v.position);
+                lo = glm::min(lo, glm::dvec3(v.position));
+                hi = glm::max(hi, glm::dvec3(v.position));
+            }
+            n += posed.size();
+        }
+        for (const auto& [name, g] : groups) {
+            const auto& [sum, n, lo, hi] = g;
+            const glm::dvec3 mean = sum / static_cast<double>(std::max<std::size_t>(n, 1));
+            std::printf("FITZEL pose %s %s %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f\n", argv[i], name.c_str(), mean.x,
+                        mean.y, mean.z, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+        }
     }
     return 0;
 }
@@ -1041,6 +1307,19 @@ int main(int argc, char** argv) {
         return convert(argv[1], argv[2], argv[3]);
     if (argc == 4 && std::strcmp(argv[1], "--same") == 0) return same(argv[2], argv[3]);
     if (argc > 2 && std::strcmp(argv[1], "--summary") == 0) return summaries(argc, argv);
+    if (argc > 3 && std::strcmp(argv[1], "--pose") == 0) return poses(argc, argv);
+    if (argc > 2 && std::strcmp(argv[1], "--rigged") == 0) {
+        const auto t0 = std::chrono::steady_clock::now();
+        int n = 0;
+        for (int i = 2; i < argc; ++i)
+            if (usd::rigged(argv[i])) {
+                std::printf("rigged  %s\n", argv[i]);
+                ++n;
+            }
+        std::printf("%d of %d rigged, %.0f ms\n", n, argc - 2,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        return 0;
+    }
     if (argc > 1) return inspectFiles(argc, argv);
     scratch = std::filesystem::temp_directory_path() / "fitzel-usdcheck";
     std::filesystem::create_directories(scratch);
@@ -1048,6 +1327,7 @@ int main(int argc, char** argv) {
     testCoding();
     testComposition();
     testGeometry();
+    testSkeleton();
     testExport();
     std::printf("\n%s (%d failed)\n", failures ? "FAILED" : "all passed", failures);
     return failures ? 1 : 0;

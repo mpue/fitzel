@@ -17411,6 +17411,7 @@ static int appMain(int argc, char** argv) {
 #endif
             {
                 std::vector<Vertex> skinScratch;
+                std::vector<float>  morphWeights;   // the blend shapes at the clip's time
                 skinCopies.beginFrame();
                 // The ground under a foot, for the IK: game.groundHeight's
                 // (roads, bridges, steps, the drawn terrain), with the slope
@@ -17611,10 +17612,17 @@ static int appMain(int argc, char** argv) {
                     }
                     if (playMode) boneAttach.storePose(e.id, palette);
                     const auto& prims = lm->animData->primitives;
+                    // The blend shapes (a blink, a smile) at the same moment, faded alike.
+                    const bool morphs = !lm->animData->morphs.empty();
+                    if (morphs) {
+                        if (fromCi >= 0) sampleMorphWeightsBlend(*lm->animData, fromCi, fromTime, ci, time,
+                                                                 1.0f - fromShare, morphWeights);
+                        else sampleMorphWeights(*lm->animData, ci, time, morphWeights);
+                    }
                     std::vector<fitzel::Mesh>* own = skinCopies.target(e.id, lm);
                     for (std::size_t p = 0;
                          p < lm->meshes.size() && p < prims.size(); ++p) {
-                        skinPrimitive(prims[p], palette, skinScratch);
+                        skinPrimitive(prims[p], palette, skinScratch, morphs ? &morphWeights : nullptr);
                         // Wounds are cut in the rest pose (Wounds.hpp): it rides along.
                         if (playMode && woundBook.of(e.id)) {
                             const float* src = prims[p].vertices.data();

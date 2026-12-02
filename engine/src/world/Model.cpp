@@ -629,6 +629,7 @@ struct GltfSkinCtx {
     const cgltf_skin*       skin   = nullptr;
     const std::vector<int>* slots  = nullptr;
     bool                    active = false;
+    int                     morphBase = -1;   // the node's first blend-shape channel (-1: none)
 };
 
 // Convert one glTF triangle primitive into a ModelPrimitive: its material and
@@ -816,6 +817,43 @@ ModelPrimitive gltfPrimitive(const cgltf_primitive& prim, const glm::mat4& model
             mp.skin.push_back(vs);
         }
     }
+    // Its morph targets (a skinned primitive's: nothing animates a static one),
+    // the offsets of each corner, channel by channel. Unpacked whole, which is
+    // what reads a sparse accessor (the element reads see none of it) and fills
+    // in its zeros; a corner a target leaves alone is left out.
+    if (primSkinned && sk.morphBase >= 0) {
+        const glm::mat3 lin(model);
+        std::vector<float> dpAll, dnAll;
+        const auto unpack = [](const cgltf_accessor* a, std::vector<float>& to) {
+            to.assign(a->count * 3, 0.0f);
+            return a->type == cgltf_type_vec3 && cgltf_accessor_unpack_floats(a, to.data(), to.size()) == to.size();
+        };
+        for (cgltf_size ti = 0; ti < prim.targets_count; ++ti) {
+            const cgltf_morph_target& tg = prim.targets[ti];
+            const cgltf_accessor* dp = nullptr;
+            const cgltf_accessor* dn = nullptr;
+            for (cgltf_size ai = 0; ai < tg.attributes_count; ++ai) {
+                if (tg.attributes[ai].type == cgltf_attribute_type_position) dp = tg.attributes[ai].data;
+                if (tg.attributes[ai].type == cgltf_attribute_type_normal) dn = tg.attributes[ai].data;
+            }
+            if (!dp || dp->count < pos->count || !unpack(dp, dpAll)) continue;
+            MorphTarget mt;
+            mt.channel = sk.morphBase + static_cast<int>(ti);
+            const bool normals = dn && dn->count >= pos->count && unpack(dn, dnAll);
+            for (cgltf_size i = 0; i < count; ++i) {
+                const cgltf_size idx = prim.indices ? cgltf_accessor_read_index(prim.indices, i) : i;
+                const float* d = &dpAll[idx * 3];
+                const float  none[3] = {0, 0, 0};
+                const float* e = normals ? &dnAll[idx * 3] : none;
+                if (d[0] == 0.0f && d[1] == 0.0f && d[2] == 0.0f && e[0] == 0.0f && e[1] == 0.0f && e[2] == 0.0f)
+                    continue;
+                mt.vertex.push_back(static_cast<std::uint32_t>(i));
+                mt.offset.push_back(lin * glm::vec3(d[0], d[1], d[2]));
+                if (normals) mt.normal.push_back(normalM * glm::vec3(e[0], e[1], e[2]));
+            }
+            if (!mt.vertex.empty()) mp.morphs.push_back(std::move(mt));
+        }
+    }
     return mp;
 }
 
@@ -947,6 +985,22 @@ ModelData loadGltf(const std::string& path) {
             sj.baseParent = glm::make_mat4(w);
         }
     }
+    // Blend-shape channels: one per morph target of every skinned mesh node --
+    // glTF weights a node's targets, so two nodes of one mesh are two sets.
+    // Named after the mesh's targetNames (Blender's extras) where it has them.
+    std::unordered_map<const cgltf_node*, int> morphBase;
+    if (!out.skeleton.empty())
+        for (cgltf_size ni = 0; ni < data->nodes_count; ++ni) {
+            const cgltf_node& node = data->nodes[ni];
+            if (!node.mesh || !node.skin || node.mesh->primitives_count == 0) continue;
+            const cgltf_size targets = node.mesh->primitives[0].targets_count;
+            if (targets == 0) continue;
+            morphBase[&node] = static_cast<int>(out.morphs.size());
+            for (cgltf_size t = 0; t < targets; ++t)
+                out.morphs.push_back(t < node.mesh->target_names_count && node.mesh->target_names[t]
+                                         ? node.mesh->target_names[t]
+                                         : std::string(node.name ? node.name : "mesh") + "_" + std::to_string(t));
+        }
     if (!out.skeleton.empty()) {
         out.animations.resize(data->animations_count);
         for (cgltf_size a = 0; a < data->animations_count; ++a) {
@@ -956,6 +1010,32 @@ ModelData loadGltf(const std::string& path) {
             clip.tracks.resize(out.skeleton.size());
             for (cgltf_size c = 0; c < anim.channels_count; ++c) {
                 const cgltf_animation_channel& ch = anim.channels[c];
+                // A mesh node's blend-shape weights: a track per target, the
+                // output holding every target's weight key after key.
+                if (ch.target_path == cgltf_animation_path_type_weights && ch.sampler && ch.sampler->input &&
+                    ch.sampler->output) {
+                    const auto mb = morphBase.find(ch.target_node);
+                    const cgltf_size n = ch.sampler->input->count;
+                    if (mb == morphBase.end() || n == 0) continue;
+                    const cgltf_size targets = ch.target_node->mesh->primitives[0].targets_count;
+                    const bool cubic = ch.sampler->interpolation == cgltf_interpolation_type_cubic_spline;
+                    const cgltf_size per = targets * (cubic ? 3 : 1);
+                    if (ch.sampler->output->count < n * per) continue;
+                    std::vector<float> times(n), vals(n * per);
+                    for (cgltf_size k = 0; k < n; ++k) cgltf_accessor_read_float(ch.sampler->input, k, &times[k], 1);
+                    for (cgltf_size k = 0; k < n * per; ++k) cgltf_accessor_read_float(ch.sampler->output, k, &vals[k], 1);
+                    if (!std::is_sorted(times.begin(), times.end())) continue;
+                    for (cgltf_size t = 0; t < targets; ++t) {
+                        MorphTrack mt;
+                        mt.channel = mb->second + static_cast<int>(t);
+                        mt.times   = times;
+                        for (cgltf_size k = 0; k < n; ++k)   // a cubic key's value sits between its tangents
+                            mt.values.push_back(vals[k * per + (cubic ? targets + t : t)]);
+                        clip.morphs.push_back(std::move(mt));
+                    }
+                    clip.duration = std::max(clip.duration, times.back());
+                    continue;
+                }
                 auto jit = jointIndex.find(ch.target_node);
                 if (jit == jointIndex.end() || !ch.sampler) continue;
                 JointTrack& tr = clip.tracks[jit->second];
@@ -1053,9 +1133,11 @@ ModelData loadGltf(const std::string& path) {
         // meshes bake the node world transform into their vertices.
         const glm::mat4 model = skinnedNode ? glm::mat4(1.0f) : glm::make_mat4(wm);
         const auto slotIt = node.skin ? skinSlots.find(node.skin) : skinSlots.end();
+        const auto mbIt = morphBase.find(&node);
         const GltfSkinCtx sk{node.skin,
                              slotIt != skinSlots.end() ? &slotIt->second : nullptr,
-                             skinnedNode && !out.skeleton.empty()};
+                             skinnedNode && !out.skeleton.empty(),
+                             mbIt != morphBase.end() ? mbIt->second : -1};
 
         for (cgltf_size pi = 0; pi < node.mesh->primitives_count; ++pi) {
             ModelPrimitive mp =
@@ -2228,16 +2310,71 @@ std::vector<glm::mat4> sampleSkeletonBlend(const ModelData& model,
     return composePalette(model, pose);
 }
 
+void sampleMorphWeights(const ModelData& model, int clip, float timeSec, std::vector<float>& out) {
+    out.assign(model.morphs.size(), 0.0f);
+    if (clip < 0 || clip >= static_cast<int>(model.animations.size())) return;
+    for (const MorphTrack& m : model.animations[static_cast<std::size_t>(clip)].morphs) {
+        if (m.channel < 0 || m.channel >= static_cast<int>(out.size()) || m.values.empty() ||
+            m.times.size() != m.values.size())
+            continue;
+        float w;
+        if (timeSec <= m.times.front()) {
+            w = m.values.front();
+        } else if (timeSec >= m.times.back()) {
+            w = m.values.back();
+        } else {
+            std::size_t i; float f, span;
+            bracket(m.times, timeSec, i, f, span);
+            w = m.values[i] + (m.values[i + 1] - m.values[i]) * f;
+        }
+        out[static_cast<std::size_t>(m.channel)] += w;
+    }
+}
+
+void sampleMorphWeightsBlend(const ModelData& model, int clipA, float timeA, int clipB, float timeB,
+                             float w, std::vector<float>& out) {
+    thread_local std::vector<float> b;
+    sampleMorphWeights(model, clipA, timeA, out);
+    sampleMorphWeights(model, clipB, timeB, b);
+    for (std::size_t k = 0; k < out.size() && k < b.size(); ++k) out[k] += (b[k] - out[k]) * w;
+}
+
 void skinPrimitive(const ModelPrimitive& prim, const std::vector<glm::mat4>& palette,
-                   std::vector<Vertex>& out) {
+                   std::vector<Vertex>& out, const std::vector<float>* morphWeights) {
     const int vc = prim.vertexCount();
     out.resize(static_cast<std::size_t>(vc));
     const bool skinned = !palette.empty() &&
                          prim.skin.size() == static_cast<std::size_t>(vc);
+    // The blend shapes at their weights, summed per vertex -- added to the
+    // bind pose before the joints move it.
+    thread_local std::vector<glm::vec3> dP, dN;
+    bool morphed = false;
+    if (morphWeights)
+        for (const MorphTarget& t : prim.morphs) {
+            const std::size_t c = static_cast<std::size_t>(t.channel);
+            const float w = c < morphWeights->size() ? (*morphWeights)[c] : 0.0f;
+            if (w == 0.0f || t.offset.size() != t.vertex.size()) continue;
+            if (!morphed) {
+                dP.assign(static_cast<std::size_t>(vc), glm::vec3(0.0f));
+                dN.assign(static_cast<std::size_t>(vc), glm::vec3(0.0f));
+                morphed = true;
+            }
+            const bool normals = t.normal.size() == t.vertex.size();
+            for (std::size_t k = 0; k < t.vertex.size(); ++k) {
+                const std::uint32_t v = t.vertex[k];
+                if (v >= static_cast<std::uint32_t>(vc)) continue;
+                dP[v] += t.offset[k] * w;
+                if (normals) dN[v] += t.normal[k] * w;
+            }
+        }
     for (int i = 0; i < vc; ++i) {
         const float* v = &prim.vertices[static_cast<std::size_t>(i) * 8];
         glm::vec3 P(v[0], v[1], v[2]);
         glm::vec3 N(v[3], v[4], v[5]);
+        if (morphed) {
+            P += dP[static_cast<std::size_t>(i)];
+            N += dN[static_cast<std::size_t>(i)];
+        }
         if (skinned) {
             const VertexSkin& s = prim.skin[static_cast<std::size_t>(i)];
             glm::mat4 m(0.0f);

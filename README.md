@@ -88,8 +88,9 @@ With Fitzel you can:
 - turn a stack of layers into a PBR material
 - light a scene the same way in Blender and Fitzel, and pull edits back in from Blender
 - bring in Unity FBX models and crowd packs
-- open USD files (.usd, .usda, .usdc, .usdz) as models, and export the selection or the
-  whole scene as USD for Blender, Omniverse, Reality Composer and AR Quick Look
+- open USD files (.usd, .usda, .usdc, .usdz) as models -- rigged characters with their
+  animation and blend shapes too -- and export the selection or the whole scene as USD
+  for Blender, Omniverse, Reality Composer and AR Quick Look
 - share prefabs between projects as a zip
 - write code in a built-in C# editor that works like VS Code
 - ask the local AI assistant to write a script or build the scene for you
@@ -823,7 +824,11 @@ an installed Blender in the background, which the editor finds by itself -- on W
 Linux and macOS. The result goes
 into the figure's `.glb`; the original stays beside it as `.orig`, the recipe as
 `.retarget`, and Daz exports are repaired on the way (clothing on the body skeleton, hair
-and lashes on the head). Measured by `retargetcheck`.
+and lashes on the head). A rigged USD file -- a Character Creator or iClone figure
+collected by Omniverse -- is in the character list too: picked, it becomes a `.glb` of
+its own beside it (or in the nearest folder that may be written, Omniverse collects into
+read-only ones), the figure alone with its skeleton, materials, clips and blend shapes,
+which then takes the motions. Measured by `retargetcheck`.
 
 ![The Retarget animations window: the motion on a mannequin and on the figure, side by side](docs/img/retarget.jpg)
 
@@ -859,12 +864,24 @@ references and payloads followed, the selected variants applied, classes inherit
 and its meshes come in the way glTF's do: transforms baked, the stage's up axis and
 units turned into Y up and metres (a file that does not say is in centimetres, as USD
 has it), each material's UsdPreviewSurface (or MaterialX standard surface, OpenPBR,
-Omniverse's OmniPBR) read into colour, normal, emission and the packed
-occlusion-roughness-metalness map, a mesh's GeomSubsets each with its own material.
+Omniverse's OmniPBR, Reallusion's OmniRLPbr) read into colour, normal, emission and the
+packed occlusion-roughness-metalness map, a mesh's GeomSubsets each with its own material.
 Cubes, spheres, cylinders, cones, capsules and planes are tessellated, point instancers
-spread their prototypes, guides and invisible prims stay out. Skeletons and animation
-are not read: a skinned mesh stands in its bind pose. A layer's files go along when a
-game or a prefab package is exported.
+spread their prototypes, guides and invisible prims stay out. A layer's files go along
+when a game or a prefab package is exported.
+
+A character comes in rigged and moving (UsdSkel): the Skeleton a mesh is skinned to
+becomes the model's skeleton, the SkelAnimations bound to it one clip on the stage's
+clock -- named after the motion file it came in from -- and the blend shapes the clip
+weights (a blink, a smile) come along as morph targets, added before the skin as USD
+has it -- and so do a skinned glTF's morph targets and their animated weights. An Animation component or an animation graph plays it like a glTF or FBX
+clip. Character Creator and iClone exports (the "Collected" folders Omniverse writes)
+arrive this way, their materials too. Time samples come in on the stage's clock --
+the offsets of sublayers and references applied, layers of other time codes per second
+rescaled -- and where a face's weights run on past the body's motion (iClone's idle
+blinking), the joints set the clip's length. A skeleton without an animation stands in
+its rest pose, baked into the points. Not read: in-between shapes, animated transforms
+of unskinned prims, animated points.
 
 **File > Export Selection as USD** (also on a row of the Hierarchy) and **File > Export
 Scene as USD** write the other way: the hierarchy as in the scene, every object an
@@ -879,9 +896,10 @@ There is no USD library behind it: the text and crate formats, the packages and 
 composition are the engine's own (`engine/src/world/usd/`, `<fitzel/world/UsdLayer.hpp>`
 for the layer and stage level, `<fitzel/world/Usd.hpp>` for models). OpenUSD itself is
 the reference it is held against -- Blender carries its Python module, and
-`blender -b --python sandbox/tools/usdoracle.py -- summary|make|check|convert ...`
-writes test files with it, composes them, runs its validators on what Fitzel exported
-and imports that into Blender.
+`blender -b --python sandbox/tools/usdoracle.py -- summary|make|check|convert|pose ...`
+writes test files with it, composes them, runs its validators on what Fitzel exported,
+imports that into Blender, and poses skinned meshes with UsdSkel at given times so
+`usdcheck --pose` can be held against it.
 
 ### Blender beside Fitzel
 
@@ -1836,7 +1854,7 @@ one thing.
 | `iconcheck [png] [exe]` | Will Windows really use the icon "Export Game" wrote into the exe? Exits non-zero. |
 | `proccheck [--scene dir]` | Is every procedural node kind closed where it must be, wound outward, with the face count worked out by hand -- and do the graph's rules hold (no loops, deleting a step closes the chain), the file round trip and every preset cooked whole? Exits non-zero. |
 | `procpanelcheck` | Does the Procedural window do what a click promises? Drives it with real ImGui mouse and key events in a frame nobody draws: steppers and typed values, adding and wiring nodes, dragging and boxing them, curve point handles in the scene, a node dropped onto a wire, the Delete key that never reaches the object, undo all the way back to the preset. Exits non-zero. |
-| `retargetcheck` | Does every bone land where it belongs? Maps synthetic Mixamo, Unreal and BVH skeletons onto the humanoid template, and -- where Blender and the test files are there -- converts a real FBX motion, compares the transfer bone by bone with a reference clip and loads the result back through the engine's loader. Exits non-zero. |
+| `retargetcheck` | Does every bone land where it belongs? Maps synthetic Mixamo, Unreal and BVH skeletons onto the humanoid template, writes a USD character as `.glb` and holds it against the USD posed (blend shapes too; `--usd file` for a real one), and -- where Blender and the test files are there -- converts a real FBX motion, compares the transfer bone by bone with a reference clip and loads the result back through the engine's loader. Exits non-zero. |
 | `collidecheck` | Does a mesh collide as the shape that is drawn? Balls dropped on an L-shaped mesh land in the notch only if the collider is the mesh, not a hull; ramps, planes, a dynamic mesh, static imported models and whole model groups (a trough, a doorway) -- and a figure's capsule at walls, on bridges and up kerbs. Exits non-zero. |
 | `ikcheck [--model a.glb ...]` | Inverse kinematics on a made-up skeleton in five rigs' naming: are the limbs found, does a two-bone chain reach its target with its bones' lengths kept and the knee bending the way it bent, do feet stand on steps, in holes and on slopes, and do hands go where they are sent and come back after the frame? With `--model`, the limbs of real figures. Exits non-zero. |
 | `decalcheck` | Is a decal cut where it should be? Its footprint on a floor exactly, U and V 0..1 across it, the lift, nothing on a surface facing away or too steep, cut where a surface ends, receivers gathered from real entities (a crate's lid; a dynamic body and another decal left out; a plain primitive), the terrain's slope, a thrown hole's box on a wall, and the engine's bullet hole. No GL. Exits non-zero. |
@@ -1845,7 +1863,7 @@ one thing.
 | `audiocheck <wav> [--quick]` | Does the device give the engine more than one output channel? A mono output is the likeliest reason for a world with no direction in it. Before that, silently: does a sound stopped with a fade play again when asked? `--quick` runs only that. |
 | `oceancheck` · `watercheck` | Does the sea have the wave height its wind asks for (Pierson-Moskowitz), does the shore map know where the coast is, does the wave sim stay stable, does a box float at its height? And what do the lake, a storm and a beach look like offscreen -- dry and in the rain, from the eye, a jetty and the editor's height? |
 | `seqcheck` · `seqpanelcheck` · `seqaudiocheck` | Do shots cut where they should, do strips split, fade and survive a save -- does the panel do what a click promises -- and does the sound stay within 60 ms of the picture on a real device, over uneven frames, without being yanked back? |
-| `usdcheck [file.usdz ...]` | Does USD come in and go out as it should: both encodings (text and crate) written and read back field for field, LZ4 and the integer coding, composition (sublayers, references, payloads, variants, inherits, a binding inside a referenced asset), every xform op and shape by where its corners land, Z-up centimetres into Y-up metres, an export as `.usda`/`.usdc`/`.usdz` loaded again? With files: what the reader makes of them. `--same a b`, `--usda`/`--usdc in out` and `--summary` compare and convert; `sandbox/tools/usdoracle.py`, run in Blender's Python, gives OpenUSD's own answer for the same files. Exits non-zero. |
+| `usdcheck [file.usdz ...]` | Does USD come in and go out as it should: both encodings (text and crate) written and read back field for field, LZ4 and the integer coding, composition (sublayers, references, payloads, variants, inherits, a binding inside a referenced asset, time offsets and rates across arcs), every xform op and shape by where its corners land, Z-up centimetres into Y-up metres, a skeleton posed by its animation and a blend shape, an export as `.usda`/`.usdc`/`.usdz` loaded again? With files: what the reader makes of them. `--same a b`, `--usda`/`--usdc in out`, `--summary` and `--pose file seconds...` compare and convert; `sandbox/tools/usdoracle.py`, run in Blender's Python, gives OpenUSD's own answer for the same files. Exits non-zero. |
 | `importcheck` · `pakcheck` | Is a crafted file refused rather than read: a glTF whose index runs past its vertices, whose nodes form a loop, whose `.bin` is short, whose image path leaves the model's folder; an archive with a lying header or a tail no entry accounts for? Are STEP, CUBICSPLINE, sparse tracks and a second skin read right? Does a pack fail on a file it cannot read instead of leaving it out, and does a damaged `.meta` keep its GUID? |
 | `synthcheck` · `mixercheck` | Do the oscillators, envelopes, filters and effects measure what they should -- and do they survive NaN, infinity and nonsense in every dial without falling silent for good? Does a real test tone get through channel, send, bus and master? |
 | `vst3check [--list \| --plugin NAME]` | Does the VST3 host find a plugin by loading it and from its `moduleinfo.json`, let its processor and controller find each other, cut a long block up, carry a parameter to the audio and the state into a second instance and through the desk's JSON? Does the mixer's audio thread run it and stop on bypass, and does its editor open in an X window, grow on request and live on the host's run loop? Against a test plugin built beside it. |

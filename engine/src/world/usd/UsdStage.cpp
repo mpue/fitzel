@@ -6,8 +6,14 @@
 // says something there) and adds the arcs its own specs author: inherits,
 // variants, references, payloads, specializes, in that order of strength, each
 // right behind the node that named it. That is USD's LIVRPS without its finer
-// points (an inherit that also reaches into the root stack, relocates, time
-// offsets), which the files people export do not lean on.
+// points (an inherit that also reaches into the root stack, relocates), which
+// the files people export do not lean on.
+//
+// Time crosses the arcs as USD has it: a sublayer or a reference may move and
+// stretch it (offset, scale), and a layer of other time codes per second than
+// the one bringing it in is rescaled to it -- authored timeCodesPerSecond, else
+// framesPerSecond, else 24. A motion layer of Character Creator's at 60 under a
+// layer that says nothing (24) runs two and a half times as fast otherwise.
 //
 // Paths authored inside a referenced asset ("</Asset/Looks/Paint>") are mapped
 // through the arc that brought them in, so a mesh's material binding points at
@@ -44,8 +50,28 @@ const Prim* Stage::find(const std::string& path) const {
 
 namespace {
 
+// One layer's time codes in another's: t' = offset + scale * t.
+struct TimeMap {
+    double offset = 0.0, scale = 1.0;
+    TimeMap then(const TimeMap& inner) const { return {offset + scale * inner.offset, scale * inner.scale}; }
+    double  operator()(double t) const { return offset + scale * t; }
+    bool    identity() const { return offset == 0.0 && scale == 1.0; }
+};
+
+// What a layer counts its time codes in: timeCodesPerSecond, else
+// framesPerSecond, else 24 (OpenUSD's own fallbacks, measured).
+double tcpsOf(const Layer* L) {
+    const Spec* r = L ? L->spec("/") : nullptr;
+    if (r) {
+        if (const Value* v = r->get("timeCodesPerSecond"); v && v->number(0, 0.0) > 0.0) return v->number(0);
+        if (const Value* v = r->get("framesPerSecond"); v && v->number(0, 0.0) > 0.0) return v->number(0);
+    }
+    return 24.0;
+}
+
 struct LayerStack {
     std::vector<const Layer*> layers;   // strongest first
+    std::vector<TimeMap>      times;    // each layer's time in the first one's
 };
 
 struct Node {
@@ -54,6 +80,7 @@ struct Node {
     std::string       srcRoot;   // the arc's target, as the stack names it
     std::string       dstRoot;   // where that lands in the stage
     int               depth = 0;
+    TimeMap           time;      // the stack's time in the stage's
 };
 
 // A list edit together with the layer that authored it (asset paths in it are
@@ -98,7 +125,7 @@ public:
         LayerStack* raw = S.get();
         stacks_[id] = std::move(S);
         std::unordered_set<const Layer*> seen;
-        gather(id, *raw, seen, 0);
+        gather(id, *raw, seen, 0, TimeMap{});
         return raw;
     }
 
@@ -123,7 +150,7 @@ public:
                 const std::string cp = childPath(n.path, name);
                 for (const Layer* L : n.stack->layers)
                     if (L->spec(cp)) {
-                        kids.push_back({n.stack, cp, n.srcRoot, n.dstRoot, n.depth});
+                        kids.push_back({n.stack, cp, n.srcRoot, n.dstRoot, n.depth, n.time});
                         break;
                     }
             }
@@ -149,14 +176,22 @@ private:
         if (st_.warnings.size() < 64) st_.warnings.push_back(w);
     }
 
-    void gather(const std::string& id, LayerStack& out, std::unordered_set<const Layer*>& seen, int depth) {
+    void gather(const std::string& id, LayerStack& out, std::unordered_set<const Layer*>& seen, int depth,
+                const TimeMap& toRoot) {
         const Layer* L = layer(id);
         if (!L || depth > 32 || !seen.insert(L).second) return;
         out.layers.push_back(L);
+        out.times.push_back(toRoot);
         const Spec* root = L->spec("/");
         const Value* subs = root ? root->get("subLayers") : nullptr;
         if (!subs) return;
-        for (const std::string& s : subs->str) gather(st_.resolver.resolve(L->id, s), out, seen, depth + 1);
+        const Value* offs = root->get("subLayerOffsets");
+        for (std::size_t i = 0; i < subs->str.size(); ++i) {
+            const std::string sid = st_.resolver.resolve(L->id, subs->str[i]);
+            TimeMap m{offs ? offs->number(i * 2, 0.0) : 0.0, offs ? offs->number(i * 2 + 1, 1.0) : 1.0};
+            m.scale *= tcpsOf(L) / tcpsOf(layer(sid));
+            gather(sid, out, seen, depth + 1, toRoot.then(m));
+        }
     }
 
     // A list op field composed across a node's layers, weakest first.
@@ -232,7 +267,7 @@ private:
                 return composed<std::string>(n, field, [](const Value::More& m) -> const ListOp<std::string>& { return m.op; });
             };
             for (const auto& a : pathsOf("inheritPaths"))
-                push(add, {n.stack, a.item, stripVariants(a.item), stagePath, n.depth + 1});
+                push(add, {n.stack, a.item, stripVariants(a.item), stagePath, n.depth + 1, n.time});
 
             std::vector<std::string> sets = tokenList(n, "variantSetNames");
             for (const Layer* L : n.stack->layers)
@@ -246,7 +281,7 @@ private:
                 const std::string vp = n.path + "{" + set + "=" + sel + "}";
                 for (const Layer* L : n.stack->layers)
                     if (L->spec(vp)) {
-                        push(add, {n.stack, vp, n.srcRoot, n.dstRoot, n.depth});
+                        push(add, {n.stack, vp, n.srcRoot, n.dstRoot, n.depth, n.time});
                         break;
                     }
             }
@@ -268,11 +303,23 @@ private:
                         warn("a reference at " + stagePath + " names no prim and its layer has none");
                         continue;
                     }
-                    push(add, {target, prim, stripVariants(prim), stagePath, n.depth + 1});
+                    // Its time: as the layer that authored it has it, moved by
+                    // the arc, rescaled from the target's time codes. An internal
+                    // reference stays in its own stack's time.
+                    TimeMap time = n.time;
+                    TimeMap arc{a.item.offset, a.item.scale};
+                    if (!a.item.asset.empty())
+                        for (std::size_t k = 0; k < n.stack->layers.size(); ++k)
+                            if (n.stack->layers[k]->id == a.anchor) {
+                                time = time.then(n.stack->times[k]);
+                                arc.scale *= tcpsOf(n.stack->layers[k]) / tcpsOf(target->layers[0]);
+                                break;
+                            }
+                    push(add, {target, prim, stripVariants(prim), stagePath, n.depth + 1, time.then(arc)});
                 }
             }
             for (const auto& a : pathsOf("specializes"))
-                push(weakest, {n.stack, a.item, stripVariants(a.item), stagePath, n.depth + 1});
+                push(weakest, {n.stack, a.item, stripVariants(a.item), stagePath, n.depth + 1, n.time});
             nodes.insert(nodes.begin() + static_cast<std::ptrdiff_t>(i) + 1, add.begin(), add.end());
         }
         nodes.insert(nodes.end(), weakest.begin(), weakest.end());
@@ -304,7 +351,10 @@ private:
             for (const Layer* L : n.stack->layers) {
                 const Spec* s = L->spec(n.path);
                 if (!s) continue;
-                if (const Value* v = s->get("typeName"); v && p.typeName.empty()) p.typeName = v->text();
+                if (const Value* v = s->get("typeName"); v && p.typeName.empty()) {
+                    p.typeName  = v->text();
+                    p.typeLayer = L->id;
+                }
                 if (const Value* v = s->get("specifier"); v && p.specifier == "over") p.specifier = v->text();
                 if (const Value* v = s->get("active"); v && !haveActive) { p.active = v->number() != 0; haveActive = true; }
                 if (const Value* v = s->get("instanceable"); v && !haveInst) { p.instanceable = v->number() != 0; haveInst = true; }
@@ -343,7 +393,8 @@ private:
                     }
                 }
             for (const Node& n : nodes)
-                for (const Layer* L : n.stack->layers) {
+                for (std::size_t k = 0; k < n.stack->layers.size(); ++k) {
+                    const Layer* L = n.stack->layers[k];
                     const Spec* s = L->spec(propertyPath(n.path, pn));
                     if (!s) continue;
                     if (s->type == SpecType::Relationship) prop.relationship = true;
@@ -358,7 +409,18 @@ private:
                     if (!d && !ts) continue;
                     haveValue = true;
                     if (d) prop.value = *d;
-                    if (ts) prop.samples = *ts;
+                    if (ts) {
+                        prop.samples = *ts;
+                        // Into the stage's time: a copy, the layer's own samples
+                        // serve every arc that brings it in.
+                        const TimeMap m = n.time.then(k < n.stack->times.size() ? n.stack->times[k] : TimeMap{});
+                        if (prop.samples.more && !m.identity()) {
+                            prop.samples.more = std::make_shared<Value::More>(*prop.samples.more);
+                            auto& smp = prop.samples.more->samples;
+                            for (auto& [t, sv] : smp) t = m(t);
+                            if (m.scale < 0.0) std::reverse(smp.begin(), smp.end());
+                        }
+                    }
                     resolveAssets(prop.value, L->id);
                     if (prop.samples.more)
                         for (auto& [t, sv] : prop.samples.more->samples) resolveAssets(sv, L->id);

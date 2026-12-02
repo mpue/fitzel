@@ -13,9 +13,11 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <fitzel/ui/ImGuiTexture.hpp>
+#include <fitzel/world/Usd.hpp>
 
 #include "Blender.hpp"
 #include "FolderDialog.hpp"
+#include "RigGlb.hpp"
 #include "UiStyle.hpp"
 #include "UserDir.hpp"
 
@@ -77,6 +79,18 @@ RetargetTool::Loaded loadSource(const std::string& file) {
     shrinkForStudio(*md);
     out.model = md;
     if (out.note.empty()) out.note = "read directly";
+    return out;
+}
+
+// A rigged USD file -- Character Creator, iClone, Omniverse -- is given motions
+// as a .glb of its own beside it (RigGlb.hpp): only the figure, no stage. Made
+// the first time it is picked; after that the .glb is the character, its
+// retargeted clips and all, and the USD is left as it was.
+RetargetTool::Loaded makeFromUsd(const std::string& usd) {
+    RetargetTool::Loaded out;
+    std::string err;
+    if (!rigglb::fromUsd(usd, err)) out.error = fileName(usd) + ": " + err;
+    else out.note = "Made " + fileName(rigglb::characterGlbFor(usd)) + " from " + fileName(usd) + ": the figure alone.";
     return out;
 }
 
@@ -170,6 +184,14 @@ void RetargetTool::scanModels() {
             if (!n.empty() && n[0] == '.') it.disable_recursion_pending();
             continue;
         }
+        if (fitzel::isUsdPath(p.string())) {
+            // A USD character until it has its .glb; then the .glb is listed.
+            const std::string glb = rigglb::characterGlbFor(p.generic_string());
+            if (fs::exists(fs::path(glb), ec) || !fitzel::usd::rigged(p.generic_string())) continue;
+            m_models.push_back({p.generic_string(), fs::relative(p, m_modelsFor, ec).generic_string() + "  (makes " +
+                                                        fileName(glb) + ")"});
+            continue;
+        }
         if (lower(p.extension().string()) != ".glb") continue;
         const ModelInfo info = inspect(p.generic_string());
         if (!info.skinned) continue;
@@ -212,9 +234,24 @@ void RetargetTool::openCharacter(const std::string& modelRef) {
     m_recipeDirty = false;
     m_pending = false;
     m_char = Character{};
-    m_char.path = fs::path(model).lexically_normal().generic_string();
+    std::string usd;
+    if (fitzel::isUsdPath(model)) {
+        usd = fs::path(model).lexically_normal().generic_string();
+        m_char.path = rigglb::characterGlbFor(usd);
+    } else {
+        m_char.path = fs::path(model).lexically_normal().generic_string();
+    }
     m_char.loading = true;
-    m_char.job = start([path = m_char.path] { return loadCharacter(path); });
+    std::error_code ec;
+    const bool make = !usd.empty() && !fs::exists(fs::path(m_char.path), ec);
+    m_char.job = start([path = m_char.path, usd, make] {
+        if (!make) return loadCharacter(path);
+        Loaded made = makeFromUsd(usd);
+        if (!made.error.empty()) return made;
+        Loaded got = loadCharacter(path);
+        got.note = made.note;
+        return got;
+    });
     m_sel = -1;
     m_audition.clear();
     m_tx = Transfer();
@@ -245,6 +282,11 @@ void RetargetTool::poll() {
                 m_char.fileClips = inspect(m_char.path).clips;
                 for (const ClipEntry& e : m_char.data.recipe.clips) sourceFor(sourceFile(m_char.path, e.source));
                 if (!m_char.data.recipe.clips.empty()) selectClip(0);
+                if (!m_char.data.note.empty()) {   // a .glb just made from a USD file: list it
+                    m_message = m_char.data.note;
+                    m_messageBad = false;
+                    scanModels();
+                }
             }
             m_txDirty = m_redraw = true;
         }
@@ -709,19 +751,21 @@ void RetargetTool::drawTopBar() {
     const std::string shown = m_char.path.empty() ? std::string("Choose a character...") : fileName(m_char.path);
     if (ImGui::BeginCombo("##character", shown.c_str(), ImGuiComboFlags_HeightLarge)) {
         if (m_models.empty())
-            ui::hint(projectDir().empty() ? "Open a project first." : "No rigged .glb in this project.");
+            ui::hint(projectDir().empty() ? "Open a project first." : "No rigged .glb or USD file in this project.");
         for (const ModelEntry& m : m_models)
             if (ImGui::Selectable(m.name.c_str(), m.path == m_char.path)) openCharacter(m.path);
         ImGui::EndCombo();
     }
-    ImGui::SetItemTooltip("Every .glb with a skeleton in the open project.");
+    ImGui::SetItemTooltip("Every .glb with a skeleton in the open project -- and every USD file with one\n"
+                          "(Character Creator, iClone, Omniverse): picked, it becomes a .glb beside it,\n"
+                          "the figure alone, which then takes the motions.");
     ImGui::SameLine();
     if (ImGui::Button("Use selected", ImVec2(0.0f, 0.0f))) {
         const std::string p = m_d.selectedModel ? m_d.selectedModel() : std::string();
         if (p.empty()) {
             m_message = "Select an object with a character model in the scene first.";
             m_messageBad = true;
-        } else if (!inspect(p).skinned) {
+        } else if (fitzel::isUsdPath(p) ? !fitzel::usd::rigged(p) : !inspect(p).skinned) {
             m_message = fileName(p) + " has no skeleton.";
             m_messageBad = true;
         } else {
