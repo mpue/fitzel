@@ -6,6 +6,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <fitzel/asset/AssetDatabase.hpp>
+#include <fitzel/graphics/RenderTarget.hpp>
 #include <fitzel/rhi/Device.hpp>
 
 #include "Component.hpp"
@@ -13,8 +14,9 @@
 
 namespace {
 
-// Instance layout, in floats: pos(3) size(1) rot(1) colour(4) vel(3).
-constexpr int kStride = 12;
+// Instance layout, in floats: pos(3) size(1) rot(1) colour(4) vel(3) frame(1)
+// mirrored(1).
+constexpr int kStride = ParticleSystem::kStride;
 
 // A small, fast, self-contained RNG. std::mt19937 per emitter per frame is a lot
 // of state for something that only needs to look unordered, and a global one
@@ -56,9 +58,17 @@ bool ParticleSystem::init() {
          {1, 1, 3 * sizeof(float)},      // size
          {2, 1, 4 * sizeof(float)},      // rotation
          {3, 4, 5 * sizeof(float)},      // colour + alpha
-         {4, 3, 9 * sizeof(float)}});    // velocity (for the stretched form)
+         {4, 3, 9 * sizeof(float)},      // velocity (for the stretched form)
+         {5, 1, 12 * sizeof(float)},     // sprite-sheet frame
+         {6, 1, 13 * sizeof(float)}});   // mirrored
     m_ready = true;
     return true;
+}
+
+ParticleSystem::~ParticleSystem() {
+    fitzel::rhi::Device& gpu = fitzel::rhi::device();
+    if (m_depthTex) gpu.destroy(m_depthTex);
+    if (m_depthFbo) gpu.destroy(m_depthFbo);
 }
 
 bool ParticleSystem::speedSource(const std::vector<Entity>& entities,
@@ -135,6 +145,9 @@ void ParticleSystem::update(std::vector<Entity>& entities, float dt,
 
         const int   maxN = std::max(1, static_cast<int>(std::lround(pc->maxCount)));
         const float life = std::max(pc->lifetime, 0.02f);
+        const int   cols = std::clamp(static_cast<int>(std::lround(pc->sheetCols)), 1, 64);
+        const int   rows = std::clamp(static_cast<int>(std::lround(pc->sheetRows)), 1, 64);
+        const int   frames = cols * rows;
         const glm::quat rot = glm::quat(glm::radians(e.rotation));
 
         // Local space means exactly that: positions and velocities are held in
@@ -256,6 +269,18 @@ void ParticleSystem::update(std::vector<Entity>& entities, float dt,
             q.size0 = std::max(0.05f, 1.0f + r.sym() * pc->sizeVar);
             q.rot   = glm::radians(pc->rotation) * r.unit();
             q.spin  = glm::radians(pc->spin);
+            q.phase = r.unit() * 6.28318531f;
+            q.flip  = pc->mirror && (r.next() & 0x100u);
+            if (pc->frameRandom && frames > 1) {
+                // Somewhere it can play its whole life without running off the
+                // end of the sheet -- or anywhere, when a life is longer than
+                // the sheet and it has to wrap anyway.
+                const float span = pc->frameRate > 0.0f
+                    ? static_cast<float>(frames - 1) - q.life0 * pc->frameRate
+                    : 0.0f;
+                q.frame0 = span > 0.0f ? r.unit() * span
+                                       : std::floor(r.unit() * static_cast<float>(frames));
+            }
             pool.parts.push_back(q);
         }
 
@@ -271,6 +296,15 @@ void ParticleSystem::update(std::vector<Entity>& entities, float dt,
         for (Particle& q : pool.parts) {
             q.life -= dt;
             q.vel  += accel * dt;
+            if (pc->turbulence > 0.0f) {
+                // Three slow waves per particle, each at its own phase: a drift
+                // that turns over a second or two, not a jitter.
+                const float a = q.life0 - q.life;
+                q.vel += pc->turbulence * dt *
+                         glm::vec3(std::sin(a * 2.3f + q.phase),
+                                   0.5f * std::sin(a * 3.1f + q.phase * 1.7f),
+                                   std::cos(a * 1.9f + q.phase * 2.3f));
+            }
             q.vel  *= damp;
             q.pos  += q.vel * dt;
             q.rot  += q.spin * dt;
@@ -320,14 +354,26 @@ void ParticleSystem::update(std::vector<Entity>& entities, float dt,
         batch.tex      = tex;
         batch.additive = pc->blend == 1;
         batch.stretch  = pc->stretch;
+        batch.cols     = cols;
+        batch.rows     = rows;
+        batch.aspect   = std::max(pc->aspect, 0.01f);
+        batch.soft     = std::max(pc->soft, 0.0f);
         batch.depth    = 0.0f;
         batch.data.reserve(pool.parts.size() * kStride);
         for (const Particle& q : pool.parts) {
             const float t = glm::clamp(1.0f - q.life / q.life0, 0.0f, 1.0f);
             const glm::vec3 c =
                 glm::mix(pc->colorStart, pc->colorEnd, t) * pc->brightness * glow;
-            const float a = glm::mix(pc->alphaStart, pc->alphaEnd, t);
+            float a = glm::mix(pc->alphaStart, pc->alphaEnd, t);
+            if (pc->fadeIn > 0.0f) a *= glm::smoothstep(0.0f, pc->fadeIn, t);
             const float s = glm::mix(pc->sizeStart, pc->sizeEnd, t) * q.size0;
+            float frame = 0.0f;
+            if (frames > 1) {
+                const float n = static_cast<float>(frames);
+                frame = pc->frameRate > 0.0f
+                    ? std::fmod(q.frame0 + (q.life0 - q.life) * pc->frameRate, n)
+                    : t * (n - 1.0f);
+            }
             // A local pool is lifted into the world here and nowhere else, so the
             // whole simulation above stays in one frame and only the draw has to
             // know about the other. The velocity goes too -- the stretched form
@@ -338,7 +384,8 @@ void ParticleSystem::update(std::vector<Entity>& entities, float dt,
             batch.data.insert(batch.data.end(),
                               {wp.x, wp.y, wp.z, s, q.rot,
                                c.r, c.g, c.b, a,
-                               wv.x, wv.y, wv.z});
+                               wv.x, wv.y, wv.z,
+                               frame, q.flip ? 1.0f : 0.0f});
         }
         m_batches.push_back(std::move(batch));
     }
@@ -370,7 +417,7 @@ float ParticleSystem::wetness(int entityId) const {
     return it == m_wet.end() ? 0.0f : it->second;
 }
 
-void ParticleSystem::draw(const FrameContext& ctx) {
+void ParticleSystem::draw(const FrameContext& ctx, const fitzel::RenderTarget* scene) {
     if (!m_ready || m_batches.empty()) return;
 
     // Back to front. Only alpha batches actually need it -- additive blending is
@@ -385,6 +432,57 @@ void ParticleSystem::draw(const FrameContext& ctx) {
     }
     std::sort(m_batches.begin(), m_batches.end(),
               [](const Batch& a, const Batch& b) { return a.depth > b.depth; });
+    // ...and the particles of an alpha batch among themselves: big smoke sprites
+    // drawn in the order they were born show the far ones over the near ones.
+    for (Batch& b : m_batches) {
+        const std::size_t n = b.data.size() / kStride;
+        if (b.additive || n < 2) continue;
+        std::vector<std::pair<float, std::size_t>> order(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const float* q = &b.data[i * kStride];
+            order[i] = {glm::length(glm::vec3(q[0], q[1], q[2]) - ctx.camPos), i};
+        }
+        std::sort(order.begin(), order.end(),
+                  [](const auto& x, const auto& y) { return x.first > y.first; });
+        std::vector<float> sorted(b.data.size());
+        for (std::size_t i = 0; i < n; ++i)
+            std::copy_n(&b.data[order[i].second * kStride], kStride, &sorted[i * kStride]);
+        b.data.swap(sorted);
+    }
+
+    using fitzel::rhi::BlendFactor;
+    fitzel::rhi::Device& gpu = fitzel::rhi::device();
+
+    // The scene's depth for the soft ones, copied out: the target is being drawn
+    // into and cannot be sampled at the same time.
+    bool soft = false;
+    if (scene && scene->depthTexture())
+        for (const Batch& b : m_batches) soft = soft || b.soft > 0.0f;
+    if (soft) {
+        const int w = scene->width(), h = scene->height();
+        if (!m_depthTex || m_depthW != w || m_depthH != h || m_depthStencil != scene->hasStencil()) {
+            m_depthStencil = scene->hasStencil();
+            fitzel::rhi::TextureDesc d;
+            d.format  = m_depthStencil ? fitzel::rhi::Format::Depth32FStencil8
+                                       : fitzel::rhi::Format::Depth32F;
+            d.width   = w;
+            d.height  = h;
+            d.sampler = fitzel::rhi::SamplerDesc::nearestClamp();
+            const fitzel::rhi::TextureHandle old = m_depthTex;
+            m_depthTex = gpu.createTexture(d);
+            fitzel::rhi::FramebufferDesc fb;
+            fb.depth = fitzel::rhi::Attachment{m_depthTex};
+            if (!m_depthFbo) m_depthFbo = gpu.createFramebuffer(fb);
+            else gpu.setAttachments(m_depthFbo, fb);
+            if (old) gpu.destroy(old);
+            m_depthW = w;
+            m_depthH = h;
+        }
+        const fitzel::rhi::Rect all{0, 0, w, h};
+        gpu.blit(scene->framebuffer(), all, m_depthFbo, all, fitzel::rhi::BlitDepth,
+                 fitzel::rhi::Filter::Nearest);
+        scene->bind();
+    }
 
     const glm::mat4 inv = glm::inverse(ctx.viewProj);
     // The camera's right/up straight out of the view matrix, so the quads face
@@ -393,8 +491,6 @@ void ParticleSystem::draw(const FrameContext& ctx) {
     const glm::vec3 right = glm::normalize(glm::vec3(inv[0]));
     const glm::vec3 up    = glm::normalize(glm::vec3(inv[1]));
 
-    using fitzel::rhi::BlendFactor;
-    fitzel::rhi::Device& gpu = fitzel::rhi::device();
     const bool depthMask = gpu.renderState().depth.write;
     gpu.setBlendEnabled(true);
     gpu.setDepthWrite(false);   // transparent sprites must not erase each other
@@ -405,9 +501,14 @@ void ParticleSystem::draw(const FrameContext& ctx) {
     m_shader.setVec3("uCamPos", ctx.camPos);
     m_shader.setVec3("uCamRight", right);
     m_shader.setVec3("uCamUp", up);
-    m_shader.setVec3("uCamPos", ctx.camPos);
     m_shader.setVec3("uFogColor", ctx.fogColor);
     m_shader.setFloat("uFogDensity", ctx.fogDensity);
+    if (soft) {
+        gpu.bindTexture(1, m_depthTex);
+        m_shader.setInt("uDepth", 1);
+        m_shader.setMat4("uInvViewProjRel", glm::inverse(ctx.viewProjRel));
+        m_shader.setVec2("uTargetSize", glm::vec2(m_depthW, m_depthH));
+    }
 
     for (const Batch& b : m_batches) {
         if (b.data.empty()) continue;
@@ -415,10 +516,14 @@ void ParticleSystem::draw(const FrameContext& ctx) {
                          b.additive ? BlendFactor::One : BlendFactor::OneMinusSrcAlpha);
         m_shader.setInt("uAdditive", b.additive ? 1 : 0);
         m_shader.setFloat("uStretch", b.stretch);
+        m_shader.setVec2("uSheet", glm::vec2(b.cols, b.rows));
+        m_shader.setFloat("uAspect", b.aspect);
+        m_shader.setFloat("uSoft", soft ? b.soft : 0.0f);
         if (b.tex) {
             b.tex->bind(0);
             m_shader.setInt("uTex", 0);
             m_shader.setInt("uHasTex", 1);
+            m_shader.setInt("uBottomUp", b.tex->bottomUp() ? 1 : 0);
         } else {
             m_shader.setInt("uHasTex", 0);
         }

@@ -1271,6 +1271,17 @@ const std::vector<Property>& ParticleComponent::properties() {
         f("Glow at speed", "speedGlowMax", &ParticleComponent::speedGlowMax, 0.0f, 8.0f, "%.2f");
         f("Stretch",    "stretch",    &ParticleComponent::stretch,    0.0f, 1.0f, "%.3f");
         b("Wets objects", "wets",     &ParticleComponent::wets);
+
+        // Sprite sheet
+        f("Sheet columns", "sheetCols", &ParticleComponent::sheetCols, 1.0f, 16.0f, "%.0f");
+        f("Sheet rows",    "sheetRows", &ParticleComponent::sheetRows, 1.0f, 16.0f, "%.0f");
+        f("Frame rate",    "frameRate", &ParticleComponent::frameRate, 0.0f, 60.0f, "%.1f /s");
+        b("Random frame",  "frameRandom", &ParticleComponent::frameRandom);
+        b("Mirror half",   "mirror",    &ParticleComponent::mirror);
+        f("Aspect",        "aspect",    &ParticleComponent::aspect,   0.1f, 4.0f, "%.2f");
+        f("Fade in",       "fadeIn",    &ParticleComponent::fadeIn,   0.0f, 1.0f, "%.2f");
+        f("Soft",          "soft",      &ParticleComponent::soft,     0.0f, 2.0f, "%.2f m");
+        f("Turbulence",    "turbulence", &ParticleComponent::turbulence, 0.0f, 20.0f, "%.2f m/s2");
         return p;
     }();
     return props;

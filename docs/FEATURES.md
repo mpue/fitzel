@@ -737,6 +737,15 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Tropfen, die über die UVs auf der Haut bleiben, auch wenn die Figur sich bewegt. Ein
   Emitter mit „Wets objects“ (die Dusche) macht ein Objekt mit „Gets wet“ nass, solange
   sein Wasser in dessen Box fällt; danach trocknet es über die eingestellte Zeit.
+- **Partikel aus Filmmaterial**: Das Sprite eines Emitters kann ein Bilderbogen sein
+  (Spalten × Zeilen, Bilder pro Sekunde oder einmal über die Lebensdauer, benachbarte
+  Bilder überblendet) – so werden Feuer und Rauch, vor Schwarz gefilmt, zu Partikeln.
+  Dazu ein zufälliges Startbild (so gewählt, dass die Folge nicht mitten im Leben
+  zurückspringt), jedes zweite gespiegelt, das Seitenverhältnis des Quads, Einblenden,
+  weiche Partikel (sie blenden vor der Szene dahinter aus, statt hart in Glut und Wände
+  zu schneiden) und Turbulenz für Funken, die nicht geradeaus steigen. Rauch (Alpha)
+  wird innerhalb eines Emitters von hinten nach vorn gezeichnet. Beispiel: die
+  Feuertonne auf dem Schrottplatz von FIGHT CLUB.
 - **Objekte mit Lebensdauer**: `game.spawn{…, lifetime = s}`, `game.spawnPrefab(…, s)` und
   `game.destroy(id, s)` räumen Hülsen, Funken und Trümmer selbst weg; ein Stoß direkt nach
   dem Spawn erreicht das neue Objekt (C#: `SpawnInfo.Lifetime`, `e.Destroy(seconds)`).

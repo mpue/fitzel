@@ -909,6 +909,33 @@ public:
     // particles while they fall inside its box (a shower on a figure).
     bool      wets       = false;
 
+    // --- Sprite sheet ----------------------------------------------------------
+    // A sprite laid out as columns x rows of frames, read left to right and top
+    // to bottom: a flipbook. Filmed fire or smoke on black, cut into frames, is
+    // what makes a flame read as a flame -- a soft dot cannot, however many of
+    // them there are. Neighbouring frames are blended, so 24 frames a second of
+    // footage plays smoothly at any frame rate. 1 x 1 is a plain sprite.
+    float     sheetCols  = 1.0f;      // whole numbers carried as floats (see burst)
+    float     sheetRows  = 1.0f;
+    // Frames a second; 0 plays the whole sheet once over a particle's life.
+    float     frameRate  = 0.0f;
+    // Start each particle somewhere else in the sheet -- where it still has its
+    // whole life to play before the sheet runs out, so a sequence that does not
+    // loop never jumps back to its first frame in front of the camera.
+    bool      frameRandom = false;
+    bool      mirror     = false;     // mirror every other particle left to right
+    float     aspect     = 1.0f;      // the quad's width over its height
+    // Fraction of a particle's life over which it fades in from nothing: a big
+    // flame or smoke sprite that appears at full strength pops.
+    float     fadeIn     = 0.0f;
+    // Metres over which a particle fades out where the scene stands just behind
+    // it, so a flame meets the coals it burns on and smoke the wall it drifts
+    // along without the hard line a flat quad cuts through them. 0 = off.
+    float     soft       = 0.0f;
+    // A wandering push in m/s^2, different for every particle: embers that rise
+    // in straight lines read as a fountain.
+    float     turbulence = 0.0f;
+
     std::unique_ptr<ComponentBase> clone() const override {
         return std::make_unique<ParticleComponent>(*this);
     }

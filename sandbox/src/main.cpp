@@ -19147,7 +19147,7 @@ static int appMain(int argc, char** argv) {
             // Updated HERE, next to the draw, so a paused editor still shows the
             // effect it is being tuned against.
             particles.update(entities, dt, assetDb);
-            particles.draw(gctx);
+            particles.draw(gctx, &hdrRT);   // its depth, for the soft ones
 
             // --- Pollen and dust in the light, additive into HDR ---------------
             if (shadeFull && motesOn)
