@@ -1774,6 +1774,8 @@ const std::vector<Property>& WetComponent::properties() {
         p.push_back(std::move(b));
         addFloat("Soak time", "soakTime", &WetComponent::soakTime, 0.2f, 60.0f, "%.1f s");
         addFloat("Dry time", "dryTime", &WetComponent::dryTime, 1.0f, 600.0f, "%.0f s");
+        addFloat("Rain rings", "rainRings", &WetComponent::rainRings, 0.0f, 6.0f, "%.2f");
+        addFloat("Wet reflection", "wetReflect", &WetComponent::wetReflect, 0.0f, 1.0f, "%.2f");
         return p;
     }();
     return props;

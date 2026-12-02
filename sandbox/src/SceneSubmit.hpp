@@ -111,6 +111,13 @@ struct Context {
     // viewport shows the objects' icons (overlay::icons): the icon says the same
     // as a picture, and a lamp-sized box on every light only hides what it lights.
     bool lightMarkers = true;
+    // Rain on everything that carries a Wet component -- a pavement, a yard, a
+    // car park built of objects: the drops the roads have (lit.frag rainRings),
+    // how hard they ring (the weather's standing water), how many fall, and the
+    // clock they run on. 0: dry, and no copy of a material is made for it.
+    float  rainRings   = 0.0f;
+    float  rainDensity = 0.0f;
+    double time        = 0.0;
     // Custom shaders (CustomShader.hpp): a material naming one is drawn with its
     // program and its parameters, the rest with `lit`. Unset: every material is
     // drawn with `lit`. `shaderTexture` resolves a parameter's texture.

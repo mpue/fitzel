@@ -1955,6 +1955,12 @@ public:
     bool  getsWet = true;    // soaks up water from emitters that wet
     float soakTime = 4.0f;   // seconds under a full shower to be wet through
     float dryTime  = 90.0f;  // seconds to dry from wet through
+    // In the weather's rain, as a road takes it (lit.frag): how hard the drops
+    // ring on it, and how much its wet film mirrors the probe. The mirror is 0
+    // unless asked for -- only what should shine like a wet road should; a whole
+    // scene mirroring in the rain reads as varnish (see lit.frag, uWetReflect).
+    float rainRings  = 1.0f;
+    float wetReflect = 0.0f;
 
     std::unique_ptr<ComponentBase> clone() const override {
         return std::make_unique<WetComponent>(*this);

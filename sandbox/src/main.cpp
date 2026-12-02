@@ -17803,7 +17803,7 @@ static int appMain(int argc, char** argv) {
             // The water on the panes, stepped before they are drawn.
             glassDrops.update(entities, dt, fsQuad, assetDb);
             scenesubmit::Scratch submitScratch;
-            scenesubmit::submit({entities, materials, document, models, meshCache,
+            scenesubmit::Context submitCtx{entities, materials, document, models, meshCache,
                                  lit, renderer,
                                  carCube, rampMesh, cylMesh, sphereMesh, planeMesh,
                                  composeModel, roadWetness, playMode || playerMode,
@@ -17820,10 +17820,14 @@ static int appMain(int argc, char** argv) {
                                      return it->second.first;
                                  },
                                  [&](int id) { return woundBook.of(id); },
-                                 /*lightMarkers=*/!showIcons,
-                                 // Custom shaders: their programs and textures.
-                                 &shaderLib, shaderTexture},
-                                submitScratch);
+                                 /*lightMarkers=*/!showIcons};
+            // The drops the roads ring with, on every object with a Wet component.
+            submitCtx.rainRings   = ringWeather;
+            submitCtx.rainDensity = rainDensity;
+            submitCtx.time        = now;
+            submitCtx.shaders       = &shaderLib;
+            submitCtx.shaderTexture = shaderTexture;
+            scenesubmit::submit(submitCtx, submitScratch);
             // ...and the holes scripts threw, in the same frame's materials.
             decalSys.submitThrown(renderer, submitScratch.gpuMats, materials, document, entities,
                                   decalDissolve);
@@ -18531,6 +18535,15 @@ static int appMain(int argc, char** argv) {
             // that was never rendered at all. This is what makes rain and the
             // road's Wet-reflection slider cost a cubemap render; with that
             // slider at 0, or a dry road, nothing here is paid for.
+            // ...and an object whose Wet component mirrors (a pavement, a yard) does
+            // the same once it is wet.
+            if (!anyWetMirror && roadWetness > 0.02f)
+                for (const Entity& e : entities)
+                    if (const auto* w = e.components.get<WetComponent>();
+                        w && w->wetReflect > 0.001f && e.activeInHierarchy) {
+                        anyWetMirror = true;
+                        break;
+                    }
             wantProbe = (wantProbe || anyWetMirror) && postLook.envProbeEnabled;
             renderer.setEnvProbeEnabled(postLook.envProbeEnabled);
             if (wantProbe) {
