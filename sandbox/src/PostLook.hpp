@@ -26,6 +26,9 @@ struct PostLook {
     // The comic look (composite.frag comic()): ink lines, cel bands, dot
     // screen. An experiment, so off unless a scene or a script asks for it.
     bool comicOn      = false;
+    // Tilt-shift (tiltshift.frag): a sharp band, the rest blurred, toy
+    // colours -- the miniature look. Off unless a scene or a script asks.
+    bool tiltOn       = false;
 
     float bloomIntensity = 0.35f;
     float rayIntensity   = 0.5f;
@@ -97,6 +100,12 @@ struct PostLook {
     float comicLine     = 2.0f;   // ink width, pixels at 1080 lines
     float comicDetail   = 0.35f;  // lines from colour edges as well as shape
     float comicHalftone = 0.5f;   // dot screen in the shadows
+    float tiltBlur      = 14.0f;  // blur radius away from the band, pixels at 1080 lines
+    float tiltCenter    = 0.5f;   // the band's middle, 0 bottom .. 1 top of the picture
+    float tiltAngle     = 0.0f;   // the band turned, degrees
+    float tiltWidth     = 0.1f;   // half the sharp band, picture heights
+    float tiltFalloff   = 0.25f;  // from sharp to fully blurred, picture heights
+    float tiltColour    = 0.35f;  // 0 .. 1: saturation and contrast of a model
     float autoMinEv    = -1.5f;
     float autoMaxEv    = 2.5f;
     float adaptSpeed   = 1.5f;
@@ -115,6 +124,7 @@ struct PostLook {
         r.lensOn       = effects && lensOn;
         r.motionBlurOn = effects && motionBlurOn;
         r.comicOn      = effects && comicOn;
+        r.tiltOn       = effects && tiltOn;
         if (!r.gradeOn) {
             r.hueShift = 0.0f;  r.saturation = 1.0f; r.valueGain = 1.0f;
             r.warmth   = 0.0f;  r.contrast   = 0.0f;

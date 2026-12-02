@@ -30,6 +30,15 @@ float halfToFloat(std::uint16_t h) {
                                         static_cast<int>(exp) - 25);
     return sign ? -v : v;
 }
+
+// The tilt-shift band (tiltshift.glsl), for both shaders that read it.
+void setTiltBand(fitzel::Shader& s, const PostChain::Params& p) {
+    const float a = glm::radians(p.tiltAngle);
+    s.setFloat("uTiltCenter", p.tiltCenter);
+    s.setVec2("uTiltNormal", {-std::sin(a), std::cos(a)});
+    s.setFloat("uTiltWidth", std::max(p.tiltWidth, 0.0f));
+    s.setFloat("uTiltFalloff", std::max(p.tiltFalloff, 0.0f));
+}
 }
 
 bool PostChain::init() {
@@ -45,6 +54,7 @@ bool PostChain::init() {
         {&m_fxaa,       "assets/shaders/fxaa.frag",       "fxaa"},
         {&m_meter,      "assets/shaders/meter.frag",      "exposure meter"},
         {&m_taa,        "assets/shaders/taa.frag",        "taa resolve"},
+        {&m_tiltShift,  "assets/shaders/tiltshift.frag",  "tilt-shift"},
     };
     for (const Load& l : loads) {
         *l.dst = fitzel::Shader::fromFiles(kVert, l.frag);
@@ -319,6 +329,33 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
         readBackMeter(p);
     }
 
+    // --- Tilt-shift: the picture blurred away from a sharp band, across and
+    //     then down (tiltshift.frag). Only what the composite reads is blurred:
+    //     bloom and the meter above took the sharp picture, and the history
+    //     the reflections trace through stays sharp too. ----------------------
+    const fitzel::RenderTarget* lensed = scene;
+    if (p.tiltBlur > 0.0f) {
+        if (m_tiltRT[0].width() != m_w || m_tiltRT[0].height() != m_h) {
+            using RT = fitzel::RenderTarget;
+            m_tiltRT[0] = RT(m_w, m_h, RT::Format::RGBA16F);
+            m_tiltRT[1] = RT(m_w, m_h, RT::Format::RGBA16F);
+        }
+        m_tiltShift.bind();
+        m_tiltShift.setInt("uSrc", 0);
+        m_tiltShift.setVec2("uTexel", {1.0f / m_w, 1.0f / m_h});
+        m_tiltShift.setFloat("uTiltBlur", p.tiltBlur);
+        setTiltBand(m_tiltShift, p);
+        m_tiltRT[0].bind();
+        scene->bindColorTexture(0);
+        m_tiltShift.setVec2("uDir", {1.0f, 0.0f});
+        fsQuad.draw();
+        m_tiltRT[1].bind();
+        m_tiltRT[0].bindColorTexture(0);
+        m_tiltShift.setVec2("uDir", {0.0f, 1.0f});
+        fsQuad.draw();
+        lensed = &m_tiltRT[1];
+    }
+
     // --- Composite: bloom + god rays + lens flare + tonemap -----------------
     // Project the sun to screen space for the rays/flare.
     const glm::vec4 sunClip = p.viewProj * glm::vec4(p.camPos + p.sunDir * 3000.0f, 1.0f);
@@ -338,7 +375,7 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     gpu.setDepthWrite(false);
     gpu.setCullEnabled(false);
     m_composite.bind();
-    scene->bindColorTexture(0);   m_composite.setInt("uHdr", 0);
+    lensed->bindColorTexture(0);  m_composite.setInt("uHdr", 0);
     hdr.bindDepthTexture(1);   m_composite.setInt("uDepth", 1);
     m_composite.setFloat("uNear", p.nearPlane);
     m_composite.setFloat("uFar", p.farPlane);
@@ -375,6 +412,9 @@ void PostChain::run(const fitzel::RenderTarget& hdr, const Params& p,
     m_composite.setFloat("uComicHalftone", p.comicHalftone);
     // The depth under the comic's ink was drawn at the jittered point.
     m_composite.setVec2("uComicJitter", p.taa ? p.jitterUV : glm::vec2(0.0f));
+    m_composite.setFloat("uTiltShift", p.tiltBlur > 0.0f ? 1.0f : 0.0f);
+    m_composite.setFloat("uTiltColour", p.tiltColour);
+    setTiltBand(m_composite, p);
     // The shader hashes it as an integer (pcg3d), so any count will do.
     m_composite.setInt("uFrame", static_cast<int>(p.frame & 0x7fffffffu));
     m_adapt[m_adaptCur].bindColorTexture(4);

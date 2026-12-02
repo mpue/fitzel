@@ -223,6 +223,15 @@ namespace Fitzel
         /// <summary>The view's own depth of field again.</summary>
         public static void ResetFocus() => Call("game", "setFocus");
 
+        /// <summary>The tilt-shift miniature look on or off for this Play.</summary>
+        public static void SetTiltShift(bool on) => Call("game", "setTiltShift", on);
+
+        /// <summary>The tilt-shift look with its sharp band at `position` (0 bottom .. 1 top of the picture).</summary>
+        public static void SetTiltShift(bool on, float position) => Call("game", "setTiltShift", on, position);
+
+        /// <summary>The scene's own tilt-shift setting again.</summary>
+        public static void ResetTiltShift() => Call("game", "setTiltShift");
+
         /// <summary>
         /// Frame the orbit camera differently for this frame (aiming over the shoulder):
         /// weight 0..1, distance from the pivot, pivot side/up offsets, field of view (0 = keep).

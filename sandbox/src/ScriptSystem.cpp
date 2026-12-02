@@ -203,6 +203,30 @@ ScriptMaterialEdit readMaterialEdit(lua_State* L, int t) {
     ed.texture          = optStr(L, t, "texture");
     ed.normalMap        = optStr(L, t, "normalMap");
     ed.emissionMap      = optStr(L, t, "emissionMap");
+    // shaderValues = { uGlow = 2, uTint = {1, 0.5, 0.2} }: the custom shader's parameters.
+    lua_getfield(L, t, "shaderValues");
+    if (lua_istable(L, -1)) {
+        const int sv = lua_gettop(L);
+        lua_pushnil(L);
+        while (lua_next(L, sv) != 0) {
+            if (lua_type(L, -2) == LUA_TSTRING) {
+                const std::string key = lua_tostring(L, -2);
+                if (lua_type(L, -1) == LUA_TNUMBER) {
+                    ed.shaderValues[key] = glm::vec4(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 0.0f, 0.0f);
+                } else if (lua_istable(L, -1)) {
+                    glm::vec4 v(0.0f);
+                    for (int i = 0; i < 4; ++i) {
+                        lua_rawgeti(L, -1, i + 1);
+                        if (lua_isnumber(L, -1)) v[i] = static_cast<float>(lua_tonumber(L, -1));
+                        lua_pop(L, 1);
+                    }
+                    ed.shaderValues[key] = v;
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
     return ed;
 }
 
@@ -2567,6 +2591,52 @@ int l_setComic(lua_State* L) {
     if (h && h->setComic) h->setComic(mode);
     return 0;
 }
+// game.setTiltShift(true / false [, position]) -- or game.setTiltShift() for the
+// scene's own look again. position 0 puts the sharp band at the bottom of the
+// picture, 1 at the top.
+int l_setTiltShift(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const int mode = lua_isnoneornil(L, 1) ? -1 : (lua_toboolean(L, 1) ? 1 : 0);
+    const float center = lua_isnoneornil(L, 2)
+        ? -1.0f : std::clamp(static_cast<float>(luaL_checknumber(L, 2)), 0.0f, 1.0f);
+    if (h && h->setTiltShift) h->setTiltShift(mode, center);
+    return 0;
+}
+// game.postShader(name, { uFlash = 0.5, uTint = {1, 0.5, 0.2}, enabled = true })
+// -- parameters of a post shader in the scene's stack, for this Play; true when
+// the stack has a shader of that name. Values not given keep what they were.
+int l_postShader(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const std::string name = luaL_checkstring(L, 1);
+    std::map<std::string, glm::vec4> values;
+    int enabled = -1;
+    if (lua_istable(L, 2)) {
+        lua_pushnil(L);
+        while (lua_next(L, 2) != 0) {
+            if (lua_type(L, -2) == LUA_TSTRING) {
+                const std::string key = lua_tostring(L, -2);
+                if (key == "enabled") {
+                    enabled = lua_toboolean(L, -1) ? 1 : 0;
+                } else if (lua_type(L, -1) == LUA_TNUMBER) {
+                    values[key] = glm::vec4(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 0.0f, 0.0f);
+                } else if (lua_type(L, -1) == LUA_TBOOLEAN) {
+                    values[key] = glm::vec4(lua_toboolean(L, -1) ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+                } else if (lua_istable(L, -1)) {
+                    glm::vec4 v(0.0f);
+                    for (int i = 0; i < 4; ++i) {
+                        lua_rawgeti(L, -1, i + 1);
+                        if (lua_isnumber(L, -1)) v[i] = static_cast<float>(lua_tonumber(L, -1));
+                        lua_pop(L, 1);
+                    }
+                    values[key] = v;
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pushboolean(L, h && h->postShader && h->postShader(name, values, enabled));
+    return 1;
+}
 // game.lensSplash{ x, y, size, aspect, angle, amount, image, dry, drops } -- see ScriptHost.
 int l_lensSplash(lua_State* L) {
     ScriptHost* h = hostOf(L);
@@ -2801,6 +2871,8 @@ void ScriptSystem::installApi() {
     fn("setStageWorld", l_setStageWorld);
     fn("setFocus", l_setFocus);
     fn("setComic", l_setComic);
+    fn("setTiltShift", l_setTiltShift);
+    fn("postShader", l_postShader);
     fn("lensSplash", l_lensSplash);  fn("lensClear", l_lensClear);
     fn("lensWipe", l_lensWipe);
     fn("lensColor", l_lensColor);

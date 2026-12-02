@@ -133,6 +133,7 @@ void applyEdit(AssetDatabase& db, MaterialDef& m, const ScriptMaterialEdit& ed) 
     if (ed.doubleSided)      m.doubleSided      = *ed.doubleSided;
     if (ed.emission)         m.emission         = *ed.emission;
     if (ed.emissionStrength) m.emissionStrength = glm::max(*ed.emissionStrength, 0.0f);
+    for (const auto& [k, v] : ed.shaderValues) m.shaderValues.num[k] = v;
 
     auto slot = [&](const std::optional<std::string>& ref,
                     std::shared_ptr<fitzel::Texture>& tex, AssetId& texId) {

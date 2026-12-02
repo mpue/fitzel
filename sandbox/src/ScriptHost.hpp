@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -105,6 +106,9 @@ struct ScriptMaterialEdit {
     std::optional<std::string> texture;
     std::optional<std::string> normalMap;
     std::optional<std::string> emissionMap;
+    // The material's custom shader parameters, by uniform name (a number fills
+    // x); the ones not named keep their values. Empty: none touched.
+    std::map<std::string, glm::vec4> shaderValues;
 };
 
 // What a script can change on a Light component (game.setLight).
@@ -329,6 +333,15 @@ struct ScriptHost {
     std::function<void(float nearM, float farM)> setFocus;
     // The comic look for this Play: 1 on, 0 off, -1 the scene's own setting.
     std::function<void(int)>       setComic;
+    // The tilt-shift look the same way, and where its sharp band sits (0 the
+    // bottom of the picture .. 1 the top; < 0 the scene's own).
+    std::function<void(int, float)> setTiltShift;
+    // A post shader of the scene's stack (by its name), for this Play: its
+    // parameters by uniform name (a number fills x, a table x..w) and whether it
+    // runs (`enabled` -1 leaves the scene's switch). False when the scene's
+    // stack holds no shader of that name.
+    std::function<bool(const std::string& shader, const std::map<std::string, glm::vec4>& values,
+                       int enabled)> postShader;
     // Liquid on the camera lens (LensDrops): a splash stamped from an image, its
     // drops running down; clear wipes it; colour sets how the liquid absorbs
     // per channel and what it dries to.

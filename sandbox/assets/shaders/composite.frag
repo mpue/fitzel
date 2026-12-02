@@ -51,6 +51,11 @@ uniform float uComicDetail;     // 0 .. 1: lines from colour edges, not only sha
 uniform float uComicHalftone;   // 0 .. 1: printed dots in the shadows
 uniform vec2  uComicJitter;     // TAA's offset this frame, in UV (0 without TAA)
 
+// Tilt-shift (tiltshift.frag blurred uHdr before this pass). uTiltShift 0 = off.
+uniform float uTiltShift;       // 1 while the blur ran
+uniform float uTiltColour;      // 0 .. 1: the toy colours of a miniature
+#include "tiltshift.glsl"
+
 // Integer hash (PCG3D, Jarzynski & Olano 2020) for the dither and the grain.
 // It used to be fract(sin(dot(pixel, k)) * 43758): with pixel coordinates the
 // sine's argument runs to 1e5 radians, where fp32 has no randomness left, and
@@ -309,6 +314,10 @@ float comicDepth(vec2 uv) { return linearDepth(uv + uComicJitter); }
 float comicLogLuma(vec2 uv) { return log2(luma(texture(uHdr, uv).rgb) + 0.02); }
 
 vec3 comic(vec3 col, vec2 uv) {
+    // How far the tilt-shift blurred this pixel: the ink is drawn from the
+    // sharp depth, and the band seams of a blur are contour lines, not shading.
+    float blurred = uTiltShift > 0.0 ? tiltCoc(uv) : 0.0;
+
     // line width in pixels of THIS picture, so the ink is as thick at 4K as at 1080p
     float res = max(1.0, 1.0 / (uTexel.y * 1080.0));
     vec2  o   = uTexel * uComicLine * res;
@@ -352,7 +361,8 @@ vec3 comic(vec3 col, vec2 uv) {
     float ls = l * exp2(lh - lh0);               // this pixel's brightness, smoothed
     float n  = max(uComicLevels, 2.0);
     float fb = ls * n;
-    float q  = (floor(fb) + smoothstep(0.40, 0.60, fract(fb))) / n;
+    float seam = 0.1 + 0.4 * blurred;            // fully blurred: no steps at all
+    float q  = (floor(fb) + smoothstep(0.5 - seam, 0.5 + seam, fract(fb))) / n;
     vec3  cel = col * (max(q, 0.03) / max(ls, 1e-3));
     cel = mix(col, clamp(cel, 0.0, 1.0), 0.9);
     float lc = luma(cel);
@@ -369,8 +379,21 @@ vec3 comic(vec3 col, vec2 uv) {
         cel *= 1.0 - dotv * 0.75 * uComicHalftone;
     }
 
+    // gone as soon as the blur is wider than a stroke (a third of the way out)
+    ink *= 1.0 - smoothstep(0.0, 0.3, blurred);
     cel = mix(cel, vec3(0.02, 0.015, 0.025), clamp(ink, 0.0, 1.0) * 0.95);
     return mix(col, cel, clamp(uComic, 0.0, 1.0));
+}
+
+// --- Tilt-shift colours ---------------------------------------------------------
+// A model railway is painted: louder colours and more contrast than the world
+// it copies, which is half of why a tilt-shift photograph reads as a miniature.
+// Saturation, then an S-curve around mid grey (smoothstep's), on the graded
+// display values.
+vec3 toyColours(vec3 c, float k) {
+    c = mix(vec3(luma(c)), c, 1.0 + 0.8 * k);
+    c = clamp(c, 0.0, 1.0);
+    return mix(c, c * c * (3.0 - 2.0 * c), 0.6 * k);
 }
 
 void main() {
@@ -436,6 +459,7 @@ void main() {
 
     col = tonemapCurve(col * uExposure * autoExposure());
     col = colorGrade(col);
+    if (uTiltColour > 0.0) col = toyColours(col, uTiltColour);
     if (uComic > 0.0) col = comic(col, uv);
 
     // Lens vignette: the natural fall-off of light towards the corners of a

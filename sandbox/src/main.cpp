@@ -4416,6 +4416,9 @@ static int appMain(int argc, char** argv) {
         addF("comicStrength", postLook.comicStrength);  addF("comicLevels", postLook.comicLevels);
         addF("comicLine", postLook.comicLine);          addF("comicDetail", postLook.comicDetail);
         addF("comicHalftone", postLook.comicHalftone);
+        addF("tiltBlur", postLook.tiltBlur);            addF("tiltCenter", postLook.tiltCenter);
+        addF("tiltAngle", postLook.tiltAngle);          addF("tiltWidth", postLook.tiltWidth);
+        addF("tiltFalloff", postLook.tiltFalloff);      addF("tiltColour", postLook.tiltColour);
         // Off when the scene says nothing: the look is not carried over from
         // whichever scene was open before.
         tunables.push_back({"postComic",
@@ -4423,6 +4426,12 @@ static int appMain(int argc, char** argv) {
             [&](const nlohmann::json& j){
                 const auto it = j.find("postComic");
                 postLook.comicOn = it != j.end() && it->is_boolean() && it->get<bool>();
+            }});
+        tunables.push_back({"postTiltShift",
+            [&](nlohmann::json& j){ j["postTiltShift"] = postLook.tiltOn; },
+            [&](const nlohmann::json& j){
+                const auto it = j.find("postTiltShift");
+                postLook.tiltOn = it != j.end() && it->is_boolean() && it->get<bool>();
             }});
         // The post sections' switches. By hand, like startMode below: a scene
         // saved before they existed has to come up with the section ON, not with
@@ -7276,6 +7285,17 @@ static int appMain(int argc, char** argv) {
         float     scriptFocusNear = 0.0f, scriptFocusFar = 0.0f;
         // game.setComic: 1 on, 0 off, -1 the scene's own look.
         int       scriptComic = -1;
+        // game.setTiltShift: the same, and where the band sits (< 0 the scene's).
+        int       scriptTilt = -1;
+        float     scriptTiltCenter = -1.0f;
+        // game.postShader: per shader of the scene's stack (by its name, lower
+        // case), the values a script gave its parameters and its own switch
+        // (-1 the scene's), for this Play.
+        struct ScriptPost {
+            std::map<std::string, glm::vec4> num;
+            int enabled = -1;
+        };
+        std::map<std::string, ScriptPost> scriptPost;
         // A script placed the camera this Play (game.setCameraPos): it owns the
         // eye, and the walking player leaves it alone until Play ends.
         bool      scriptOwnsEye = false;
@@ -8335,6 +8355,27 @@ static int appMain(int argc, char** argv) {
             scriptFocusNear = std::max(0.0f, nearM);
         };
         host.setComic = [&](int mode) { scriptComic = mode; };
+        host.postShader = [&](const std::string& name, const std::map<std::string, glm::vec4>& values,
+                              int enabled) {
+            auto lower = [](std::string x) {
+                for (char& c : x) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return x;
+            };
+            const std::string want = lower(name);
+            for (const PostShaderEntry& e : postShaders) {
+                const customshader::Library::Entry* en = shaderLib.find(e.shader);
+                if (!en || lower(en->asset.name) != want) continue;
+                ScriptPost& sp = scriptPost[want];
+                for (const auto& [k, v] : values) sp.num[k] = v;
+                if (enabled >= 0) sp.enabled = enabled;
+                return true;
+            }
+            return false;
+        };
+        host.setTiltShift = [&](int mode, float center) {
+            scriptTilt       = mode;
+            scriptTiltCenter = center;
+        };
         host.lensSplash = [&](const ScriptHost::LensSplash& s) {
             LensSplash l;
             l.pos = {s.x, s.y};
@@ -9019,6 +9060,9 @@ static int appMain(int argc, char** argv) {
             scriptCamFov   = 0.0f;
             scriptFocusFar = 0.0f;
             scriptComic    = -1;
+            scriptTilt     = -1;
+            scriptPost.clear();
+            scriptTiltCenter = -1.0f;
             scriptOwnsEye  = false;
             scriptCursorFree = false;
             // game.saveData keeps a game's saves under its project's name.
@@ -9499,6 +9543,9 @@ static int appMain(int argc, char** argv) {
             scriptCamFov     = 0.0f;
             scriptFocusFar   = 0.0f;
             scriptComic      = -1;
+            scriptTilt       = -1;
+            scriptPost.clear();
+            scriptTiltCenter = -1.0f;
             scriptOwnsEye    = false;
             scriptCursorFree = false;
             entityEditMode = playPrevEdit;
@@ -19498,6 +19545,23 @@ static int appMain(int argc, char** argv) {
                     pp.comicDetail   = frameLook.comicDetail;
                     pp.comicHalftone = frameLook.comicHalftone;
                 }
+                {
+                    bool tiltOn = frameLook.tiltOn;
+                    if (playMode && scriptTilt >= 0) tiltOn = scriptTilt > 0;
+                    if (tiltOn) {
+                        pp.tiltBlur    = frameLook.tiltBlur;
+                        pp.tiltCenter  = (playMode && scriptTiltCenter >= 0.0f)
+                                             ? scriptTiltCenter : frameLook.tiltCenter;
+                        pp.tiltAngle   = frameLook.tiltAngle;
+                        pp.tiltWidth   = frameLook.tiltWidth;
+                        pp.tiltFalloff = frameLook.tiltFalloff;
+                        pp.tiltColour  = frameLook.tiltColour;
+                        // The tilted lens IS this view's depth of field: a
+                        // distance blur on top would soften the band itself
+                        // once the camera stands high enough to look like one.
+                        pp.dofMax = 0.0f;
+                    }
+                }
                 pp.frame        = taaFrame;
                 pp.autoExposure = frameLook.autoExposure;
                 pp.autoMinEv    = frameLook.autoMinEv;
@@ -19553,16 +19617,32 @@ static int appMain(int argc, char** argv) {
                 {
                     static std::vector<std::shared_ptr<Texture>> postShaderTex;
                     postShaderTex.clear();
+                    // The scene's values with a script's laid over them (game.postShader);
+                    // reserved up front, the passes point into it until post.run.
+                    static std::vector<customshader::Values> scriptedVals;
+                    scriptedVals.clear();
+                    scriptedVals.reserve(postShaders.size());
                     std::vector<PostChain::UserPass> passes;
                     const bool paneFx = shadeFull && (xt ? xPostFx : (playMode || firstPostFx));
                     for (const PostShaderEntry& e : postShaders) {
-                        const customshader::Library::Entry* en = paneFx && e.enabled ? shaderLib.find(e.shader)
-                                                                                     : nullptr;
-                        if (!en || !en->ok() || en->asset.kind != customshader::Kind::Post) continue;
+                        const customshader::Library::Entry* en = paneFx ? shaderLib.find(e.shader) : nullptr;
+                        const ScriptPost* sp = nullptr;
+                        if (en && playMode && !scriptPost.empty()) {
+                            std::string n = en->asset.name;
+                            for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                            if (const auto it = scriptPost.find(n); it != scriptPost.end()) sp = &it->second;
+                        }
+                        const bool on = sp && sp->enabled >= 0 ? sp->enabled > 0 : e.enabled;
+                        if (!on || !en || !en->ok() || en->asset.kind != customshader::Kind::Post) continue;
                         PostChain::UserPass up;
                         up.program = en->program.get();
                         up.display = en->asset.stage == customshader::PostStage::Display;
                         const customshader::Values* vals = &e.values;
+                        if (sp && !sp->num.empty()) {
+                            scriptedVals.push_back(e.values);
+                            for (const auto& [k, v] : sp->num) scriptedVals.back().num[k] = v;
+                            vals = &scriptedVals.back();
+                        }
                         up.params = [&, en, vals](const Shader& s) {
                             customshader::Library::applyToProgram(*en, *vals, s,
                                 customshader::kPostFirstTextureUnit, shaderTexture, postShaderTex);

@@ -394,6 +394,38 @@ void drawPostPanel(const PostPanelState& s) {
             }
         }
 
+        if (postSection("Tilt-shift", &look.tiltOn)) {
+            ImGui::BeginDisabled(!look.tiltOn);
+            ImGui::SliderFloat("Blur##tilt", &look.tiltBlur, 0.0f, 40.0f, "%.0f px");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("How soft the picture gets away from the band.");
+            ImGui::SliderFloat("Position", &look.tiltCenter, 0.0f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Where the sharp band sits: 0 at the bottom of\n"
+                                  "the picture, 1 at the top.");
+            ImGui::SliderFloat("Width",    &look.tiltWidth, 0.0f, 0.5f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Half the sharp band, in picture heights.");
+            ImGui::SliderFloat("Falloff",  &look.tiltFalloff, 0.02f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("How far past the band the blur takes to\n"
+                                  "reach its full width.");
+            ImGui::SliderFloat("Angle",    &look.tiltAngle, -90.0f, 90.0f, "%.0f deg");
+            ImGui::SliderFloat("Toy colours", &look.tiltColour, 0.0f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Louder colours and more contrast, as a model\n"
+                                  "is painted.");
+            ui::hint("Looks like a miniature from high up, looking down.\n"
+                     "Takes the place of the depth of field while on.\n"
+                     "A script can switch it with game.setTiltShift(on).");
+            ImGui::EndDisabled();
+            if (resetButton("tilt")) {
+                look.tiltBlur  = def.tiltBlur;  look.tiltCenter  = def.tiltCenter;
+                look.tiltAngle = def.tiltAngle; look.tiltWidth   = def.tiltWidth;
+                look.tiltFalloff = def.tiltFalloff; look.tiltColour = def.tiltColour;
+            }
+        }
+
         if (postSection("Anti-aliasing", nullptr)) {
             ImGui::Checkbox("TAA", &look.taaEnabled);
             if (ImGui::IsItemHovered())

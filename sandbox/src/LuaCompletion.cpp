@@ -123,6 +123,8 @@ const Completion kGameMembers[] = {
     {"setStreetLamps", "setStreetLamps(\"on\" | \"off\" | \"auto\")  (the towns' street lamps)"},
     {"setFocus", "setFocus(near, far)  -- depth of field in metres; setFocus() = the view's own"},
     {"setComic", "setComic(on)  -- comic look (ink, cel bands, dots); setComic() = the scene's own"},
+    {"setTiltShift", "setTiltShift(on [, position])  -- miniature look, band 0 bottom .. 1 top; setTiltShift() = the scene's own"},
+    {"postShader", "postShader(name, {param = value, enabled = bool})  -- a post shader of the scene's stack, for this Play; number or {x, y, z, w}"},
     {"lensSplash", "lensSplash{x, y, size, aspect, angle, amount, image, dry, drops}  -- liquid on the lens"},
     {"lensClear", "lensClear()  -- wipe the lens"},
     {"lensColor", "lensColor(ar, ag, ab [, dr, dg, db])  -- absorption per thickness, dried tint"},

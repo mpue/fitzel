@@ -318,9 +318,10 @@ whose "Graph 1" is some other machine, it brings its own under a new name.
   small crown close up, short-lived dimples beyond, and far off a matt, blurred mirror
   with drifting shower bands (`rainwater.glsl`).
 - **Post processing** lives in one panel -- exposure and tonemap, colour, bloom and sun,
-  ambient occlusion, depth of field, lens, motion blur, anti-aliasing and a **comic
-  look** (ink lines from the depth, cel bands, a dot screen in the dark) -- every section
-  with its own switch, saved with the scene. The player's graphics settings (F9) apply in
+  ambient occlusion, depth of field, lens, motion blur, anti-aliasing, a **comic
+  look** (ink lines from the depth, cel bands, a dot screen in the dark) and a
+  **tilt-shift** miniature look (a sharp band, the rest blurred, toy colours) -- every
+  section with its own switch, saved with the scene. The player's graphics settings (F9) apply in
   Play only; the editor shows the scene as it was authored.
 - **Many lamps**: past 16 point lights the renderer draws the ones that matter for the
   camera, faded in and out. Eight cast shadows from a cache -- what stands still a lamp

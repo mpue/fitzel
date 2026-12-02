@@ -13,8 +13,9 @@
 namespace fitzel { class CascadedShadowMap; }
 
 // The post chain: everything between the lit HDR buffer and the finished image.
-// SSAO and its denoise, the bloom pyramid, the composite (tonemap, god rays,
-// depth of field, colour grade), the radial speed blur, and FXAA on the way out.
+// SSAO and its denoise, the bloom pyramid, the tilt-shift blur, the composite
+// (tonemap, god rays, depth of field, colour grade), the radial speed blur, and
+// FXAA on the way out.
 //
 // IT OWNS ITS OWN RESOURCES, and that is the point of it being a class. These
 // seven shaders and five intermediate targets are used by nothing else in the
@@ -85,6 +86,12 @@ public:
         // Comic look after the grade (composite.frag comic()); comic 0 = off.
         float comic = 0.0f, comicLevels = 4.0f, comicLine = 2.0f;
         float comicDetail = 0.35f, comicHalftone = 0.5f;
+        // Tilt-shift on the resolved HDR picture (tiltshift.frag), its toy
+        // colours in the composite; tiltBlur 0 = no blur, tiltColour 0 = no
+        // colours. Blur in pixels at 1080 lines, the band in picture heights,
+        // the angle in degrees.
+        float tiltBlur = 0.0f, tiltCenter = 0.5f, tiltAngle = 0.0f;
+        float tiltWidth = 0.1f, tiltFalloff = 0.25f, tiltColour = 0.0f;
 
         // Auto exposure, relative to the slider: `exposure` is what a frame at
         // the reference brightness gets, and the meter corrects away from it
@@ -216,7 +223,13 @@ private:
     int m_w = 0, m_h = 0;
 
     fitzel::Shader m_ssao, m_ssaoBlur, m_aoApply, m_bloomDown, m_bloomUp;
-    fitzel::Shader m_composite, m_motionBlur, m_fxaa, m_meter, m_taa;
+    fitzel::Shader m_composite, m_motionBlur, m_fxaa, m_meter, m_taa, m_tiltShift;
+
+    // Tilt-shift: across into [0], down into [1], which the composite reads.
+    // Sized on first use, not by resize(): two full-size HDR targets are a lot
+    // to keep for an effect most scenes never switch on.
+    fitzel::RenderTarget m_tiltRT[2] = {{1, 1, fitzel::RenderTarget::Format::RGBA16F},
+                                        {1, 1, fitzel::RenderTarget::Format::RGBA16F}};
 
     // TAA: two resolves, ping-ponged (one is this frame's, the other the
     // history it reads), and the motion target, which borrows the HDR

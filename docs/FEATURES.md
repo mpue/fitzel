@@ -398,6 +398,10 @@ für Standbilder und ein Synthesizer für eigene Musik.
 - **Comic-Look** als Post-Effekt: Tusche aus der Tiefe (Falten, Silhouetten), Cel-Bänder,
   ein Punktraster im Dunkeln; das HUD bleibt unberührt, Skripte schalten ihn mit
   `game.setComic`.
+- **Tilt-Shift** als Post-Effekt: ein scharfes Band (Lage, Breite, Übergang, Winkel), der
+  Rest weich im HDR-Bild geblurrt, dazu Spielzeugfarben -- die Stadt von oben wird zur
+  Modelleisenbahn. Ersetzt die Tiefenschärfe, solange er an ist; Skripte schalten ihn mit
+  `game.setTiltShift(an, position)`.
 - **Flüssigkeit auf der Linse** (`game.lensSplash`): Spritzer, durch die man die Welt
   gebrochen und unscharf sieht, Tropfen, die ruckweise die Scheibe hinunterlaufen und
   Spuren ziehen, nasses trocknet zu Flecken, die Linse wird immer dreckiger; Farbe frei
@@ -434,6 +438,10 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Nebel, Tusche-Outline, Pixel-Art, chromatische Aberration …). Material-Shader laufen in
   `lit.frag` mit: Schatten, Himmelslicht, Spiegelungen, Nebel und Regen bleiben.
   Post-Shader vor oder nach dem Tonemapping, als Stack je Szene. OpenGL und Vulkan.
+  Skripte stellen die Parameter live: `game.postShader(name, {…})` für einen Post-Shader
+  des Stapels, `game.setMaterialProps(m, {shaderValues = {…}})` für den Shader eines
+  Materials — Blitze, Aberration, Zoom-Blur und pulsierende Fassaden im Takt (Beispiel:
+  die Demo *.konstrukt*).
   Siehe [custom-shaders.md](custom-shaders.md).
 - **Ansichten**: orthografisch per Num 5, mehrere Shading-Modi und bis zu vier 3D-Ansichten
   nebeneinander, jede mit eigener Kamera, Shading und Post FX.
