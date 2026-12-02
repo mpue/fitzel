@@ -117,7 +117,11 @@ void Builder::region(const std::vector<Ring>& outerIn, const std::vector<Ring>& 
             for (std::size_t i = 0; i < k.size() && k.size() >= 3; ++i) {
                 const DV2 a = at2(k[(i + k.size() - 1) % k.size()]), b = at2(k[i]), c = at2(k[(i + 1) % k.size()]);
                 const double cr = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-                if (b == c || std::abs(cr) < 1e-9) {
+                // On the line, or within a hundredth of a micrometre of it (a
+                // ray's end a sine's rounding off a straight side): a fill would
+                // make a sliver of it. Put back into the edge afterwards.
+                const double span = glm::length(c - a);
+                if (b == c || std::abs(cr) < 1e-9 || (span > 0.0 && std::abs(cr) / span < 1e-5)) {
                     k.erase(k.begin() + static_cast<std::ptrdiff_t>(i));
                     again = true;
                     break;

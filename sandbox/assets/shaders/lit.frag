@@ -1476,7 +1476,13 @@ vec3 applyNormalMap(vec3 N, vec3 relPos, vec2 uv, sampler2D nmap, bool topDown) 
     vec3 dp2p = cross(dp2, N), dp1p = cross(N, dp1);
     vec3 T = dp2p * du1.x + dp1p * du2.x;
     vec3 B = dp2p * du1.y + dp1p * du2.y;
-    float inv = inversesqrt(max(dot(T, T), dot(B, B)));
+    float len2 = max(dot(T, T), dot(B, B));
+    // No UVs to lean on -- a model stored without them has every vertex at
+    // (0, 0) -- and there is no frame to tilt the map in: inversesqrt(0) would
+    // light the pixel with NaN, white sparks the bloom blows up into balls.
+    // The surface keeps its own normal (as treeNormalMap does).
+    if (!(len2 >= 1e-24)) return N;
+    float inv = inversesqrt(len2);
     return normalize(mat3(T * inv, B * inv, N) * nt);
 }
 

@@ -167,6 +167,25 @@ static std::string normProjectPath(const std::string& folder) {
     return std::filesystem::path(folder).lexically_normal().generic_string();
 }
 
+// A model a scene names by file alone ("modelFile", no GUID). The engine's
+// models folder first, as always; a file that is not there is looked for in
+// the open project's own models folders -- a project that brought its models
+// along must not depend on the engine content of the machine it was made on.
+static std::string resolveModelFile(const Context& ctx, const std::string& file) {
+    namespace fs = std::filesystem;
+    const std::string engine = ctx.modelDir + "/" + file;
+    std::error_code ec;
+    if (fs::exists(engine, ec)) return engine;
+    for (const auto& src : ctx.assetDb.sources()) {
+        if (src.kind != fitzel::AssetSourceKind::Project) continue;
+        for (const char* sub : {"content/models", "models"}) {
+            const fs::path p = src.root / sub / file;
+            if (fs::exists(p, ec)) return p.generic_string();
+        }
+    }
+    return engine; // not found anywhere: keep the old path, for its error message
+}
+
 // Collapse a recent-projects list to one entry per folder, newest kept, order
 // preserved -- normalising as it goes. Cleans up duplicates written by older
 // builds (whose dedup only dropped the folder being re-added, leaving stale
@@ -307,7 +326,7 @@ Entity readEntityJson(Context& ctx, const nlohmann::json& e) {
                              AssetId::fromString(cj["model"].get<std::string>()))
                              .string();
                 if (mp.empty() && cj.contains("modelFile"))
-                    mp = ctx.modelDir + "/" + cj["modelFile"].get<std::string>();
+                    mp = resolveModelFile(ctx, cj["modelFile"].get<std::string>());
                 if (!mp.empty()) {
                     mc->modelPath = mp;
                     // Structure-preserving import: a group root (node < 0 with no
@@ -656,7 +675,7 @@ static void loadLegacyTextScene(Context& ctx, const std::string& content, int& m
         if (!b.name.empty() && b.name[0] == ' ') b.name.erase(0, 1);
         if (b.type == EntityType::Model && modelTok != "-") {
             auto mc = std::make_unique<ModelComponent>();
-            mc->modelPath = ctx.modelDir + "/" + modelTok;
+            mc->modelPath = resolveModelFile(ctx, modelTok);
             mc->modelId   = ctx.importModel(mc->modelPath);
             b.components.items.push_back(std::move(mc));
         }
