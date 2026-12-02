@@ -16,6 +16,9 @@ With Fitzel you can:
 - export it for Windows, Linux or the browser, with an installer if you like
 - draw what an object does as an event graph instead of writing code
 - generate a whole landscape from a region and a seed: rivers, towns, villages, farms, roads and forests
+- pick a square on a map and have that real place built: its ground, streets, houses, rivers,
+  woods and railways
+- settle a country from wild land to a metropolis, with Autobahns that cross every road over or under
 - set the sun to exactly where it stands over Frankfurt at 13:27 on 21 June
 - sculpt mountains, wash them down with rain erosion and paint them with four PBR layers
 - run rivers and waterfalls along splines
@@ -29,6 +32,7 @@ With Fitzel you can:
 - ride the tram through town and get off at the next stop
 - fill the town with people who think for themselves (a local LLM) and chat with them
 - tell the town to make it evening and watch the street lamps come on
+- run a real town as a city builder -- streets, zones, building sites, a budget -- from an RTS camera
 - lay roads with junctions, bridges, tunnels and loopings
 - string up fences, walls, railway tracks and suspension bridges along splines
 - design a staircase that follows the step rule and walk up it
@@ -65,6 +69,10 @@ With Fitzel you can:
 - launch a heavy-lift rocket in a volumetric cloud of exhaust
 - render with OpenGL or Vulkan, in up to four viewports side by side
 - grade the picture with AgX or ACES, bloom, god rays, a comic-book or a tilt-shift look
+- write your own material and post-processing shaders, in GLSL or as a node graph, and see every
+  edit live in the Shader Editor
+- light a street at night with soft lamp shadows, spots that stand in the fog as beams, and dirty
+  glass that catches the lamps
 - bake a light grid and put a camera's live picture on a monitor or a mirror
 - render a still with the path tracer, 100,000 trees included
 - make music in the Song Sequencer, with a MIDI keyboard and VST3 instruments
@@ -92,6 +100,12 @@ With Fitzel you can:
 - print a spider web
 - cut a winter stencil to hang in the window
 - put your game on a table in a room in raum, the 3D desktop
+
+Every feature, one by one: [docs/FEATURES.md](docs/FEATURES.md). How the editor is used,
+panel by panel -- the modelling mode and the UV editor, the image editor, the Song and the
+Video Sequencer, level order, export: [docs/editor.md](docs/editor.md). Custom shaders:
+[docs/custom-shaders.md](docs/custom-shaders.md). (Everything under `docs/` is written in
+German, the scripting references included.)
 
 It is not tied to one kind of game. Most of the work has gone into the world itself:
 streamed procedural terrain that is sculpted and eroded, rivers, forests out to the
@@ -406,10 +420,38 @@ whose "Graph 1" is some other machine, it brings its own under a new name.
   look** (ink lines from the depth, cel bands, a dot screen in the dark) and a
   **tilt-shift** miniature look (a sharp band, the rest blurred, toy colours) -- every
   section with its own switch, saved with the scene. The player's graphics settings (F9) apply in
-  Play only; the editor shows the scene as it was authored.
+  Play only; the editor shows the scene as it was authored. Under *Custom effects* the scene
+  keeps a stack of the project's own post shaders (see *Custom shaders* below), and scripts
+  drive all of it in Play: `game.setTiltShift`, `game.postShader(name, {...})`.
+- **Sky light and sun shadows**: the live sky is captured into a small cube (with the
+  ground under its horizon) and convolved, so the shade is lit sky-blue from above, by the
+  ground's bounce from below and by the sky along every rim -- as bright as the sky really
+  is. The sun's cascades are read through shadow samplers, sixteen filtered taps in a
+  tent, for a smooth penumbra rather than a dither for the TAA to blur.
 - **Many lamps**: past 16 point lights the renderer draws the ones that matter for the
   camera, faded in and out. Eight cast shadows from a cache -- what stands still a lamp
-  draws once, and each frame adds only what moved.
+  draws once, and each frame adds only what moved. Their shadows are **soft as under a
+  real bulb**: a few looks find how far away the casters are, then a disc of looks as wide
+  as the penumbra -- sharp where something stands on the ground, wider with the distance.
+  A **spot** with *Cast shadows* takes a slot of the same cache, drawn only where its cone
+  reaches, and stands in a placed fog volume as a **beam**, cut by those shadows.
+- **Glass** refracts by its index of refraction (the same number gives its reflectance,
+  4 % head-on for window glass) and is tinted by its colour on the way through. A glass
+  material's texture is a **film on the pane** -- dust and grime lit like any other
+  surface, so a dirty window catches the lamps at night -- its alpha how much of the pane
+  it covers.
+- **Wet objects**: a *Wet* component makes an object take the rain as the roads do --
+  drops ring on its sky-facing film and the wet film mirrors the probe -- so a yard or a
+  car park built of objects matches the street beside it.
+- **Particles** can come from filmed footage: a sprite sheet played at its frame rate or
+  once over a particle's life, frames blended, a random start frame, soft particles that
+  fade before the scene behind them instead of cutting into it, and turbulence.
+- **Camera-relative**: every vertex shader, the motion vectors and the TAA work relative to
+  the eye (`camrel.glsl`), so fifteen kilometres from the origin the picture does not
+  shake, smear or glitter.
+- **Occlusion culling** with no bake and no occluders: each view keeps a small copy of its
+  own last depth, moved to where the camera looks now, and a box behind it is not drawn --
+  from a street, most of the town. What moves is carved out of the copy so it hides nothing.
 - **Weather audio**: looping rain / wind / breeze layers whose volumes cross-fade with
   the weather value, plus a thunder one-shot fired on each lightning flash (via
   `fitzel::Audio`/miniaudio). Placeholder WAVs are git-ignored; generate them with the
@@ -422,6 +464,63 @@ picked by height and slope with their normal maps on, the sky is the cloud shade
 cirrus layer, the haze over the far ridges is the aerial perspective in `lit.frag`, and
 the sun is an HDR radiance rather than a white circle -- which is why it blooms instead
 of clipping.
+
+### Custom shaders
+
+A project can bring its own shaders, in two places. A **material shader** decides what a
+surface *is* -- base colour, normal, roughness, metalness, occlusion, emission and
+opacity, pixel by pixel -- in a `surface()` function that is compiled into `lit.frag`
+itself, so the sun and its cascades, the lamps and their shadows, the sky light, the
+reflections, fog, rain and wounds all still happen to it. A **post shader** works on the
+whole picture in an `effect()` function: on the linear HDR image before the tonemap
+(haze, heat shimmer, a cast the tonemap should still round off) or on the finished one
+after it (grading, a vignette, pixel art, ink outlines).
+
+```glsl
+uniform vec3  uTint;   // @color @default(1, 0.5, 0.2) @label(Glow colour)
+uniform float uSpeed;  // @range(0, 5) @default(1)
+uniform sampler2D uMask;
+
+void surface(inout Surface s) {
+    float m = texture(uMask, s.uv + vec2(s.time * uSpeed, 0.0)).r;
+    s.albedo   = mix(s.albedo, fz_srgbToLinear(uTint), m);
+    s.emission = fz_srgbToLinear(uTint) * m * 4.0;
+}
+```
+
+Every `uniform` is a parameter, and the comment behind it says how it is shown
+(`@color`, `@range`, `@default`, `@label`); each material wearing the shader, and each
+entry of a scene's post stack, sets its own values. A small library comes with it --
+hash, noise, fbm, cells, colour conversions, triplanar mapping, normal maps without
+stored tangents, Fresnel, and for post the scene's colour, depth, world position and sky.
+
+Both kinds are written as GLSL or built as a **node graph** (63 nodes, typed pins that
+widen and convert the way hand-written GLSL would), and the graph is only a second way of
+writing the same text: it compiles to exactly that GLSL, through the same compiler, error
+list and library, and can be looked at as code or turned into code for good. Nine
+finished graphs to start from and learn by -- lava, snow cover, rust, tiles, a force
+field, vignette and grain, depth haze, posterize, heat shimmer -- each with a comment node
+that says how it works.
+
+The **Shader Editor** (*View > World > Shader Editor*, or *New shader* / *Edit* in the
+Materials and Post panels, or a double click on a `.fshader`) has the code with
+completion, a reference and live errors on one side, or the graph on a canvas wired by a
+drag or by two clicks, and on the other the renderer's own preview: a material on a
+sphere, cube, plane or cylinder under a sun with its cascades and a studio sky, a post
+pass over a small scene with real depth. Every edit compiles into the project's library
+at once, so every material wearing the shader changes in the viewport while you type;
+what does not compile is marked on its line (NVIDIA's GL compiler, glslang and Mesa are
+all read back to the user's own line) and the last version that did is drawn meanwhile.
+An object gets a shader through a material -- the Inspector's material list offers the
+project's shaders directly, and *Use on selection* gives it to everything selected.
+Scripts set a material shader's values live with `setMaterialProps{shaderValues = ...}`.
+
+Shaders are `.fshader` assets in the project; OpenGL and Vulkan get the same text, and
+they run in an exported game. `customshadercheck` compiles every template and every node
+of the catalogue, checks error lines, parameters and the file and graph round trips, and
+draws materials and post passes on either backend; `shadergraphcanvascheck` drives the
+canvas and the code editor with a simulated mouse and keyboard. Details, the full
+`Surface` fields and the `fz_` library: [docs/custom-shaders.md](docs/custom-shaders.md).
 
 ### Weather sounds (not in the repo)
 
@@ -784,6 +883,18 @@ the reference it is held against -- Blender carries its Python module, and
 writes test files with it, composes them, runs its validators on what Fitzel exported
 and imports that into Blender.
 
+### Blender beside Fitzel
+
+`tools/blender/fitzel_exporter` is a Blender extension (4.2 and newer) that writes the
+open Blender scene into a Fitzel project, plays it or opens it in the editor -- which
+reloads a scene rewritten from outside by itself, and asks first if there is unsaved work
+in it -- and brings the lighting changed in Fitzel back into Blender: lamps moved,
+recoloured, dimmed, made or deleted, the sun and the time of day, the exposure and the
+view transform. A *Live Link* does both on every save. The two light alike because the
+engine has what Blender has: a physical inverse-square lamp fall-off, AgX as Blender does
+it, and HDRIs at the brightness their file says. Install and use:
+[tools/blender/README.md](tools/blender/README.md).
+
 ### Monitors and mirrors
 
 A material's base colour can come from a camera instead of a texture or a video
@@ -910,6 +1021,43 @@ Mechanically it is one more mode of the existing Camera component
 and works unchanged as the Play camera, as a CameraSwitcher target, in a script, in
 split screen and in the exported player.
 
+### The world generator and real places
+
+**View > World > World generator** makes a whole landscape from a region and a seed, in
+the order the land itself decides things: ground and sea; where the water runs off
+(rivers found by priority flood and checked to fall all the way to their mouth); where
+people settle (flat, dry, near the river and never in it); how they get there (A* over
+the ground with a grade limit, hairpins, bridges over every water, viaducts over gorges);
+farms along the country roads; forest grown by the tree generator from the region's
+species; rocks on the crags. Seven regions -- uplands near Kassel, an Alpine valley near
+Innsbruck, a river plain, a coast, fjords near Bergen, a canyon, an island -- set all of it
+down to the rock and the roof colour, every value stays editable, and the sun stands where
+it stands over that place at the chosen date and hour. The plan is drawn in the panel
+before anything is built, the build uses the existing generators (terrain, rivers, towns,
+roads, houses, procedural rocks, vegetation), and the recipe is saved with the scene.
+
+One **urbanity** slider runs from wild land through farmland and small-town country to a
+city region and a metropolis, and the places settle as a hierarchy, as a real country
+does: the biggest on the best site (spanning its river, at a confluence or a mouth), the
+middle ones spaced round it, suburbs at the city's edge on its street grid and named for
+it, villages between, farms in the rest; the roads join the big places first. **Autobahns**
+are planned before the country roads, edge to edge past the biggest place, as long
+straights and wide arcs on a 4 % grade line that becomes a viaduct where it stands high
+over a valley -- and every road crosses one over or under, never level.
+
+Or **a real place**: a square of a real map, 500 m to 4 km, picked on an OpenStreetMap map
+in the panel. Its ground comes from the elevation model (with 24 km round it, so the
+mountains on the horizon are the real ones), its rivers with their mapped width, its
+woods where the map has them and its single trees by genus, its streets by class and
+name. Every building is *decided* from its footprint and its neighbourhood -- size,
+storeys, how densely it is built round, party walls, land use, what kind of settlement
+it is in -- and becomes a house type of the house generator at its real size, a block or
+a tower, a hall or a public building (church, school, town hall, station ...); hovering
+over it in the plan says why. Railways lie on a formation graded into the measured
+ground, cut into hills and banked over hollows, cross roads and rivers on railway
+bridges, with roads dipping under them, and have platforms beside their tracks.
+`worldcheck` and `geocheck` measure all of it; details in [docs/FEATURES.md](docs/FEATURES.md).
+
 ### Towns
 
 **View > Construct > Town generator.** *New town at cursor* puts a small town on the 3D
@@ -943,6 +1091,27 @@ avenue -- clear of the traffic lights and stops. Light and glowing glass come on
 dusk. The lit shader takes sixteen point lights for the whole frame, so only the
 nearest lamps light for real, faded out towards the edge of their ring; the four nearest
 cast shadows when the prefab's light says so.
+
+### City game and the RTS camera
+
+An **RTS camera** (a camera mode, and an Add menu entry) steers a point on the ground the
+way strategy games do: WASD, the arrows and the screen's edge push it, the wheel zooms,
+Q/E and the middle mouse turn and lean, Home goes back; the lean follows the zoom, the eye
+rises over hills, and the pointer stays free for the game (`game.mouseRay`). As the Main
+Camera it is the player, and Play starts in it. Scripts steer it with
+`game.rtsCamera` / `game.rtsFocus` (C#: `Camera.Rts`, `RtsFocus`).
+
+The **city game** (*Add > Gameplay > City game*) plays a scene's real place as a town to
+run, through that camera. Every building is taken over as a plot with residents or jobs by
+its floor area; tools lay streets (snapping to the streets there are, bridging water,
+grading only the ground near them), paint zones -- residential, dense, commercial,
+industrial -- along them, dezone, demolish and show what a plot is. Demand from the jobs,
+the shops per resident and the tax rates starts building sites -- a fence, a digger, a
+shell in scaffolding, a crane on the big ones -- and the town generator puts up the
+finished houses in the town's own look. A HUD has the date, population, money, demand,
+the speed, the budget and the news; the game is saved per project and scene, and Stop
+gives the scene, its roads and its ground back as they were. `citygamecheck` runs the
+simulation, `FITZEL_CITY` plays it hands-free.
 
 ### Modifier stack
 
@@ -1687,6 +1856,9 @@ one thing.
 | `projectcheck <project> [--json]` | Does a game project hold together without a window? Every scene loads and finds the models, materials, scripts and sounds it names; every Lua script compiles; the start scene's scripts run headless for a few game seconds with keys pressed now and then, errors with file:line (marked when the line calls something the harness does not simulate); `--expect-log` / `--expect-entity` check what a game should do. The Leitstand's Fitzel agent runs it after every change. |
 | `csharpcheck` · `cseditorcheck` | Does a C# project build, and do its scripts run against real entities and a real Lua VM? Does the C# editor do what a key promises, against the real language service? |
 | `tramcheck` · `areacheck` · `imagecheck` | Do trams stop, open their doors and carry the people who get on? Does the area tree split, join and round-trip? Does the image editor's core paint, select and undo without a window? |
+| `customshadercheck [out]` · `shadergraphcanvascheck` | Does every shader template and every node of the graph catalogue compile, for each kind it is meant for -- with compiler errors on the user's own line, parameters that keep their values, files and graphs that read back as written, the example graphs built, and materials and post passes drawn, on OpenGL and on Vulkan (`FITZEL_RHI=vulkan`)? Does the graph canvas and the code editor do what a click, a drag or a key promises? |
+| `worldcheck [--map]` · `geocheck` | Does every region come out right over a dozen seeds -- rivers falling to their mouth, places spaced by rank, suburbs at the city's edge, Autobahns on their 4 % with wide radii and no level crossing? Does a real place's railway lie on its formation, over its bridges and under the road bridges with room for the wires? `--map` draws a plan. |
+| `citygamecheck [--scene file]` · `camcheck` | Does the city game's simulation hold on a made-up valley -- a real town taken over, plots zoned along its roads and off the river and the rails, sites started by demand and finished, money and calendar, pulling down, streets, save and load, and three years run without anything running away? With `--scene`, a real scene's starting numbers. Does the RTS camera open, pan, zoom, push at the screen's edge and climb over hills the same at any frame rate? |
 
 The engine itself was **audited** in October 2026: every source read, 160 findings ranked
 by severity, each with its line. All critical and high findings are fixed, and most of the

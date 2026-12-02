@@ -1013,6 +1013,19 @@ für Standbilder und ein Synthesizer für eigene Musik.
 - **Log-Fenster** (View > Inspect > Log): stdout und stderr mit Filter, Fehler und Warnungen
   farbig; das Terminal sieht weiterhin alles.
 - **Import**: Unity-FBX und Videos.
+- **USD** (`.usd`, `.usda`, `.usdc`, `.usdz`): ein Modell wie ein `.glb` -- ablegen,
+  importieren, aus einem Skript laden. Die Stage wird komponiert (Sublayer, References,
+  Payloads, die gewählten Varianten, Inherits), Meshes mit ihren GeomSubsets, Grundformen
+  und PointInstancer kommen an, UsdPreviewSurface / MaterialX / OpenPBR / OmniPBR werden
+  zu Farb-, Normal-, Leucht- und ORM-Map, eine durchsichtige Fläche wird Glas; Z-up und
+  Zentimeter werden Y-up und Meter. Skelette und Animation werden nicht gelesen. Umgekehrt
+  **File > Export Selection as USD / Export Scene as USD** (auch am Hierarchie-Eintrag):
+  die Hierarchie mit Materialien und Maps als `.usdz` (alles in einer Datei, für AR Quick
+  Look, Blender, Omniverse), `.usdc` oder `.usda`. Eigene Leser und Schreiber, keine
+  USD-Bibliothek; `usdcheck` prüft sie, `sandbox/tools/usdoracle.py` gleicht sie in
+  Blenders Python mit OpenUSD selbst ab.
+- **3MF-Export** (File > Export Selection as 3MF, auch am Hierarchie-Eintrag): die Auswahl
+  für den Slicer, verschweißt, in Millimetern, auf dem Druckbett, mit ihren Farben.
 - **Bildeditor** (Assets > Image editor, oder Rechtsklick auf eine Textur im
   Asset-Browser): ein kleines Photoshop für die Texturen eines Projekts – auch so
   aufgebaut: Werkzeugleiste mit Icons links (jedes mit Tooltip: Name, Taste, Erklärung;
