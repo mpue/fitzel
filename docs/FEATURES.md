@@ -356,6 +356,12 @@ für Standbilder und ein Synthesizer für eigene Musik.
   nur hinzu, was sich bewegt (laufende Figuren, Türen), und still ist erst, was ein paar
   Frames stillsteht. Wechselt eine Lampe ihren Schattenplatz, blendet ihr Schatten vorher
   weich aus. Steht die Sonne unter dem Horizont, zeichnet sie keine Kaskaden.
+  Die Schatten der Lampen und Spots sind weich wie unter einer echten Birne: scharf, wo
+  etwas auf dem Boden steht, breiter mit dem Abstand zwischen Werfendem und Fläche (erst
+  ein paar Blicke, wie weit weg die Werfer sind, dann eine Scheibe von Blicken so breit
+  wie der Halbschatten, je Pixel und Bild gedreht, damit TAA glättet). Jeder Blick
+  vergleicht mit der Ebene der Fläche selbst, so beschattet sich ein flach gesehener
+  Boden nicht selbst.
 
 ## Rendering
 

@@ -1344,6 +1344,8 @@ void Renderer::renderScene(const glm::mat4& view, const glm::mat4& proj,
         s->setInt("uShadowCount", m_shadowedCount);
         if (m_shadowedCount > 0 || spotShadows) gpu.bindTexture(kPointShadowUnit, m_pointShadowArray);
         s->setInt("uShadowArr", kPointShadowUnit);
+        // Turns the soft shadows' disc of looks each frame, for TAA to average.
+        s->setFloat("uShadowFrame", static_cast<float>(m_shadowFrame % 64));
         for (int k = 0; k < m_shadowedCount; ++k) {
             s->setInt(Indexed("uShadowLayer", k), m_shadowLayer[k]);
             s->setFloat(Indexed("uShadowFar", k), std::max(m_pointLights[k].range, 0.5f));

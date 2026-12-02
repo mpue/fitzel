@@ -111,8 +111,66 @@ float cubeShadow(int layer, vec3 toFrag, float far, float bias) {
     float closest = texture(uShadowArr, vec3(f.xy, float(layer) * 6.0 + f.z)).r;
     return (cur - bias > closest) ? 1.0 : 0.0; // 1 = shadowed
 }
-float pointShadow(int i, vec3 toFrag, float far, float bias) {
-    return cubeShadow(uShadowLayer[i], toFrag, far, bias);
+// Soft lamp shadows. A real bulb is no point: the shadow is sharp where the
+// thing casting it stands on the ground and widens with the distance between
+// the two (percentage-closer soft shadows). First a few looks round the
+// fragment's direction find how far away the casters are, then a disc of looks
+// as wide as the bulb's half-shadow averages lit against shadowed. The disc
+// turns per pixel and per frame (uShadowFrame) so TAA smooths what eight or
+// twelve looks leave grainy. Each look compares with where the RECEIVER's own
+// plane lies in that direction, not with the fragment's distance, or a floor
+// seen at a flat angle shadows itself across the disc.
+uniform float uShadowFrame;
+const float kLampRadius = 0.05;   // metres; the bulb the highlights assume (widenForLight)
+const vec2 kShadowDisc[12] = vec2[](
+    vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457), vec2(-0.203,  0.621),
+    vec2( 0.962, -0.195), vec2( 0.473, -0.480), vec2( 0.519,  0.767), vec2( 0.185, -0.893),
+    vec2( 0.507,  0.064), vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
+float softCubeShadow(int layer, vec3 toFrag, float far, float bias, vec3 n) {
+    float dist = length(toFrag);
+    vec3  dir  = toFrag / max(dist, 1e-4);
+    float dn   = dot(n, dir);
+    // Turned away from the lamp: dark anyway, one look will do.
+    if (dn > -0.02) return cubeShadow(layer, toFrag, far, bias);
+    float base = float(layer) * 6.0;
+    vec3  up = abs(dir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3  t  = normalize(cross(up, dir));
+    vec3  b  = cross(dir, t);
+    float pd = dot(n, toFrag);                                  // the receiver's plane
+    float texel = 2.0 / float(textureSize(uShadowArr, 0).x);    // one texel, as an angle
+    vec2  px = gl_FragCoord.xy + 5.588238 * mod(uShadowFrame, 64.0);
+    float a  = 6.2831853 * fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+    mat2  rot = mat2(cos(a), sin(a), -sin(a), cos(a));
+
+    // How far are the casters? Looks over the bulb's reach seen from here.
+    float search = max(3.0 * texel, kLampRadius / max(dist, 0.3));
+    float found = 0.0, sum = 0.0;
+    for (int k = 0; k < 6; ++k) {
+        vec2  o  = rot * kShadowDisc[2 * k] * search;
+        vec3  dk = normalize(dir + t * o.x + b * o.y);
+        float rk = clamp(pd / min(dot(n, dk), -0.02), dist * 0.9, dist * 1.1);
+        vec3  f  = cubeFaceUv(dk);
+        float c  = texture(uShadowArr, vec3(f.xy, base + f.z)).r * far;
+        if (rk - bias * far > c) { found += 1.0; sum += c; }
+    }
+    if (found == 0.0) return 0.0;
+    float blocker = sum / found;
+    // The half-shadow's width where it lands, as an angle from the lamp.
+    float pen = kLampRadius * max(dist - blocker, 0.0) / max(blocker, 0.05) / dist;
+    float r = clamp(pen, 1.5 * texel, 0.08);
+    float shadowed = 0.0;
+    for (int k = 0; k < 12; ++k) {
+        vec2  o  = rot * kShadowDisc[k] * r;
+        vec3  dk = normalize(dir + t * o.x + b * o.y);
+        float rk = clamp(pd / min(dot(n, dk), -0.02), dist * 0.9, dist * 1.1);
+        vec3  f  = cubeFaceUv(dk);
+        float c  = texture(uShadowArr, vec3(f.xy, base + f.z)).r;
+        shadowed += (rk / far - bias > c) ? 1.0 : 0.0;
+    }
+    return shadowed / 12.0;
+}
+float pointShadow(int i, vec3 toFrag, float far, float bias, vec3 n) {
+    return softCubeShadow(uShadowLayer[i], toFrag, far, bias, n);
 }
 
 // Environment reflection (dynamic scene cubemap probe).
@@ -1956,7 +2014,7 @@ void main() {
         if (att <= 0.0) continue;
         float sh  = 0.0;
         if (i < uShadowCount) {
-            sh = pointShadow(i, -d, uShadowFar[i], uShadowBias[i])
+            sh = pointShadow(i, -d, uShadowFar[i], uShadowBias[i], faceN)
                * uShadowStrength[i];                     // -d = light -> fragment
         }
         float ps;
@@ -1979,8 +2037,8 @@ void main() {
         cone *= cone; // smooth the cone edge
         if (att * cone <= 0.0) continue;   // out of its reach or its cone
         if (uSpotShadowLayer[i] >= 0)   // -d = light -> fragment
-            cone *= 1.0 - cubeShadow(uSpotShadowLayer[i], -d, max(abs(uSpotRange[i]), 0.5),
-                                     uSpotShadowBias[i]);
+            cone *= 1.0 - softCubeShadow(uSpotShadowLayer[i], -d, max(abs(uSpotRange[i]), 0.5),
+                                         uSpotShadowBias[i], faceN);
         float ps;
         float ap = widenForLight(alpha, min(1.0, 0.05 / max(dst, 1e-3)), ps);
         color += uSpotColor[i] * att * cone *
