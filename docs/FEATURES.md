@@ -637,6 +637,24 @@ für Standbilder und ein Synthesizer für eigene Musik.
 
 ## Gameplay
 
+- **Städtebau-Spiel** (Add-Menü *Gameplay → City game*, gespielt durch die RTS-Kamera der
+  Szene): Der echte Ort einer Szene (Weltgenerator *Ein echter Ort*) wird als Stadt übernommen —
+  jedes Gebäude ein Grundstück mit Bewohnern oder Arbeitsplätzen, nach Geschossfläche, Adresse
+  von der Stadt. Werkzeuge: Straße ziehen (rastet an Straßen ein, Brücke über Wasser, reißt ab
+  was im Weg steht, gradiert nur die Straßen in der Nähe), Zonen malen (Wohnen, Wohnen dicht,
+  Gewerbe, Industrie: Grundstücke entlang der Straßen, weg von Bahn, Wasser, Hängen und
+  Nachbarn), Entzonen, Abriss, Info-Karte. Nachfrage (Arbeit hier und in der Region, Läden je
+  Einwohner, Steuersätze) startet Baustellen — Bauzaun, Bagger, Rohbau mit Gerüst, Kran bei
+  großen — und die fertigen Häuser setzt der Stadtgenerator im Look der Stadt, in Zellen im
+  Hintergrund abgeleitet. Abgerissene Altbauten übernehmen ihre 500-m-Kachel in eigene Zellen
+  (gleiche Häuser, gleiche Hausnummern) und blenden die Kachel der Stadt im selben Frame aus.
+  HUD: Datum, Einwohner, Kasse mit Monatssaldo, Nachfrage-Balken, Tempo (Pause/1/2/3),
+  Haushalt mit Steuersätzen, Nachrichten, Zonenansicht. Spielstand pro Projekt und Szene
+  (`saves/<projekt>/city-<szene>.json`), monatlich und beim Beenden; Stop gibt Szene, Straßen
+  und Gelände zurück. Tasten: 1–7 Werkzeuge, I Info, Z Zonen, B Haushalt, Leertaste Pause,
+  +/− Tempo, [ ] Pinsel, Entf Abriss, Esc legt das Werkzeug weg. `citygamecheck` prüft die
+  Simulation (`--scene <datei>` rechnet die Startzahlen einer echten Szene), Test-Hook
+  `FITZEL_CITY` spielt ohne Hände (Zonen, Straßen, Tage, Kamera, `shot=` schreibt das Bild).
 - **Zwei Skriptsprachen: Lua oder C#.** Beim Anlegen eines Projekts wählbar (oder
   später in den Game Settings). C# läuft auf eingebettetem .NET 10, unter Windows und
   Linux (dort mit VS Code, VSCodium oder Rider als IDE); das Projekt

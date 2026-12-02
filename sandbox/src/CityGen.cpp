@@ -636,6 +636,7 @@ void merge(const std::vector<Piece>& pcs, const std::vector<int>& pcChunk,
             it = index.emplace(key, out.batches.size()).first;
             Batch b;
             b.material = mat;
+            b.chunk    = chunk;
             b.lo = glm::vec3(1e9f);
             b.hi = glm::vec3(-1e9f);
             out.batches.push_back(std::move(b));

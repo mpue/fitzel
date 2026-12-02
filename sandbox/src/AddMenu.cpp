@@ -193,6 +193,10 @@ const std::vector<Item>& catalog() {
         {"Gameplay", "Player start", "Where the player appears when Play begins, facing "
          "its -Z.", "spawn fps begin start", T::Empty, {0.4f, 0.9f, 0.4f}, false, 0.0f,
          "player_start"},
+        {"Gameplay", "City game", "Play the scene's real place as a town to run: zone plots along "
+         "the streets, lay new ones, watch it grow. Seen through the scene's RTS camera.",
+         "city builder simulation town mayor zoning", T::Empty, {0.4f, 0.8f, 1.0f}, false, 0.0f,
+         "cityGame"},
         {"Gameplay", "Trigger", "Fires when the player walks in: messages, sounds, scripts.",
          "zone area volume event", T::Empty, {1.0f, 1.0f, 1.0f}, false, 0.0f, "trigger"},
         {"Gameplay", "Scene trigger", "Loads another scene when the player walks in.",

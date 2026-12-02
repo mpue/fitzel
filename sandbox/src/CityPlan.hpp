@@ -382,7 +382,16 @@ struct Lot {
     int       street = -1;         // the street it fronts, where no block says (a village)
     int       civic  = -1;         // civic::Kind standing on it instead of a house (a village's church)
     int       floors = 0;          // a real block's storeys (0 = the zone's own choice)
+    // Its house number, when something outside the town decides it (the city
+    // game re-deriving a piece of a town keeps the numbers the whole town gave
+    // its houses); 0 = numbered with the rest of its street. Not saved.
+    int       number = 0;
 };
+
+// An apartment block (Zone::Blocks) whose ground floor is all shops: lit
+// shopfronts and a sign over them -- what the city game puts up on a
+// commercial plot. Lot::kind of a block is otherwise 0.
+inline constexpr int kShopBlock = 1;
 
 // A real place's house (Grid::pattern 2): its HouseGen type, storeys and the
 // map's footprint packed into Lot::kind, so that every house of a distinct size
@@ -491,6 +500,14 @@ struct RoadLine {
     std::vector<float> y;
 };
 
+// House types made once and shared by every derive handed the same cache. A
+// town derived in pieces (the city game's cells) would otherwise build each type
+// again for every piece -- most of what a small piece costs. Only for rules
+// with the same houses (look, colours, palette): the key is the zone and the
+// kind. Safe to share between derives on several threads.
+struct ProtoCache;
+std::shared_ptr<ProtoCache> makeProtoCache();
+
 struct Context {
     std::function<float(float, float)> groundAt;   // terrain height
     std::function<bool(float, float)>   isWater;   // river, lake or sea at (x,z)
@@ -499,7 +516,15 @@ struct Context {
     // block; false when it cannot be had (then it is placed as imported, with
     // no collider).
     std::function<bool(const std::string&, glm::vec3&, glm::vec3&)> modelBounds;
+    std::shared_ptr<ProtoCache>         protos;    // null = this derive's own
 };
+
+// The chunk a lot's building is merged into (city::Batch::chunk): the 500 m
+// square its position lies in. Everything that belongs to the building -- its
+// plinth, gravel strip, number plate and shop sign -- is merged under the same
+// key and nothing else is, so hiding a chunk's batches (CitySystem::hideChunk)
+// takes exactly those buildings away and leaves the streets.
+int buildingChunk(glm::vec2 p);
 
 // What derive() produced, for the panel's "why is my block empty" line.
 struct Stats {

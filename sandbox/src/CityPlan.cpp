@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <string>
 #include <memory>
 #include <tuple>
@@ -240,6 +241,10 @@ int chunkOf(glm::vec2 p) {
     const int cz = static_cast<int>(std::floor(p.y / 500.0f));
     return cx * 8192 + cz;
 }
+// The same squares for what belongs to the streets (pavements, street signs,
+// pylons), under keys of their own: a building's chunk holds its building and
+// nothing else (see buildingChunk).
+int streetChunk(glm::vec2 p) { return chunkOf(p) + (1 << 27); }
 
 // Degrees about +Y that turn a building's local -Z (its street face, in both
 // BuildingGen and HouseGen) onto `front`. With the engine's Euler-Y convention
@@ -2504,6 +2509,14 @@ HouseProto makeHouse(const housegen::Params& p, const housegen::Palette& pal) {
 
 } // namespace
 
+struct ProtoCache {
+    std::mutex mutex;
+    std::map<std::pair<int, int>, std::shared_ptr<const HouseProto>> protos;
+};
+std::shared_ptr<ProtoCache> makeProtoCache() { return std::make_shared<ProtoCache>(); }
+
+int buildingChunk(glm::vec2 p) { return chunkOf(p); }
+
 Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
     Town out;
     const Layout lay = layout(r);
@@ -2517,14 +2530,29 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
     auto ground = [&](glm::vec2 p) { return ctx.groundAt ? ctx.groundAt(p.x, p.y) : 0.0f; };
     auto wet    = [&](glm::vec2 p) { return ctx.isWater && ctx.isWater(p.x, p.y); };
 
-    // House types, made on first use.
-    std::map<std::pair<int, int>, HouseProto> protos;
+    // House types, made on first use -- or taken from the shared cache, which
+    // another derive (another thread) may be filling at the same time. Made
+    // outside its lock: two derives that both miss make the type twice and the
+    // first one in wins, rather than every derive waiting on every house.
+    std::map<std::pair<int, int>, std::shared_ptr<const HouseProto>> protos;
     auto proto = [&](Zone z, int kind) -> const HouseProto& {
         const auto key = std::make_pair(static_cast<int>(z), kind);
         auto it = protos.find(key);
-        if (it == protos.end())
-            it = protos.emplace(key, makeHouse(housePrototype(r, z, kind), pal.houses)).first;
-        return it->second;
+        if (it != protos.end()) return *it->second;
+        std::shared_ptr<const HouseProto> hp;
+        if (ctx.protos) {
+            std::lock_guard<std::mutex> lock(ctx.protos->mutex);
+            const auto hit = ctx.protos->protos.find(key);
+            if (hit != ctx.protos->protos.end()) hp = hit->second;
+        }
+        if (!hp) {
+            hp = std::make_shared<const HouseProto>(makeHouse(housePrototype(r, z, kind), pal.houses));
+            if (ctx.protos) {
+                std::lock_guard<std::mutex> lock(ctx.protos->mutex);
+                hp = ctx.protos->protos.emplace(key, hp).first->second;
+            }
+        }
+        return *protos.emplace(key, std::move(hp)).first->second;
     };
 
     std::vector<city::Piece> pcs;
@@ -2606,6 +2634,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
         int street; float along; bool odd; glm::vec3 at; float yaw; int chunk;
         std::size_t placed;   // the building (index into out.placed)
         std::string name;     // the street's name, as its road is called
+        int fixed = 0;        // Lot::number, when the lot comes with one
     };
     std::vector<NumberSpot> numberSpots;
     std::vector<const Lot*> emptyPlots;
@@ -2629,7 +2658,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
         }
         // Called before the building joins out.placed: its index is the next.
         numberSpots.push_back({s, glm::dot(lot.pos - a, d), cross2(d, lot.pos - a) > 0.0f, at, yaw,
-                               furnitureChunk(lot.pos), out.placed.size(), name});
+                               chunkOf(lot.pos), out.placed.size(), name, lot.number});
     };
 
     // --- Public buildings and industry: a whole block each ----------------------
@@ -2928,8 +2957,9 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                 bp.signs        = 0;
                 bp.screens      = false;
                 bp.roofSign     = false;
-                bp.shopfronts   = lot.block >= 0 &&
-                                  lay.blocks[static_cast<std::size_t>(lot.block)].ring < r.blockRing * 0.6f;
+                bp.shopfronts   = lot.kind == kShopBlock ||
+                                  (lot.block >= 0 &&
+                                   lay.blocks[static_cast<std::size_t>(lot.block)].ring < r.blockRing * 0.6f);
                 bp.clutter      = 2;
                 bp.windowWidth  = 2.2f;
                 ++out.stats.blocks;
@@ -2963,7 +2993,8 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                 numberHere(lot, {n2.x, std::max(gLo + 0.86f * fh, ground(n2) + 2.1f), n2.y}, yaw);
                 // A tower's lit podium is shops; so is many a block's lit ground
                 // floor, and now and then one further out.
-                const float shopChance = tower ? 0.8f : bp.shopfronts ? 0.55f : 0.25f;
+                const float shopChance = lot.kind == kShopBlock ? 1.0f
+                                       : tower ? 0.8f : bp.shopfronts ? 0.55f : 0.25f;
                 if (r.shopSigns && unit(hashU(h ^ 0x5409U)) < shopChance) {
                     const float maxW = std::min(0.5f * lot.width, 10.0f);
                     models.push_back(props::shopSign(props::shopName(hashU(h ^ 0x5410U)),
@@ -2972,7 +3003,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                     const glm::vec3 sAt = turn(yaw, {0.1f * lot.width, 0.0f, faceZ});
                     const glm::vec2 s2(lot.pos.x + sAt.x, lot.pos.y + sAt.z);
                     const float sy = std::max(gLo + 0.775f * fh + 0.45f, ground(s2) + 2.8f);
-                    stamp(models.back(), {s2.x, sy, s2.y}, yaw, furnitureChunk(lot.pos), false);
+                    stamp(models.back(), {s2.x, sy, s2.y}, yaw, chunkOf(lot.pos), false);
                     ++out.stats.shops;
                 }
             }
@@ -3035,7 +3066,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                     const glm::vec3 l = turn(yaw, {0.5f * (x0 + x1), 0.0f, -0.5f * hp.depth - 0.002f});
                     stamp(models.back(),
                           {lot.pos.x + l.x, baseY + hp.plinth + hp.storey - 0.05f, lot.pos.y + l.z},
-                          yaw, furnitureChunk(lot.pos), false);
+                          yaw, chunkOf(lot.pos), false);
                     ++out.stats.shops;
                 }
             }
@@ -3140,6 +3171,9 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                 odd    = s.odd;
                 next   = odd ? 1 : 2;
             }
+            // A number given from outside is kept, and the count goes on from
+            // it: the houses after it on the street follow on as before.
+            if (s.fixed > 0) next = s.fixed;
             const std::string num = std::to_string(next);
             next += 2;
             auto it = plates.find(num);
@@ -3555,7 +3589,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                     out.walks.push_back(std::move(walk));
                 }
             }
-            const int chunk = chunkOf(cen);
+            const int chunk = streetChunk(cen);
             if (!slab.vertices.empty()) {
                 city::Extra x;
                 x.mesh     = &slab;
@@ -3705,7 +3739,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                 int pieceN = 0;
                 auto flush = [&]() {
                     if (!slab) return;
-                    const int chunk = chunkOf(pieceAt / static_cast<float>(std::max(pieceN, 1)));
+                    const int chunk = streetChunk(pieceAt / static_cast<float>(std::max(pieceN, 1)));
                     if (!slab->vertices.empty()) {
                         city::Extra x;
                         x.mesh = slab; x.material = pal.civic.pavement; x.chunk = chunk;
@@ -4037,7 +4071,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                     sign.textB  = nameOf(sz, p, dZ);
                     sign.angleB = glm::degrees(yawB - yawA);
                     signModels.push_back(streetsign::meshes(streetsign::build(sign, pal.signs)));
-                    const int chunk = chunkOf(post);
+                    const int chunk = streetChunk(post);
                     for (const auto& [mat, md] : signModels.back()) {
                         city::Extra x;
                         x.mesh     = &md;
@@ -4197,7 +4231,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                         sign.textB  = nameOf(li, tip + dL * (hO + 4.0f), dL);
                         sign.angleB = glm::degrees(yawB - yawA);
                         signModels.push_back(streetsign::meshes(streetsign::build(sign, pal.signs)));
-                        const int chunk = chunkOf(post);
+                        const int chunk = streetChunk(post);
                         for (const auto& [mat, md] : signModels.back()) {
                             city::Extra x;
                             x.mesh     = &md;
@@ -4537,7 +4571,7 @@ Town derive(const Rule& r, const Palettes& pal, const Context& ctx) {
                 const float yaw = glm::degrees(std::atan2(h.x, h.y));   // local +z along h
                 const glm::vec2 q = towers[i];
                 const float y = ground(q);
-                const int chunk = chunkOf(q);
+                const int chunk = streetChunk(q);
                 for (const auto& [mat, md] : PY.parts) {
                     city::Extra x;
                     x.mesh     = &md;

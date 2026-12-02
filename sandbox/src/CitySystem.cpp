@@ -1,7 +1,9 @@
 #include "CitySystem.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
+#include <map>
 
 #include <nlohmann/json.hpp>
 
@@ -42,6 +44,7 @@ void CitySystem::markDirty(int i) {
 
 void CitySystem::update(std::vector<MaterialDef>& materials) {
     sync();
+    if (async) { updateAsync(materials); return; }
     bool any = false;
     for (const Built& b : m_built) any |= b.dirty;
     if (!any) return;
@@ -83,8 +86,213 @@ void CitySystem::update(std::vector<MaterialDef>& materials) {
         }
         b.ms = std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now() - t0).count();
+        b.shown = true;
     }
     ++m_revision;
+}
+
+// --- Deriving off this thread ------------------------------------------------------
+
+namespace {
+
+// Where a town can reach: its plots and streets, or its grid. The roads a derive
+// measures against are only ever the ones beside its lots and streets, so the
+// rest of the scene's need not be copied to the worker.
+bool townBox(const cityplan::Rule& r, glm::vec2& lo, glm::vec2& hi) {
+    lo = glm::vec2(1e30f);
+    hi = glm::vec2(-1e30f);
+    const cityplan::Grid& g = r.built();
+    if (g.pattern == 2) {
+        if (!r.real) return false;
+        for (const cityplan::Lot& l : r.real->lots) {
+            lo = glm::min(lo, l.pos);
+            hi = glm::max(hi, l.pos);
+        }
+        for (const cityplan::Street& s : r.real->streets)
+            for (const glm::vec2& p : s.pts) {
+                lo = glm::min(lo, p);
+                hi = glm::max(hi, p);
+            }
+        return lo.x <= hi.x;
+    }
+    const float reach = 0.75f * std::max(g.sizeX, g.sizeZ);
+    lo = g.center - glm::vec2(reach);
+    hi = g.center + glm::vec2(reach);
+    return true;
+}
+
+} // namespace
+
+CitySystem::~CitySystem() { stopWorkers(); }
+
+void CitySystem::startWorkers() {
+    if (!m_threads.empty()) return;
+    m_quit = false;
+    for (int k = 0; k < std::max(workers, 1); ++k)
+        m_threads.emplace_back([this] {
+            for (;;) {
+                Job job;
+                {
+                    std::unique_lock<std::mutex> lock(m_jobMutex);
+                    m_jobCv.wait(lock, [this] { return m_quit || !m_jobs.empty(); });
+                    if (m_quit) return;
+                    job = std::move(m_jobs.front());
+                    m_jobs.pop_front();
+                    ++m_running;
+                }
+                const auto t0 = std::chrono::steady_clock::now();
+                Result r;
+                r.townId = job.townId;
+                r.token  = job.token;
+                r.town   = cityplan::derive(job.rule, job.pal, job.ctx);
+                r.ms     = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - t0).count();
+                std::lock_guard<std::mutex> lock(m_jobMutex);
+                m_results.push_back(std::move(r));
+                --m_running;
+            }
+        });
+}
+
+void CitySystem::stopWorkers() {
+    {
+        std::lock_guard<std::mutex> lock(m_jobMutex);
+        m_quit = true;
+        m_jobs.clear();
+    }
+    m_jobCv.notify_all();
+    for (std::thread& t : m_threads) t.join();
+    m_threads.clear();
+}
+
+bool CitySystem::busy() const {
+    for (const Built& b : m_built)
+        if (b.dirty || b.inflight) return true;
+    if (!m_waiting.empty()) return true;
+    std::lock_guard<std::mutex> lock(m_jobMutex);
+    return !m_jobs.empty() || m_running > 0 || !m_results.empty();
+}
+
+bool CitySystem::settled() const {
+    for (const Built& b : m_built)
+        if (b.dirty) return false;
+    std::lock_guard<std::mutex> lock(m_jobMutex);
+    return m_jobs.empty() && m_running == 0;
+}
+
+bool CitySystem::shown(int i) const {
+    return i >= 0 && i < static_cast<int>(m_built.size()) && m_built[static_cast<std::size_t>(i)].shown;
+}
+
+void CitySystem::updateAsync(std::vector<MaterialDef>& materials) {
+    startWorkers();
+    // What came back: uploaded now (this is the GL thread) and its CPU copy let
+    // go, then put in place -- or kept waiting while held.
+    std::vector<Result> back;
+    {
+        std::lock_guard<std::mutex> lock(m_jobMutex);
+        back.swap(m_results);
+    }
+    for (Result& r : back) {
+        r.meshes.reserve(r.town.district.batches.size());
+        for (city::Batch& batch : r.town.district.batches) {
+            r.meshes.push_back(fitzel::Mesh::create(batch.data));
+            batch.data = fitzel::MeshData{};
+        }
+        r.uploaded = true;
+        m_waiting.push_back(std::move(r));
+    }
+    if (!hold && !m_waiting.empty()) {
+        bool any = false;
+        for (Result& r : m_waiting)
+            for (std::size_t i = 0; i < towns.size() && i < m_built.size(); ++i) {
+                if (towns[i].id != r.townId) continue;
+                Built& b = m_built[i];
+                // A result for a town that has since been reset (an undo, a
+                // load) is stale: that town is dirty again and goes out anew.
+                if (b.inflight == r.token) {
+                    b.town     = std::move(r.town);
+                    b.meshes   = std::move(r.meshes);
+                    b.ms       = r.ms;
+                    b.inflight = 0;
+                    b.shown    = true;
+                    any = true;
+                }
+                break;
+            }
+        m_waiting.clear();
+        if (any) ++m_revision;
+    }
+
+    // What is dirty and not already out goes out -- at most one job per town:
+    // the edits made while it is away wait for the next.
+    bool anyDirty = false;
+    for (const Built& b : m_built) anyDirty |= b.dirty && !b.inflight;
+    if (!anyDirty) return;
+    const std::vector<cityplan::RoadLine> lines = roadLines ? roadLines() : std::vector<cityplan::RoadLine>{};
+    for (std::size_t i = 0; i < towns.size(); ++i) {
+        Built& b = m_built[i];
+        if (!b.dirty || b.inflight) continue;
+        b.dirty = false;
+        const cityplan::Rule& rule = towns[i];
+        if (!rule.enabled) {
+            b.town.clear();
+            b.meshes.clear();
+            b.shown = true;
+            ++m_revision;
+            continue;
+        }
+        Job job;
+        job.townId = rule.id;
+        job.token  = m_nextToken++;
+        job.rule   = rule;
+        job.pal    = cityplan::ensurePalettes(materials, rule);
+        m_civic    = job.pal.civic;
+        m_hasCivic = true;
+        m_litWindows = job.pal.houseGlassLit;
+        m_litWindows.insert(m_litWindows.end(), {job.pal.props.glowWhite, job.pal.props.glowWarm,
+                                                 job.pal.civic.neon});
+        if (loadTexture)
+            for (MaterialDef& m : materials) {
+                if (m.texId.valid() && !m.tex) m.tex = loadTexture(m.texId);
+                if (m.normalTexId.valid() && !m.normalTex) m.normalTex = loadTexture(m.normalTexId);
+            }
+        job.ctx.groundAt = groundAt;
+        job.ctx.isWater  = isWater;
+        job.ctx.protos   = protos;
+        glm::vec2 lo, hi;
+        if (townBox(rule, lo, hi)) {
+            constexpr float kReach = 150.0f;
+            lo -= glm::vec2(kReach);
+            hi += glm::vec2(kReach);
+            for (const cityplan::RoadLine& l : lines) {
+                glm::vec2 a(1e30f), z(-1e30f);
+                for (const glm::vec2& p : l.pts) { a = glm::min(a, p); z = glm::max(z, p); }
+                if (a.x <= hi.x && z.x >= lo.x && a.y <= hi.y && z.y >= lo.y) job.ctx.roads.push_back(l);
+            }
+        }
+        if (modelBounds) {
+            std::map<std::string, std::pair<glm::vec3, glm::vec3>> known;
+            for (const cityplan::CivicSlot& slot : rule.civic) {
+                glm::vec3 a, z;
+                if (!slot.model.empty() && !known.count(slot.model) && modelBounds(slot.model, a, z))
+                    known[slot.model] = {a, z};
+            }
+            job.ctx.modelBounds = [known](const std::string& m, glm::vec3& a, glm::vec3& z) {
+                const auto it = known.find(m);
+                if (it == known.end()) return false;
+                a = it->second.first;
+                z = it->second.second;
+                return true;
+            };
+        }
+        b.inflight = job.token;
+        {
+            std::lock_guard<std::mutex> lock(m_jobMutex);
+            m_jobs.push_back(std::move(job));
+        }
+        m_jobCv.notify_one();
+    }
 }
 
 void CitySystem::forEachDraw(const glm::vec3& eye,
@@ -101,6 +309,7 @@ void CitySystem::forEachDraw(const glm::vec3& eye,
             const glm::vec3 d = glm::max(glm::max(batches[i].lo - eye, eye - batches[i].hi),
                                          glm::vec3(0.0f));
             if (glm::dot(d, d) > r2) continue;
+            if (!m_hidden.empty() && m_hidden.count({towns[t].id, batches[i].chunk})) continue;
             draw(b.meshes[i], batches[i].material, batches[i].castsShadow);
         }
     }
@@ -109,7 +318,12 @@ void CitySystem::forEachDraw(const glm::vec3& eye,
 void CitySystem::forEachCollider(const std::function<void(const city::Piece&)>& fn) const {
     for (std::size_t t = 0; t < m_built.size() && t < towns.size(); ++t) {
         if (!towns[t].enabled) continue;
-        for (const city::Piece& pc : m_built[t].town.district.colliders) fn(pc);
+        for (const city::Piece& pc : m_built[t].town.district.colliders) {
+            if (!m_hidden.empty() &&
+                m_hidden.count({towns[t].id, cityplan::buildingChunk({pc.center.x, pc.center.z})}))
+                continue;
+            fn(pc);
+        }
     }
 }
 
@@ -121,6 +335,9 @@ void CitySystem::forEachModel(
         for (const cityplan::ModelPlacement& m : m_built[t].town.models) {
             const glm::vec3 d = glm::vec3(m.transform[3]) - eye;
             if (glm::dot(d, d) > r2) continue;
+            if (!m_hidden.empty() &&
+                m_hidden.count({towns[t].id, cityplan::buildingChunk({m.transform[3].x, m.transform[3].z})}))
+                continue;
             fn(m.model, m.transform);
         }
     }
@@ -153,6 +370,14 @@ std::vector<cityplan::Bare> CitySystem::bareGround() const {
     for (std::size_t t = 0; t < m_built.size() && t < towns.size(); ++t)
         if (towns[t].enabled)
             out.insert(out.end(), m_built[t].town.bare.begin(), m_built[t].town.bare.end());
+    return out;
+}
+
+std::vector<glm::vec3> CitySystem::clearings(int i) const {
+    std::vector<glm::vec3> out;
+    if (i < 0 || i >= static_cast<int>(m_built.size()) || i >= count()) return out;
+    for (const cityplan::Placed& p : m_built[static_cast<std::size_t>(i)].town.placed)
+        out.push_back({p.pos.x, p.pos.y, p.radius});
     return out;
 }
 

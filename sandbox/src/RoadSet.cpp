@@ -163,6 +163,56 @@ bool RoadSet::buildAll(fitzel::TerrainEditField& edit, glm::vec2& outMin,
     return any;
 }
 
+bool RoadSet::buildNear(const std::vector<int>& ids, fitzel::TerrainEditField& edit,
+                        glm::vec2& outMin, glm::vec2& outMax, std::vector<RoadSystem*>* rebuilt) {
+    // The ground the new roads reach: their control points, padded by the
+    // corridor and a junction apron's worth.
+    glm::vec2 lo(1e30f), hi(-1e30f);
+    for (int id : ids) {
+        const int i = indexOfId(id);
+        if (i < 0) continue;
+        const RoadSystem& r = *m_live[static_cast<std::size_t>(i)];
+        const float reach = r.gradeReach() + 16.0f;
+        for (const glm::vec2& p : r.roadPts) {
+            lo = glm::min(lo, p - glm::vec2(reach));
+            hi = glm::max(hi, p + glm::vec2(reach));
+        }
+    }
+    if (lo.x > hi.x) return false;
+    // Every road with ground in there is built again: the new road's junctions
+    // are theirs too, and a cell in the box is settled from all of them.
+    const std::vector<roadjunction::Plan> plans = planJunctions();
+    RoadSystem::GradeClaims claims;
+    bool any = false;
+    for (std::size_t i = 0; i < m_live.size(); ++i) {
+        RoadSystem& r = *m_live[i];
+        const float reach = r.gradeReach();
+        glm::vec2 a(1e30f), z(-1e30f);
+        for (const glm::vec2& p : r.roadPts) { a = glm::min(a, p); z = glm::max(z, p); }
+        if (a.x - reach > hi.x || z.x + reach < lo.x || a.y - reach > hi.y || z.y + reach < lo.y) continue;
+        glm::vec2 mn, mx;
+        if (!r.buildWith(plans[i], edit, mn, mx, &claims)) continue;
+        any = true;
+        if (rebuilt) rebuilt->push_back(&r);
+    }
+    // Settled inside the box only. Out there the roads built again are what
+    // they were -- and their cells may be shared with roads this build did not
+    // ask, whose wishes a settle from these claims alone would overrule.
+    const float cell = edit.cell;
+    for (const auto& [key, c] : claims) {
+        const int ix = static_cast<int>(key >> 32);
+        const int iz = static_cast<int>(static_cast<std::int32_t>(key & 0xffffffff));
+        const glm::vec2 w(ix * cell, iz * cell);
+        if (w.x < lo.x || w.x > hi.x || w.y < lo.y || w.y > hi.y) continue;
+        const float h = c.height();
+        if (std::fabs(h - c.base) < 1e-4f) edit.deltas.erase(key);
+        else                               edit.deltas[key] = h - c.base;
+    }
+    outMin = lo;
+    outMax = hi;
+    return any;
+}
+
 void RoadSet::rebuildMeshes() {
     // The junctions are planned here too, not only in buildAll. A scene load
     // comes through this path and never touches the terrain (the graded corridor

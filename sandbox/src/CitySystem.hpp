@@ -1,9 +1,15 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -28,6 +34,11 @@ namespace fitzel { struct TerrainEditField; }
 //     edit, and whenever the ground or the roads under a town moved.
 class CitySystem {
 public:
+    CitySystem() = default;
+    ~CitySystem();
+    CitySystem(const CitySystem&) = delete;
+    CitySystem& operator=(const CitySystem&) = delete;
+
     std::vector<cityplan::Rule> towns;
 
     // --- Scene hooks, set once by main ---------------------------------------
@@ -63,6 +74,10 @@ public:
         std::vector<fitzel::Mesh> meshes;   // parallel to town.district.batches
         bool                      dirty = true;
         double                    ms = 0.0; // last derive, for the panel
+        // Async only: the job out for it (0 = none), and whether a derive has
+        // ever been put in place -- until then it draws nothing.
+        std::uint64_t             inflight = 0;
+        bool                      shown = false;
     };
     const std::vector<Built>& built() const { return m_built; }
     // Changes whenever any town was derived anew (for what follows the towns,
@@ -81,6 +96,8 @@ public:
     void forEachCollider(const std::function<void(const city::Piece&)>& fn) const;
     // Where the forest must leave room: (x, z, radius) per building.
     std::vector<glm::vec3> clearings() const;
+    // ...for one town only.
+    std::vector<glm::vec3> clearings(int i) const;
     // How far from a street's centreline a town's pavement reaches (0 = no town
     // paves): the grass has to stay out of that, or it grows through the slabs.
     float kerbReach() const;
@@ -134,6 +151,41 @@ public:
     void requestBuild() { m_buildRequest = true; }
     bool consumeBuildRequest() { const bool b = m_buildRequest; m_buildRequest = false; return b; }
 
+    // --- Buildings taken away a chunk at a time (the city game) ------------------
+    // A town's chunk hidden here is not drawn, its models and colliders left out
+    // too: its buildings -- only they, see cityplan::buildingChunk -- are gone
+    // from the picture and its streets stay. Nothing is re-derived for it, and
+    // the hidden set is not saved: whoever hides a chunk shows what stands
+    // there now some other way (the game's own cells).
+    void hideChunk(int townId, int chunk)       { m_hidden.insert({townId, chunk}); }
+    void showChunk(int townId, int chunk)       { m_hidden.erase({townId, chunk}); }
+    void showAllChunks()                        { m_hidden.clear(); }
+    bool chunkHidden(int townId, int chunk) const { return m_hidden.count({townId, chunk}) != 0; }
+
+    // --- Deriving off this thread ---------------------------------------------------
+    // With `async` on, update() hands the dirty towns to worker threads instead
+    // of deriving them in place, and puts each one in when it comes back (the
+    // old one drawing until then), so a change never stalls the frame. The hooks
+    // are then called from those threads: groundAt and isWater must be safe for
+    // that (terrainHeight on a copy of the settings is, and so are the rivers'
+    // reads while nobody edits them); roadLines and modelBounds are asked here
+    // and their answers handed over -- the roads cut to what is near the town.
+    // For the city game's cells; the editor's towns stay synchronous.
+    bool async   = false;
+    int  workers = 4;
+    // Houses shared by every derive this system runs (see cityplan::ProtoCache).
+    // Only for towns that all build the same houses.
+    std::shared_ptr<cityplan::ProtoCache> protos;
+    // Held: derives that come back wait (uploaded, not drawn) until released,
+    // so towns that must change together change in the same frame.
+    bool hold = false;
+    // Anything queued, out or waiting to be put in place.
+    bool busy() const;
+    // Everything asked for is back -- uploaded, and put in place unless held.
+    bool settled() const;
+    // Town `i` has been derived and put in place at least once.
+    bool shown(int i) const;
+
     // --- Undo --------------------------------------------------------------------
     struct Snapshot {
         std::vector<cityplan::Rule> towns;
@@ -150,6 +202,35 @@ public:
 
 private:
     void sync();   // m_built parallel to towns
+    void updateAsync(std::vector<MaterialDef>& materials);
+    void startWorkers();
+    void stopWorkers();
+
+    struct Job {
+        int                 townId = 0;
+        std::uint64_t       token  = 0;
+        cityplan::Rule      rule;
+        cityplan::Palettes  pal;
+        cityplan::Context   ctx;
+    };
+    struct Result {
+        int                 townId = 0;
+        std::uint64_t       token  = 0;
+        cityplan::Town      town;
+        std::vector<fitzel::Mesh> meshes;   // uploaded here, once it is back
+        double              ms = 0.0;
+        bool                uploaded = false;
+    };
+    std::vector<std::thread> m_threads;
+    mutable std::mutex       m_jobMutex;
+    std::condition_variable  m_jobCv;
+    std::deque<Job>          m_jobs;
+    std::vector<Result>      m_results;     // back from the workers (under m_jobMutex)
+    std::vector<Result>      m_waiting;     // uploaded, held (this thread only)
+    int                      m_running = 0; // jobs a worker is on
+    bool                     m_quit = false;
+    std::uint64_t            m_nextToken = 1;
+    std::set<std::pair<int, int>> m_hidden;
 
     std::vector<Built> m_built;
     int                m_nextId = 1;

@@ -201,6 +201,11 @@ set(SANDBOX_RUNTIME_SOURCES
     # The small things of a street: signs, bins, adverts, manholes, house numbers.
     src/StreetProps.cpp
     src/CitySystem.cpp
+    # The city game: a real place's towns taken over as a town to run -- the
+    # simulation, the buildings and sites in the world, the HUD and tools.
+    src/CityGame.cpp
+    src/CityGameScene.cpp
+    src/CityGameUi.cpp
     # The towns as somewhere to go: named places and a way on foot over the
     # pavements (game.townPlaces / townPath / streetAt).
     src/TownNav.cpp
@@ -1023,6 +1028,21 @@ target_link_libraries(reverbzonecheck PRIVATE fitzel nlohmann_json::nlohmann_jso
 #   build/linux/bin/treefellcheck
 add_executable(treefellcheck tools/treefellcheck.cpp src/TreeField.cpp src/Ecology.cpp src/SandboxMath.cpp)
 target_link_libraries(treefellcheck PRIVATE fitzel)
+
+# citygamecheck -- the city game's simulation (CityGame.hpp) on a made-up valley:
+# take-over, zoning along the roads (off roads, water, rails and each other,
+# stable under the brush), growth by demand, money and calendar, pulling down,
+# streets, save/load, three years without anything running away. Pure, no GL.
+# `--scene <file.fitzel>` takes a real scene's towns over and prints the numbers.
+#   build/linux/bin/citygamecheck
+add_executable(citygamecheck tools/citygamecheck.cpp src/CityGame.cpp src/CityPlan.cpp src/CivicGen.cpp
+                             src/StreetProps.cpp src/CityGen.cpp src/TownNav.cpp
+                             src/StreetSign.cpp src/PolyFill.cpp
+                             src/BuildingGen.cpp src/HouseGen.cpp
+                             src/Component.cpp src/Primitives.cpp src/EditMesh.cpp
+                             src/EditMeshTools.cpp src/EditMeshSweep.cpp
+                             src/PropertyMeta.cpp src/MultiShot.cpp)
+target_link_libraries(citygamecheck PRIVATE fitzel nlohmann_json::nlohmann_json)
 
 # towncheck -- every town preset laid out and built on synthetic ground: one
 # street per grid line, nothing solid in a carriageway, no overlapping or

@@ -105,6 +105,15 @@ public:
     // can grade one cell to two heights.
     bool buildAll(fitzel::TerrainEditField& edit, glm::vec2& outMin,
                   glm::vec2& outMax);
+    // Build the roads `ids` (RoadSet ids) and every road that comes near them --
+    // the streets a new one meets -- and settle the ground only round the new
+    // ones: what buildAll does, for one street laid into a scene of hundreds
+    // (the city game). The roads further off keep their corridor and their
+    // mesh; the ones re-lofted are handed back in `rebuilt`. [outMin,outMax]
+    // is the rectangle whose ground changed.
+    bool buildNear(const std::vector<int>& ids, fitzel::TerrainEditField& edit,
+                   glm::vec2& outMin, glm::vec2& outMax,
+                   std::vector<RoadSystem*>* rebuilt = nullptr);
     // Re-loft every committed road on the current terrain (after a scene load or
     // a terrain change). Touches no terrain of its own.
     void rebuildMeshes();

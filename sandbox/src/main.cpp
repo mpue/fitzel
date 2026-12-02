@@ -219,6 +219,8 @@
 #include "WeatherPreset.hpp"
 #include "SkyLayers.hpp"
 #include "RaceHud.hpp"
+#include "CityGameScene.hpp"
+#include "CityGameUi.hpp"
 #include "Showroom.hpp"
 #include "Difficulty.hpp"
 #include "Leaderboard.hpp"
@@ -1295,6 +1297,131 @@ static int appMain(int argc, char** argv) {
         // at the doors, out again a few stops on (TramRiders).
         TramRiders tramRiders;
         TownLamps townLamps;         // the towns' street lamps, from their prefabs
+        // --- The city game (CityGameScene.hpp) --------------------------------
+        // A scene with a City game component is a town to run in Play: its real
+        // place's towns taken over, the HUD and the tools over the view. Begun
+        // once the towns are derived (see "The city game" in the frame); the
+        // ground its streets grade is put back at Stop from `cityGround`.
+        citygame::Scene cityGame;
+        citygame::Ui    cityUi;
+        bool            cityGamePending = false;
+        TerrainEditField cityGround;
+        glm::vec2       cityEditMin(1e30f), cityEditMax(-1e30f);   // where the streets graded
+        int             cityClearRev = -1, cityBareRev = -1;
+        double          cityClearAt = -1e9;
+        // FITZEL_CITY="look=x:z:dist:yaw;speed=3;zone=W:x:z:r;street=x:z:x:z;days=30;mark=a;..."
+        // -- the city game played without hands, for a test run: each step once
+        // the one before is done (days= waits for game days, wait= for seconds;
+        // mark= logs "[Fitzel] FITZEL_CITY mark <name>" to take a picture on).
+        // Also: unzone=x:z:r, demolish=x:z, select=x:z, tool=<W|W+|G|I|street|
+        // info|unzone|demolish|none>, cursor=x:z (the pointer held there),
+        // brush=r, zoneview=0|1, budget=0|1, log, save.
+        struct CityScript {
+            std::vector<std::string> steps;
+            std::size_t at = 0;
+            double waitUntil = -1.0;
+            int    dayUntil  = -1;
+        } cityScript;
+        if (const char* spec = std::getenv("FITZEL_CITY")) {
+            std::string rest = spec;
+            while (!rest.empty()) {
+                const std::size_t semi = rest.find(';');
+                if (const std::string step = rest.substr(0, semi); !step.empty()) cityScript.steps.push_back(step);
+                rest = semi == std::string::npos ? std::string() : rest.substr(semi + 1);
+            }
+        }
+        glm::vec3 cityFakePointer(0.0f);
+        bool      cityFakeOn = false;
+        std::string cityShot;   // shot=<name>: the finished frame, HUD and all, to <name>.png
+        cityGame.groundAt = [&streamer](float x, float z) { return streamer.heightAt(x, z); };
+        cityGame.isWater  = [&](float x, float z) {
+            float surf = 0.0f;
+            return rivers.sample(glm::vec2(x, z), surf) || streamer.heightAt(x, z) < waterLevel;
+        };
+        // The railways: the world generator's tracks (and anyone's).
+        cityGame.rails = [&splines] {
+            std::vector<std::vector<glm::vec2>> out;
+            for (int i = 0; i < static_cast<int>(splines.paths.size()); ++i) {
+                const SplineSystem::Path& p = splines.paths[static_cast<std::size_t>(i)];
+                if (!p.enabled || p.kind != splinegen::Kind::Rail) continue;
+                std::vector<glm::vec2> line;
+                for (const glm::vec3& q : splines.line(i)) line.push_back({q.x, q.z});
+                if (line.size() >= 2) out.push_back(std::move(line));
+            }
+            return out;
+        };
+        cityGame.loadTexture = [&assetDb](const fitzel::AssetId& id) { return assetDb.loadTexture(id); };
+        // A street the player laid: graded and lofted with the roads it meets,
+        // the rest of the scene's left as they are (RoadSet::buildNear).
+        cityGame.buildRoads = [&](const std::vector<int>& ids) {
+            using clk = std::chrono::steady_clock;
+            auto ms = [](clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); };
+            const auto t0 = clk::now();
+            glm::vec2 mn, mx;
+            std::vector<RoadSystem*> rebuilt;
+            double tBuild = 0.0, tPublish = 0.0, tSide = 0.0;
+            if (roads.buildNear(ids, sculptWork, mn, mx, &rebuilt)) {
+                tBuild = ms(t0);
+                const auto t1 = clk::now();
+                publishSculpt();
+                streamer.editsChanged(mn, mx);
+                tPublish = ms(t1);
+                cityEditMin = glm::min(cityEditMin, mn);
+                cityEditMax = glm::max(cityEditMax, mx);
+                const auto t2 = clk::now();
+                for (RoadSystem* r : rebuilt) {
+                    r->rebuildSideObjects();
+                    r->rebuildCity();
+                }
+                tSide = ms(t2);
+                // Only the tracks through the ground that moved follow it (a
+                // tram in the street, a line the street crosses): re-making every
+                // railway in the valley for one street is a second of nothing.
+                for (int i = 0; i < static_cast<int>(splines.paths.size()); ++i)
+                    for (const glm::vec2& q : splines.paths[static_cast<std::size_t>(i)].points)
+                        if (q.x >= mn.x - 50.0f && q.x <= mx.x + 50.0f && q.y >= mn.y - 50.0f && q.y <= mx.y + 50.0f) {
+                            splines.touch(i);
+                            break;
+                        }
+            }
+            std::fprintf(stderr, "[Fitzel] city game: %zu street(s) built with %zu road(s) in %.0f ms "
+                         "(grade %.0f, publish %.0f, side %.0f)\n",
+                         ids.size(), rebuilt.size(), ms(t0), tBuild, tPublish, tSide);
+        };
+        // What the ground and the roads are, for a test run to compare before
+        // and after a game: the graded cells, their sum, the living roads.
+        auto cityFingerprint = [&] {
+            double sum = 0.0;
+            for (const auto& [k, v] : sculptWork.deltas) sum += v;
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "%zu ground cells (sum %.3f), %d roads", sculptWork.deltas.size(), sum,
+                          roads.count());
+            return std::string(buf);
+        };
+        // Leave the game: its save written, the towns and roads as they were,
+        // and the ground its streets graded put back.
+        auto endCityGame = [&] {
+            cityGamePending = false;
+            cityUi.reset();
+            if (!cityGame.active()) return;
+            const bool laid = cityGame.laidStreets();
+            cityGame.end();
+            if (laid) {
+                sculptWork = std::move(cityGround);
+                publishSculpt();
+                if (cityEditMin.x <= cityEditMax.x) streamer.editsChanged(cityEditMin, cityEditMax);
+                roads.rebuildMeshes();
+                roads.rebuildSideObjects();
+                splines.touch();
+            }
+            cityGround = TerrainEditField{};
+            cityGround.cell = sculptWork.cell;
+            if (std::getenv("FITZEL_CITY")) std::fprintf(stderr, "[Fitzel] FITZEL_CITY after the game: %s\n",
+                                                         cityFingerprint().c_str());
+            cityEditMin = glm::vec2(1e30f);
+            cityEditMax = glm::vec2(-1e30f);
+            cityClearRev = cityBareRev = -1;
+        };
         SkidSystem skids(lit);       // tyre skid marks laid while wheels slip in Play
         TrailSystem trails(lit);     // vapour contrails streaming behind the racers
         // Lock-on missiles for the flown glider. Owns its own targeting, flight,
@@ -8816,6 +8943,15 @@ static int appMain(int argc, char** argv) {
                 ? std::string()
                 : std::filesystem::path(currentProject).parent_path().filename().string();
             host.scriptsDir = scriptsDir();
+            // A city game: begun in the frame once the towns are derived, the
+            // ground kept for Stop (the game's streets grade it).
+            cityGamePending = false;
+            for (const Entity& e : entities)
+                if (e.activeInHierarchy && e.components.get<CityGameComponent>()) cityGamePending = true;
+            cityUi.reset();
+            if (cityGamePending) cityGround = sculptWork;
+            if (cityGamePending && std::getenv("FITZEL_CITY"))
+                std::fprintf(stderr, "[Fitzel] FITZEL_CITY before the game: %s\n", cityFingerprint().c_str());
             pendingSpawns.clear();
             pendingSpawnVel.clear();
             pendingDestroy.clear();
@@ -9183,6 +9319,7 @@ static int appMain(int argc, char** argv) {
 #endif
             csharp.stop();          // OnDestroy while the world they knew is still there
             townTraffic.endPlay();
+            endCityGame();
             // Hand the craft and the camera back before the snapshot restore.
             showroomUi.end(entities, camera);
             lens.clear();           // the editor's view has no lens to wipe
@@ -10781,9 +10918,13 @@ static int appMain(int argc, char** argv) {
             // before the player leaves.
             const bool escIsScripts =
                 playMode && (scripts.inputCaptured() || scripts.escapeHeld());
+            // ...and the city game's while a tool or a card is open: Esc puts the
+            // tool down, a second one leaves Play.
+            const bool escIsCity = playMode && cityGame.active() && cityUi.wantsEscape();
+            if (escDown && !prevEsc && escIsCity && !escIsMenuKey && !gfxUi.open()) cityUi.escape();
             if (!escDown)                                      escTakenByHost = false;
             else if (!prevEsc && (escIsMenuKey || gfxUi.open())) escTakenByHost = true;
-            if (escDown && !prevEsc && !escIsMenuKey && !gfxUi.open() && !escIsScripts) {
+            if (escDown && !prevEsc && !escIsMenuKey && !gfxUi.open() && !escIsScripts && !escIsCity) {
 #ifdef __EMSCRIPTEN__
                 // A tab is not closed from inside: in the browser Esc only
                 // gives the pointer back, and ending the loop would leave a
@@ -12154,11 +12295,18 @@ static int appMain(int argc, char** argv) {
                 const std::vector<glm::vec2> cls = roads.centerlines();
                 const float roadW = roads.maxWidth();
                 // ...nor on a town's paved plots: a forecourt is not a meadow.
-                if (towns.revision() != townBareRev) {
+                if (towns.revision() != townBareRev ||
+                    (cityGame.active() && cityGame.vegRevision() != cityBareRev)) {
                     townBareRev = towns.revision();
+                    cityBareRev = cityGame.vegRevision();
                     veg.bare.clear();
                     for (const cityplan::Bare& b : towns.bareGround())
                         veg.bare.push_back({b.c, b.u, b.hu, b.hv});
+                    // ...nor on the city game's plots being built, nor round its blocks.
+                    if (cityGame.active())
+                        for (const cityplan::Bare& b : cityGame.bare())
+                            veg.bare.push_back({b.c, b.u, b.hu, b.hv});
+                    veg.grassDirty = true;
                 }
                 // Past the pavements too: a blade taller than a kerb shows through.
                 if (veg.updateGrass(camXZ, cls, std::max(roadW * 0.5f + 1.5f, towns.kerbReach()),
@@ -12172,7 +12320,12 @@ static int appMain(int argc, char** argv) {
                 // knowing the scene exists. Taken while editing (and once when a
                 // game starts straight into Play): in Play things move, and every
                 // move would regrow the field.
-                if (!playMode || veg.treeClearings.empty()) {
+                // The city game builds in Play: its new plots clear the trees as
+                // they are taken -- the field re-planned, every couple of seconds
+                // at most.
+                const bool cityCleared = cityGame.active() && cityGame.vegRevision() != cityClearRev &&
+                                         now - cityClearAt > 2.0;
+                if (!playMode || veg.treeClearings.empty() || cityCleared) {
                     std::vector<glm::vec3> clear;
                     for (const Entity& e : entities) {
                         if (!e.activeInHierarchy) continue;
@@ -12193,6 +12346,13 @@ static int appMain(int argc, char** argv) {
                     // ...and every building a town put up.
                     const std::vector<glm::vec3> townClear = towns.clearings();
                     clear.insert(clear.end(), townClear.begin(), townClear.end());
+                    if (cityGame.active()) {
+                        const std::vector<glm::vec3> cityClear = cityGame.clearings();
+                        clear.insert(clear.end(), cityClear.begin(), cityClear.end());
+                        if (cityCleared) veg.treeCenter = glm::vec2(1e9f);   // re-plan now
+                        cityClearRev = cityGame.vegRevision();
+                        cityClearAt  = now;
+                    }
                     veg.treeClearings = std::move(clear);
                 }
                 // Felled and burning trees fall and burn in Play and are gone with it.
@@ -17292,6 +17452,174 @@ static int appMain(int argc, char** argv) {
                 buildRoad();
             }
             towns.update(materials);
+            // --- The city game (CityGameScene.hpp) ---------------------------------
+            // Begun once every town is derived: what it takes over is the towns as
+            // they stand. Then its clock and what follows from it, every frame.
+            if (playMode && cityGamePending && !cityGame.active()) {
+                const CityGameComponent* cg = nullptr;
+                for (const Entity& e : entities)
+                    if (e.activeInHierarchy && !cg) cg = e.components.get<CityGameComponent>();
+                if (!cg) {
+                    cityGamePending = false;
+                } else {
+                    cityGame.tuning.startMoney = cg->startMoney;
+                    cityGame.tuning.startYear  = cg->startYear;
+                    const std::string scene = std::filesystem::path(currentProject).stem().string();
+                    const std::string slot  = cg->slot.empty() ? "city-" + scene : cg->slot;
+                    std::string why;
+                    if (cityGame.begin(towns, roads, materials, host.saveGame.empty() ? std::string("fitzel") : host.saveGame,
+                                       slot, &why)) {
+                        cityGamePending = false;
+                    } else if (!why.empty()) {
+                        cityGamePending = false;
+                        std::fprintf(stderr, "[Fitzel] city game: %s\n", why.c_str());
+                        host.hud = why;
+                    }
+                }
+            }
+            if (cityGame.active()) {
+                FZ_ZONE("city game");
+                cityGame.update(dt, materials);
+                if (cityUi.takeRestart()) cityGame.restart(materials);
+            }
+            // A test run (FITZEL_CITY) says which frames hitched while the game ran,
+            // and the profiler zone that took longest in the frame before.
+            if (cityGame.active() && !cityScript.steps.empty()) {
+                static double cityLastNow = 0.0;
+                const double gap = now - cityLastNow;
+                if (cityLastNow > 0.0 && gap > 0.034) {
+                    const prof::ZoneStat* worst = nullptr;
+                    for (const prof::ZoneStat& z : prof::zones())
+                        if (!worst || z.last > worst->last) worst = &z;
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY slow frame %.0f ms (%s %.0f ms) on %s\n", gap * 1000.0,
+                                 worst ? worst->name : "?", worst ? worst->last : 0.0,
+                                 citygame::dateText(cityGame.city.day, cityGame.city.startYear).c_str());
+                }
+                cityLastNow = now;
+            }
+            // FITZEL_CITY_PLAY: the editor goes into Play by itself once the scene
+            // is up (the steps can then `stop` it, as the Stop button would).
+            {
+                static bool autoPlay = std::getenv("FITZEL_CITY_PLAY") != nullptr;
+                if (autoPlay && !playMode && !sceneLoad.active && !currentProject.empty() && towns.count() > 0 &&
+                    towns.shown(0)) {
+                    autoPlay = false;
+                    startPlay();
+                }
+            }
+            // The test hook's steps (FITZEL_CITY), each once the one before is done.
+            while (cityGame.active() && cityScript.at < cityScript.steps.size()) {
+                if (now < cityScript.waitUntil || cityGame.city.day < cityScript.dayUntil) break;
+                const std::string& step = cityScript.steps[cityScript.at++];
+                const std::size_t eq = step.find('=');
+                const std::string cmd = step.substr(0, eq);
+                std::vector<std::string> a;
+                for (std::string r = eq == std::string::npos ? std::string() : step.substr(eq + 1); !r.empty();) {
+                    const std::size_t c = r.find(':');
+                    a.push_back(r.substr(0, c));
+                    r = c == std::string::npos ? std::string() : r.substr(c + 1);
+                }
+                auto num = [&](std::size_t i, float d = 0.0f) {
+                    return i < a.size() ? std::strtof(a[i].c_str(), nullptr) : d;
+                };
+                auto zoneOf = [](const std::string& z) {
+                    return z == "W" ? citygame::Zone::Low : z == "W+" ? citygame::Zone::High
+                         : z == "G" ? citygame::Zone::Commercial : z == "I" ? citygame::Zone::Industrial
+                         : citygame::Zone::None;
+                };
+                citygame::City& cc = cityGame.city;
+                if (cmd == "look" && !a.empty() && a[0] == "site") {
+                    // The newest building site, from `dist` metres.
+                    const citygame::Plot* site = nullptr;
+                    for (const citygame::Plot& p : cc.plots)
+                        if (p.state == citygame::State::Site && (!site || p.since >= site->since)) site = &p;
+                    if (site && host.rtsFocus)
+                        host.rtsFocus(site->lot.pos.x, site->lot.pos.y, num(1, 60.0f), a.size() > 2 ? num(2) : NAN);
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY look at site %d\n", site ? site->id : -1);
+                } else if (cmd == "look") {
+                    if (host.rtsFocus) host.rtsFocus(num(0), num(1), num(2, -1.0f), a.size() > 3 ? num(3) : NAN);
+                } else if (cmd == "speed") {
+                    cc.speed = glm::clamp(static_cast<int>(num(0)), 0, 3);
+                } else if (cmd == "zone" && !a.empty()) {
+                    citygame::CandidateStats why;
+                    cityGame.index.sync(cc, cityGame.world);
+                    citygame::candidates(cc, cityGame.world, cityGame.index, {num(1), num(2)}, num(3, 40.0f),
+                                         zoneOf(a[0]), &why);
+                    const int n = cityGame.zoneAt({num(1), num(2)}, num(3, 40.0f), zoneOf(a[0]));
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY zone %s: %d plots (of %d: bend %d road %d water %d "
+                                 "rail %d slope %d height %d taken %d)\n", a[0].c_str(), n, why.tried, why.bend,
+                                 why.road, why.water, why.rail, why.slope, why.height, why.taken);
+                } else if (cmd == "unzone") {
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY unzone: %d plots\n",
+                                 citygame::unzone(cc, {num(0), num(1)}, num(2, 40.0f)));
+                } else if (cmd == "street") {
+                    std::vector<glm::vec2> pts;
+                    for (std::size_t i = 0; i + 1 < a.size(); i += 2) pts.push_back({num(i), num(i + 1)});
+                    std::string why;
+                    const int sid = cityGame.layStreet(pts, &why);
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY street: %s\n",
+                                 sid > 0 ? cc.streets.back().name.c_str() : why.c_str());
+                } else if (cmd == "demolish" || cmd == "select") {
+                    cityGame.index.sync(cc, cityGame.world);
+                    const int id = citygame::plotAt(cc, cityGame.index, {num(0), num(1)});
+                    if (cmd == "select") cityUi.select(id);
+                    else std::fprintf(stderr, "[Fitzel] FITZEL_CITY demolish %d: %s\n", id,
+                                      id > 0 && cityGame.demolish(id) ? "done" : "refused");
+                } else if (cmd == "tool" && !a.empty()) {
+                    using T = citygame::Ui::Tool;
+                    const citygame::Zone z = zoneOf(a[0]);
+                    if (z != citygame::Zone::None) cityUi.setTool(T::Zone, z);
+                    else cityUi.setTool(a[0] == "street" ? T::Street : a[0] == "info" ? T::Info
+                                        : a[0] == "unzone" ? T::Unzone : a[0] == "demolish" ? T::Demolish : T::None);
+                    if (a[0] == "street" && a.size() >= 3) {
+                        std::vector<glm::vec2> pts;
+                        for (std::size_t i = 1; i + 1 < a.size(); i += 2) pts.push_back({num(i), num(i + 1)});
+                        cityUi.setStreetPoints(pts);
+                    }
+                } else if (cmd == "cursor") {
+                    cityFakeOn = !a.empty();
+                    cityFakePointer = glm::vec3(num(0), streamer.heightAt(num(0), num(1)), num(1));
+                } else if (cmd == "brush") {
+                    cityUi.setBrush(num(0, 40.0f));
+                } else if (cmd == "zoneview") {
+                    cityUi.setZoneView(num(0) != 0.0f);
+                } else if (cmd == "budget") {
+                    cityUi.setBudget(num(0) != 0.0f);
+                } else if (cmd == "days") {
+                    cityScript.dayUntil = cc.day + static_cast<int>(num(0));
+                } else if (cmd == "wait") {
+                    cityScript.waitUntil = now + num(0);
+                } else if (cmd == "save") {
+                    cityGame.save();
+                } else if (cmd == "stop") {
+                    stopPlay();
+                    break;
+                } else if (cmd == "restart") {
+                    cityGame.restart(materials);
+                } else if (cmd == "shot" && !a.empty()) {
+                    const char* dir = std::getenv("FITZEL_CITY_OUT");
+                    cityShot = (dir ? std::string(dir) + "/" : std::string()) + a[0] + ".png";
+                    cityScript.waitUntil = now + 0.3;   // the frame that takes it, and a breath
+                } else if (cmd == "log" || cmd == "mark") {
+                    if (host.rtsCamera) {
+                        glm::vec3 f;
+                        float d = 0.0f, yw = 0.0f, pt = 0.0f;
+                        if (host.rtsCamera(f, d, yw, pt))
+                            std::fprintf(stderr, "[Fitzel] FITZEL_CITY camera focus %.0f %.0f %.0f dist %.0f eye %.0f %.0f %.0f\n",
+                                         f.x, f.y, f.z, d, camera.position().x, camera.position().y, camera.position().z);
+                        else
+                            std::fprintf(stderr, "[Fitzel] FITZEL_CITY camera: no RTS view (eye %.0f %.0f %.0f)\n",
+                                         camera.position().x, camera.position().y, camera.position().z);
+                    }
+                    const citygame::Stats& st = cc.stats;
+                    std::fprintf(stderr, "[Fitzel] FITZEL_CITY %s %s: %s, %d people, %d jobs, %.0f EUR, "
+                                 "demand %.2f %.2f %.2f, %d sites, %d zoned, %zu plots\n",
+                                 cmd.c_str(), a.empty() ? "" : a[0].c_str(),
+                                 citygame::dateText(cc.day, cc.startYear).c_str(), st.residents,
+                                 st.jobsC + st.jobsI + st.jobsS, cc.money, cc.demand.r, cc.demand.c, cc.demand.i,
+                                 st.sites, st.zoned, cc.plots.size());
+                }
+            }
             {
                 const long long fzTraffic = prof::mark();
                 townTraffic.setView(camera.position(), proj * camera.viewMatrix(), views == 1);
@@ -17461,14 +17789,18 @@ static int appMain(int argc, char** argv) {
             // --- Towns (see CitySystem) ------------------------------------------
             // The same merged, world-space batches as the roadside city, culled
             // by their own draw range.
-            towns.forEachDraw(camera.position(),
-                [&](const Mesh& mesh, const fitzel::AssetId& mat, bool shadow) {
+            {
+                auto drawTown = [&](const Mesh& mesh, const fitzel::AssetId& mat, bool shadow) {
                     const int mi = document.materialIndex(mat);
                     if (mi < 0 || mi >= static_cast<int>(gpuMats.size())) return;
                     renderer.submit(mesh, gpuMats[mi], glm::mat4(1.0f), shadow,
                                     isMirror(materials[mi]), materials[mi].opacity,
                                     materials[mi].alphaMode == AlphaMode::Blend, shadow);
-                });
+                };
+                towns.forEachDraw(camera.position(), drawTown);
+                // ...and the city game's: its cells and building sites.
+                cityGame.forEachDraw(camera.position(), drawTown);
+            }
             townTraffic.forEachDraw([&](const Mesh& mesh, const fitzel::AssetId& mat) {
                 const int mi = document.materialIndex(mat);
                 if (mi < 0 || mi >= static_cast<int>(gpuMats.size())) return;
@@ -19443,6 +19775,34 @@ static int appMain(int argc, char** argv) {
                     shadowText(c.x - sz.x * 0.5f, vmin.y + pad,
                                IM_COL32(130, 210, 255, 255), bm);
                 }
+                // The city game's HUD and tools (CityGameUi), over the world and
+                // under the menus. The pointer is the game's: the RTS camera
+                // leaves it free.
+                if (cityGame.active()) {
+                    const glm::vec2 v0(vmin.x, vmin.y), vs(vsize.x, vsize.y);
+                    cityUi.project = [&, v0, vs](const glm::vec3& p, glm::vec2& out) {
+                        const glm::vec4 c = mainVP * glm::vec4(p, 1.0f);
+                        if (c.w <= 1e-4f) return false;
+                        out = glm::vec2((c.x / c.w * 0.5f + 0.5f) * vs.x, (0.5f - c.y / c.w * 0.5f) * vs.y);
+                        return true;
+                    };
+                    cityUi.pick = [&, vs](glm::vec2 px, glm::vec3& hit) {
+                        const glm::vec2 ndc(2.0f * px.x / vs.x - 1.0f, 1.0f - 2.0f * px.y / vs.y);
+                        return roadPickTerrain(ndc, mainVP, hit);
+                    };
+                    citygame::Ui::Input ci;
+                    ImVec2 m;
+                    ci.hover  = (viewportHovered || presentMode) && scriptMouse(m) && !uiMenuOpen && !gfxUi.open();
+                    ci.mouse  = ci.hover ? glm::vec2(m.x - vmin.x, m.y - vmin.y) : glm::vec2(-1.0f);
+                    ci.typing = gui.wantsKeyboard();
+                    // The test hook's pointer, held on a point of the ground.
+                    if (cityFakeOn && cityUi.project) {
+                        glm::vec2 px;
+                        if (cityUi.project(cityFakePointer, px)) { ci.mouse = px; ci.hover = true; }
+                    }
+                    FZ_ZONE("city hud");
+                    cityUi.frame(dl, v0, vs, ci, cityGame, dt);
+                }
                 // The racing HUD (speed, lap + times, the field, countdown, final
                 // classification) lives in RaceHud.cpp and reads the race state
                 // directly. `topInset` keeps it clear of the script's HUD line.
@@ -19741,6 +20101,22 @@ static int appMain(int argc, char** argv) {
             // before.
             static std::vector<unsigned char> filmShot;
             static int filmShotW = 0, filmShotH = 0;
+            // The city game's test hook asked for a picture (shot=): this frame,
+            // from the back buffer like a film's, flipped the right way up.
+            if (!cityShot.empty()) {
+                int sw = 0, sh = 0;
+                window.framebufferSize(sw, sh);
+                std::vector<unsigned char> px(static_cast<std::size_t>(sw) * sh * 4), up(px.size());
+                rhi::device().readPixels(rhi::FramebufferHandle{}, 0, rhi::Rect{0, 0, sw, sh},
+                                         rhi::Format::RGBA8, px.data());
+                const std::size_t row = static_cast<std::size_t>(sw) * 4;
+                for (int y = 0; y < sh; ++y)
+                    std::memcpy(&up[static_cast<std::size_t>(y) * row], &px[static_cast<std::size_t>(sh - 1 - y) * row], row);
+                for (std::size_t k = 3; k < up.size(); k += 4) up[k] = 255;
+                stbi_write_png(cityShot.c_str(), sw, sh, 4, up.data(), static_cast<int>(row));
+                std::fprintf(stderr, "[Fitzel] FITZEL_CITY shot %s\n", cityShot.c_str());
+                cityShot.clear();
+            }
             if (boot.filmSeconds > 0.0 && playMode) {
                 window.framebufferSize(filmShotW, filmShotH);
                 filmShot.resize(static_cast<std::size_t>(filmShotW) * filmShotH * 4);
@@ -19982,6 +20358,9 @@ static int appMain(int argc, char** argv) {
 #else
         while (window.isOpen()) frame();
 #endif
+        // A city game being played keeps where it got to (the player is quit,
+        // not stopped).
+        if (cityGame.active()) cityGame.save();
 
         // The C# scripts' OnDestroy, now, while the host and the world they call
         // into are still there. Left to ~CSharpScripts it would run after `host`
