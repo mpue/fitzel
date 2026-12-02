@@ -569,6 +569,10 @@ public:
     bool      slide     = false;             // slide (translate) vs swing (rotate)
     float     angle     = 90.0f;             // swing angle (degrees, around Y)
     glm::vec3 offset{0.0f, 0.0f, 2.0f};      // slide travel
+    // Swing: where the hinge axis (vertical) runs, from the entity's centre in its
+    // own closed frame. Zero turns the door about its middle, as before; a door
+    // leaf modelled on its own wants its hinge edge here, so it swings like one.
+    glm::vec3 hinge{0.0f};
     float     speed     = 2.5f;              // open/close rate (1/sec)
     bool      startOpen = false;             // initial state at Play start
 

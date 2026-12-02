@@ -137,11 +137,18 @@ private:
     // The dissolving copies of the materials handed to the renderer this frame
     // (it keeps references until the frame is drawn; a deque keeps them in place).
     mutable std::deque<fitzel::Material> m_dissolveMats;
+    // What one receiver of a placed decal took of it (world space), with the
+    // signature it was cut at; -1 is the ground.
+    struct Piece {
+        std::uint64_t    sig = 0;
+        fitzel::MeshData md;
+    };
     struct Placed {
         std::uint64_t sig = 0;
         bool          has = false;
         bool          seen = false;
         fitzel::Mesh  mesh;
+        std::unordered_map<int, Piece> pieces;
     };
     struct Thrown {
         fitzel::AssetId material;

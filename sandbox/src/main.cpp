@@ -8524,6 +8524,15 @@ static int appMain(int argc, char** argv) {
             outY = drawn;
             return true;
         };
+        // The ground a mist layer sits on, under (x, z) seen from height y: what
+        // is drawn there (terrain, a floor, a garden) -- never the height the
+        // terrain WOULD have, which a scene without terrain keeps in its settings
+        // all the same and which may be anywhere. Nothing below at all: 0.
+        auto mistGround = [&](float x, float y, float z) {
+            float g = 0.0f;
+            if (host.groundHeight(glm::vec3(x, y + 0.5f, z), 1000.0f, g)) return g;
+            return terrainOn ? streamer.heightAt(x, z) : 0.0f;
+        };
         // The towns as somewhere to go (TownNav.hpp): the pavements joined at
         // their crossings and every named place, derived anew the first time a
         // script asks after a town was.
@@ -9425,7 +9434,7 @@ static int appMain(int argc, char** argv) {
             decalDissolve = 0.0f;
             if (playWeatherSaved) {
                 const glm::vec3 eye = camera.position();
-                weather::apply(playWeatherBackup, liveWeather(), streamer.heightAt(eye.x, eye.z));
+                weather::apply(playWeatherBackup, liveWeather(), mistGround(eye.x, eye.y, eye.z));
                 volFogSet.center = playMistCenter;
                 playWeatherSaved = false;
             }
@@ -9882,7 +9891,7 @@ static int appMain(int argc, char** argv) {
                 const int i = weather::indexOf(ps, name);
                 if (i < 0) return false;
                 const glm::vec3 eye = camera.position();
-                weather::apply(ps[static_cast<std::size_t>(i)], liveWeather(), streamer.heightAt(eye.x, eye.z));
+                weather::apply(ps[static_cast<std::size_t>(i)], liveWeather(), mistGround(eye.x, eye.y, eye.z));
                 weatherCurrent = ps[static_cast<std::size_t>(i)].name;
                 return true;
             };
@@ -12442,7 +12451,7 @@ static int appMain(int argc, char** argv) {
             // --- Weather: a script's blend into a preset (game.weather) -------
             if (playMode && wxBlend.active) {
                 const glm::vec3 eye = camera.position();
-                wxBlend.step(dt, liveWeather(), streamer.heightAt(eye.x, eye.z));
+                wxBlend.step(dt, liveWeather(), mistGround(eye.x, eye.y, eye.z));
             }
             // --- Weather: drift (auto) and derive storm parameters ----------
             if (autoWeather) {
@@ -13771,8 +13780,15 @@ static int appMain(int argc, char** argv) {
                             e.localCenter   = d->home + d->offset * d->t;
                             e.localRotation = d->homeRot;
                         } else {
-                            e.localCenter   = d->home;
                             e.localRotation = d->homeRot + glm::vec3(0.0f, d->angle * d->t, 0.0f);
+                            e.localCenter   = d->home;
+                            if (d->hinge != glm::vec3(0.0f)) {
+                                // About the hinge: it stays where the shut door had it,
+                                // and the middle swings round it.
+                                const glm::quat q0(glm::radians(d->homeRot));
+                                const glm::quat q1(glm::radians(e.localRotation));
+                                e.localCenter = d->home + q0 * d->hinge - q1 * d->hinge;
+                            }
                         }
                         if (physics) {
                             const glm::quat q = glm::quat(glm::radians(e.localRotation));
@@ -15403,15 +15419,15 @@ static int appMain(int argc, char** argv) {
                                       weatherSavesMist, wxFolder,
                                       weatherNameBuf, sizeof(weatherNameBuf),
                                       rainIntensity, roadWetness,
-                                      streamer.heightAt(wxEye.x, wxEye.z),
+                                      mistGround(wxEye.x, wxEye.y, wxEye.z),
                                       mix.master.mute, mix.master.level,
                                       audio.ok()});
             }
 
             lookui::drawSkyPanel({showSky, timeOfDay, timePaused, dayLength, skySet, volFogSet,
                                   camera.position(),
-                                  [&streamer](float x, float z) {
-                                      return streamer.heightAt(x, z);
+                                  [&](float x, float z) {
+                                      return mistGround(x, camera.position().y, z);
                                   }});
 
             lookui::drawPostPanel({showPost, postLook, postFx, playMode,
@@ -17796,10 +17812,13 @@ static int appMain(int argc, char** argv) {
             // queue points into it and is replayed several times per frame.
             // Decals: every Decal object's image cut from what is in its box,
             // again wherever the box or what is in it moved (Decals.hpp).
-            decalSys.update(entities, models,
-                            (terrainOn && host.terrainHeight)
-                                ? decals::HeightFn([&](float x, float z) { return host.terrainHeight(x, z); })
-                                : decals::HeightFn{});
+            {
+                FZ_ZONE("decals");
+                decalSys.update(entities, models,
+                                (terrainOn && host.terrainHeight)
+                                    ? decals::HeightFn([&](float x, float z) { return host.terrainHeight(x, z); })
+                                    : decals::HeightFn{});
+            }
             // The water on the panes, stepped before they are drawn.
             glassDrops.update(entities, dt, fsQuad, assetDb);
             scenesubmit::Scratch submitScratch;

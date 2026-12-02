@@ -71,7 +71,8 @@ const std::vector<Property>& entityProperties() {
     return props;
 }
 
-bool drawProperty(const Property& p, void* owner) {
+// The widget alone; drawProperty adds what every widget shares.
+static bool drawWidget(const Property& p, void* owner) {
     void* f = p.field(owner);
     const char* fmt = p.fmt.empty() ? "%.3f" : p.fmt.c_str();
     switch (p.kind) {
@@ -126,6 +127,12 @@ bool drawProperty(const Property& p, void* owner) {
         }
     }
     return false;
+}
+
+bool drawProperty(const Property& p, void* owner) {
+    const bool changed = drawWidget(p, owner);
+    if (!p.tip.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.tip.c_str());
+    return changed;
 }
 
 void writeProps(nlohmann::json& j, const std::vector<Property>& props, const void* owner) {

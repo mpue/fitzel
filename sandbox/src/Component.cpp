@@ -985,6 +985,12 @@ const std::vector<Property>& DoorComponent::properties() {
         offset.visible = [](const void* o) { return static_cast<const DoorComponent*>(o)->slide; };
         offset.field = [](void* o) -> void* { return &static_cast<DoorComponent*>(o)->offset; };
         p.push_back(std::move(offset));
+        Property hinge;
+        hinge.label = "Hinge"; hinge.key = "hinge"; hinge.kind = PropKind::Vec3;
+        hinge.speed = 0.01f;
+        hinge.visible = [](const void* o) { return !static_cast<const DoorComponent*>(o)->slide; };
+        hinge.field = [](void* o) -> void* { return &static_cast<DoorComponent*>(o)->hinge; };
+        p.push_back(std::move(hinge));
         Property speed;
         speed.label = "Speed"; speed.key = "speed"; speed.kind = PropKind::Float;
         speed.slider = true; speed.min = 0.2f; speed.max = 10.0f; speed.fmt = "%.1f /s";
@@ -2207,6 +2213,10 @@ const std::vector<Property>& VolumetricFogComponent::properties() {
         addF("Thickness", "density", &FogMedium::density, 0.0f, 0.5f, "%.3f /m");
         addV("Tint", "color", &FogMedium::color, PropKind::Color);
         addF("Coverage", "coverage", &FogMedium::coverage, 0.0f, 0.95f);
+        p.back().tip = "The noise level the fog starts at.\n"
+                       "Low = a solid body, high = separate banks\n"
+                       "with clear air between them; above ~0.6\n"
+                       "hardly any fog is left.";
         addF("Noise scale", "noiseScale", &FogMedium::noiseScale, 0.002f, 0.20f, "%.3f");
         addF("Vertical detail", "verticalDetail", &FogMedium::verticalDetail, 0.25f,
              8.0f, "%.2fx");

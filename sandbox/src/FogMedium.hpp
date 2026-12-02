@@ -20,7 +20,11 @@ struct FogMedium {
     // --- The stuff ----------------------------------------------------------
     float     density  = 0.08f;   // extinction per metre where the noise is solid
     glm::vec3 color{0.80f, 0.86f, 0.95f};
-    float     coverage = 0.30f;   // how much of the volume has any fog in it
+    // The noise level below which there is no fog at all (volfog.frag): LOW is
+    // a solid body, HIGH separate banks with clear air between them, and much
+    // above 0.6 hardly anything is left. It reads backwards from its name --
+    // more coverage, less fog -- which is why the inspector says so.
+    float     coverage = 0.30f;
 
     // --- The noise ----------------------------------------------------------
     // Sampled in WORLD space, not in the box's: two volumes standing next to

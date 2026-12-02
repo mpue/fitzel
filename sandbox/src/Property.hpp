@@ -23,6 +23,7 @@ struct Property {
     bool        slider = false;           // SliderFloat vs DragFloat (Float only)
     float       min = 0.0f, max = 0.0f, speed = 0.1f;
     std::string fmt;                       // printf-style ("" = ImGui default)
+    std::string tip;                       // shown when hovered ("" = none)
     std::vector<std::string> enumLabels;   // EnumInt choices
     // Text only: pick the value from these (a dropdown) instead of typing it.
     // Asked every time it is drawn, so the list can change (mixer channels).

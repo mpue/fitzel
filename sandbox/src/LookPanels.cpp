@@ -120,9 +120,10 @@ void drawSkyPanel(const SkyPanelState& s) {
             ImGui::SliderFloat("Coverage##volfog", &s.volFog.medium.coverage,
                                0.0f, 0.95f);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("How much of the volume has fog in it at all.\n"
+                ImGui::SetTooltip("The noise level the fog starts at.\n"
                                   "Low = a solid body, high = separate banks\n"
-                                  "with clear air between them.");
+                                  "with clear air between them; above ~0.6\n"
+                                  "hardly any fog is left.");
 
             ui::sectionText("Noise");
             ImGui::SliderFloat("Scale##volfog", &s.volFog.medium.noiseScale,
