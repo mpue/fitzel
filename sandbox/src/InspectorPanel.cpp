@@ -910,6 +910,12 @@ void drawPanel(const PanelState& s) {
                     // one camera can ever be the main one.)
                     for (const Property& pr : cam->props())
                         if (pr.key != "activeOnStart") animProp(s, pr, cam, c->typeId());
+                    // What the keys do is not something a field can say.
+                    if (cam->mode == CameraComponent::Rts)
+                        ImGui::TextDisabled("In Play: WASD / arrows / screen edge pan (Shift faster),\n"
+                                            "wheel zooms, Q/E or middle mouse turn and tilt,\n"
+                                            "Home goes back to where it opens. It opens\n"
+                                            "where its view meets the ground (Align to view).");
                     if (cam->activeOnStart) {
                         ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f),
                                            "* Main Camera");

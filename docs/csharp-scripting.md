@@ -145,6 +145,7 @@ Argument) kommt als `InvalidOperationException` an.
 | `game.padCount()`, `padDown/padPressed(p, b)`, `padAxis(p, a)`, `padName(p)` | `Input.PadCount`, `Input.GetPadButton(pad, PadButton.A)` / `GetPadButtonDown(…)`, `Input.GetPadAxis(pad, PadAxis.LeftX)`, `Input.PadName(pad)` — in C# zählen die Pads ab **0** |
 | `game.cameraPos/Dir()`, `setCameraPos/Dir/Fov` | `Camera.Position`, `Camera.Direction`, `Camera.FieldOfView` |
 | `game.setCamera(id)`, `setFocus(n, f)`, `screenSize()`, `orbitFrame(…)` | `Camera.Use(e)`, `Camera.SetFocus(n, f)` / `ResetFocus()`, `Camera.ScreenSize`, `Camera.OrbitFrame(…)` |
+| `game.rtsCamera()`, `rtsFocus(x, z, abstand, yaw)` | `Camera.Rts` (`RtsView?`: `Focus`, `Distance`, `Yaw`, `Pitch`), `Camera.RtsFocus(x, z, abstand, yaw)` |
 | `game.spawn{…}`, `spawnPrefab`, `clone`, `destroy` | `Entity.Spawn(new SpawnInfo{…, Lifetime = s})`, `Entity.SpawnPrefab(name, pos, yaw, lifetime)`, `e.Clone()`, `e.Destroy()` / `e.Destroy(sekunden)` |
 | `game.find`, `findAll`, `entities`, `entityInfo` | `Entity.Find`, `Entity.FindAll`, `Entity.All()`, `e.Info` |
 | `game.getPos/setPos`, `getRot/setRot`, `getScale/setScale` | `e.WorldPosition`, `e.WorldRotation`, `e.HalfExtents` |

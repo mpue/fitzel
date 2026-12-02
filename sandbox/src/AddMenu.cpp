@@ -30,6 +30,14 @@ void mainCamera(Entity& e) {
 void followCamera(Entity& e) {
     if (auto* c = e.components.get<CameraComponent>()) c->mode = CameraComponent::Follow;
 }
+// The strategy game's eye, and the game's: Play is seen through it from the
+// start (an RTS camera as the view stands the walking player aside).
+void rtsCamera(Entity& e) {
+    if (auto* c = e.components.get<CameraComponent>()) {
+        c->mode = CameraComponent::Rts;
+        c->activeOnStart = true;
+    }
+}
 void dynamicBody(Entity& e) {
     if (auto* p = e.components.get<PhysicsComponent>()) p->dynamic = true;
 }
@@ -174,6 +182,10 @@ const std::vector<Item>& catalog() {
          T::Empty, {0.5f, 0.5f, 0.5f}, false, 1.2f, "camera", mainCamera},
         {"Cameras", "Follow camera", "Trails the object it hangs under: add it as a child.",
          "chase third person", T::Empty, {0.5f, 0.5f, 0.5f}, false, 1.2f, "camera", followCamera},
+        {"Cameras", "RTS camera", "A strategy game's view of the map: WASD, the screen's edge and "
+         "the wheel move it, Q/E and the middle mouse turn it. Play starts in it.",
+         "strategy top down overview map pan zoom", T::Empty, {0.5f, 0.5f, 0.5f}, false, 1.2f,
+         "camera", rtsCamera},
         {"Cameras", "Camera switcher", "Cuts between cameras while playing.", "cut switch",
          T::Empty, {0.5f, 0.5f, 0.5f}, false, 0.0f, "camera_switcher"},
 

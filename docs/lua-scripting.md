@@ -145,6 +145,8 @@ local dx, dy, dz = game.cameraDir()
 | Aufruf | Rückgabe | Beschreibung |
 |--------|----------|--------------|
 | `game.orbitFrame(gewicht, abstand, seite, höhe, fov)` | – | Die Orbit-Kamera **für diesen Frame** anders rahmen — Zielen über die Schulter: `gewicht` 0..1 blendet vom eingestellten Bild dahin, `abstand` m vom Drehpunkt, der Drehpunkt `seite` m nach rechts und `höhe` m nach oben, Sichtfeld `fov` Grad (0 = lassen). Die Maus dreht dabei um so viel langsamer, wie das Bild enger wird. Jeden Frame aufrufen; wer aufhört, gibt das Bild zurück |
+| `game.rtsCamera()` | `x, y, z, abstand, yaw, pitch` oder `nil` | Wohin die **RTS-Kamera** schaut, die gerade die Ansicht ist: der Punkt am Boden, der Abstand des Auges davon, die Blickrichtung (Grad wie die Kamera: 0 = +X, 90 = +Z) und wie viele Grad unter den Horizont. Das Ziel, auf das sie zugleitet, nicht das Bild dieses Frames. `nil`, wenn die Ansicht keine RTS-Kamera ist |
+| `game.rtsFocus(x, z [, abstand [, yaw]])` | bool | Die RTS-Ansicht nach `x, z` schicken (Klick in die Minimap, „zur Einheit springen“) — sie gleitet hin wie bei jeder Bewegung; ohne `abstand` (oder < 0) bleibt der Zoom, ohne `yaw` die Richtung. Auch aus `start()` heraus: der Sprung landet auf dem Startbild. `false`, wenn die Ansicht keine RTS-Kamera ist |
 
 ### 3.3 Entities erzeugen & entfernen
 

@@ -7119,6 +7119,39 @@ static int appMain(int argc, char** argv) {
         // An orbit camera (CameraComponent::orbitMouse) locked the cursor, and
         // unlocks it again when it stops being the view.
         bool      orbitHeldCursor = false;
+        // An RTS camera as the view freed the cursor the walking player held, and
+        // hands it back when it stops being the view. The middle-mouse turn is
+        // latched by where it went down: a press over another panel is not a turn.
+        bool      rtsFreedCursor = false;
+        bool      rtsTurning     = false;
+        bool      rtsMiddleWas   = false;
+        // FITZEL_RTS_KEYS="W:1:3,E:3:4,PAGE_UP:4:5" -- RTS keys held over stretches
+        // of seconds since the RTS view came up, for a recorded test run (--record)
+        // where nobody is at the keyboard. Logs the view once a second while set.
+        struct RtsHeld { int key; double from, to; };
+        const std::vector<RtsHeld> rtsHeld = [] {
+            std::vector<RtsHeld> v;
+            const char* spec = std::getenv("FITZEL_RTS_KEYS");
+            if (!spec) return v;
+            static const std::pair<const char*, int> kNames[] = {
+                {"W", GLFW_KEY_W}, {"A", GLFW_KEY_A}, {"S", GLFW_KEY_S}, {"D", GLFW_KEY_D},
+                {"Q", GLFW_KEY_Q}, {"E", GLFW_KEY_E}, {"UP", GLFW_KEY_UP}, {"DOWN", GLFW_KEY_DOWN},
+                {"LEFT", GLFW_KEY_LEFT}, {"RIGHT", GLFW_KEY_RIGHT}, {"SHIFT", GLFW_KEY_LEFT_SHIFT},
+                {"PAGE_UP", GLFW_KEY_PAGE_UP}, {"PAGE_DOWN", GLFW_KEY_PAGE_DOWN}, {"HOME", GLFW_KEY_HOME}};
+            std::string rest = spec;
+            while (!rest.empty()) {
+                const std::size_t comma = rest.find(',');
+                const std::string item = rest.substr(0, comma);
+                rest = comma == std::string::npos ? std::string() : rest.substr(comma + 1);
+                char name[32] = {};
+                double a = 0.0, b = 0.0;
+                if (std::sscanf(item.c_str(), "%31[^:]:%lf:%lf", name, &a, &b) != 3) continue;
+                for (const auto& [n, k] : kNames)
+                    if (std::string(n) == name) v.push_back({k, a, b});
+            }
+            return v;
+        }();
+        double rtsHeldFrom = -1.0, rtsLogNext = 0.0;
         bool      playPrevEdit = false;
         int       activeCam = -1; // entity id of the active Camera in Play (-1 = player)
 #ifndef FITZEL_PLAYER
@@ -8422,6 +8455,30 @@ static int appMain(int argc, char** argv) {
             f.weight = w; f.dist = dist; f.side = side; f.up = up; f.fov = fov;
             cams.frameOrbit(f);
         };
+        // The strategy view, for a script: only while an RTS camera IS the view.
+        // The heading goes out in the camera's degrees (0 = +X, 90 = +Z) rather
+        // than the camera system's eye angle, which looks the other way.
+        const auto rtsViewCam = [&]() -> int {
+            const Entity* ce = (playMode && activeCam >= 0) ? document.find(activeCam) : nullptr;
+            const auto* cc = ce ? ce->components.get<CameraComponent>() : nullptr;
+            return (cc && ce->activeInHierarchy && cc->mode == CameraComponent::Rts) ? activeCam : -1;
+        };
+        host.rtsCamera = [&, rtsViewCam](glm::vec3& focus, float& dist, float& yaw,
+                                         float& pitch) {
+            camerasys::CameraSystem::RtsView v;
+            if (!cams.rtsView(rtsViewCam(), v)) return false;
+            focus = v.focus;
+            dist  = v.dist;
+            yaw   = glm::degrees(std::atan2(-std::cos(v.yaw), -std::sin(v.yaw)));
+            pitch = glm::degrees(v.pitch);
+            return true;
+        };
+        host.rtsFocus = [&, rtsViewCam](float x, float z, float dist, float yaw) {
+            const int id = rtsViewCam();
+            if (id < 0) return false;
+            const float r = glm::radians(yaw);   // NaN stays NaN: keep the heading
+            return cams.rtsFocus(id, x, z, dist, std::atan2(-std::cos(r), -std::sin(r)));
+        };
         host.emit = [&](int id) { particles.restart(id); };
         host.exhaustLook = [&](const std::vector<ScriptField>& fields) {
             ExhaustFx::Look& lk = exhaustFx.look();
@@ -8718,6 +8775,10 @@ static int appMain(int argc, char** argv) {
                     const int gi = animgraph::findGraph(animGraphs, ag->graph);
                     if (gi >= 0) animgraph::start(animGraphs[gi], ag->runtime);
                 }
+            // Every camera stands up fresh (CameraSystem::reset: a take starts at
+            // the top) -- an RTS camera on the shot it is placed for, not on one
+            // it stood up while the scene was still loading in.
+            cams.reset();
             // Start from the camera marked active-on-start, else the player view.
             activeCam = -1;
             for (const Entity& e : entities)
@@ -8838,7 +8899,21 @@ static int appMain(int argc, char** argv) {
             // finished looks exactly like a setting that does not work. The marker
             // is the COMPONENT -- an entity merely NAMED "playerStart" is a box
             // with a name, which is the easy mistake this line exists to catch.
-            if (startAs == game::StartMode::Fps && !havePlayerStart)
+            //
+            // Unless the Main Camera is an RTS camera: a strategy game has nobody
+            // on foot, so the camera IS the player (see the start modes below)
+            // and a scene without a marker is exactly what it should be.
+            const auto rtsCamera = [&](int id) -> const Entity* {
+                for (const Entity& e : entities)
+                    if (e.id == id) {
+                        const auto* cc = e.components.get<CameraComponent>();
+                        return (cc && e.activeInHierarchy && cc->mode == CameraComponent::Rts)
+                                   ? &e : nullptr;
+                    }
+                return nullptr;
+            };
+            const Entity* rtsMain = rtsCamera(activeCam);
+            if (startAs == game::StartMode::Fps && !havePlayerStart && !rtsMain)
                 host.hud = "No Player Start in this scene -- spawning at the "
                            "editor camera. Select the marker and use "
                            "Add Component > Player Start.";
@@ -8878,8 +8953,10 @@ static int appMain(int argc, char** argv) {
             // watching camera is placed relative to the view, not to a marker the
             // scene may also carry) -- and it follows the focus from there.
             terrainCollId = 0;
+            // An RTS Main Camera opens where it stands, not at the marker.
             const glm::vec2 groundCenter =
-                (startAs == game::StartMode::Fps && havePlayerStart)
+                rtsMain ? glm::vec2(rtsMain->center.x, rtsMain->center.z)
+                : (startAs == game::StartMode::Fps && havePlayerStart)
                     ? glm::vec2(startPos.x, startPos.z)
                     : glm::vec2(camera.position().x, camera.position().z);
             refitTerrainCollision(groundCenter);
@@ -9024,6 +9101,13 @@ static int appMain(int argc, char** argv) {
             case game::StartMode::Fps:
             default:
                 break;   // the walking player, already standing up
+            }
+            // A strategy game is played THROUGH its camera: an RTS camera as the
+            // view stands the walking player aside and frees the pointer, on foot
+            // or "watching" alike -- the keys move the map, not a capsule.
+            if (fpsMode && rtsCamera(activeCam)) {
+                fpsMode = false;
+                input.setCursorLocked(false);
             }
 
             // ...and say so when the mode found nothing to be. Every case above
@@ -9183,6 +9267,7 @@ static int appMain(int argc, char** argv) {
             // with nothing on screen to say what had taken it.
             seqRunner.reset();
             activeCam = -1;
+            cams.reset();   // ...and Look through shows the placed shot again, not the run's
             input.setCursorLocked(false);
             camera.setPosition(playCamPos);
             camera.setYaw(playCamYaw);
@@ -10917,6 +11002,22 @@ static int appMain(int argc, char** argv) {
                 orbitHeldCursor = false;
                 if (!fpsMode) input.setCursorLocked(false);
             }
+            // An RTS camera as the view owns the keys, the wheel and the screen's
+            // edge (its branch below), and leaves the pointer free for the game.
+            // When it stops being the view, a walking player gets its look back.
+            const CameraComponent* rtsCam = !playMode ? nullptr : [&]() -> const CameraComponent* {
+                const Entity* ce = activeCam >= 0 ? document.find(activeCam) : nullptr;
+                const auto* cc = ce ? ce->components.get<CameraComponent>() : nullptr;
+                return (cc && ce->activeInHierarchy && cc->mode == CameraComponent::Rts)
+                           ? cc : nullptr;
+            }();
+            const bool rtsView = rtsCam != nullptr;
+            if (!rtsView && rtsFreedCursor) {
+                rtsFreedCursor = false;
+                rtsTurning = false;
+                if (fpsMode && !scriptCursorFree) input.setCursorLocked(true);
+            }
+            if (!rtsView) rtsHeldFrom = -1.0;
 
             // The head's tilt and springs are the walker's: any other eye is level,
             // and walking again starts from rest.
@@ -11252,6 +11353,100 @@ static int appMain(int argc, char** argv) {
                                    -input.gamepadStick(GLFW_GAMEPAD_AXIS_RIGHT_Y) * look);
                 }
                 cams.steer(activeCam, d);
+            } else if (rtsView && scripts.inputCaptured()) {
+                // A script's menu has the keys (game.captureInput): the strategy
+                // view holds still, or typing a name would scroll the map.
+                rtsMiddleWas = rtsTurning = false;
+            } else if (rtsView) {
+                // An RTS camera is the view: the keys, the wheel and the screen's
+                // edge steer the point it looks at (CameraSystem::rts). The
+                // walking player stands aside, as it does for the orbit camera,
+                // and the pointer is FREE -- the buttons are the game's (select,
+                // order; game.mouseRay finds the ground). Esc still leaves Play.
+                if (input.isCursorLocked()) input.setCursorLocked(false);
+                rtsFreedCursor = true;
+                const bool overView = viewportHovered || presentMode;
+                const bool typing   = gui.wantsKeyboard();
+                if (rtsHeldFrom < 0.0) rtsHeldFrom = now;
+                const double heldT = now - rtsHeldFrom;
+                const auto key = [&](int k) {
+                    for (const RtsHeld& h : rtsHeld)
+                        if (h.key == k && heldT >= h.from && heldT < h.to) return true;
+                    return !typing && input.isKeyDown(k);
+                };
+                if (!rtsHeld.empty() && now >= rtsLogNext) {
+                    rtsLogNext = now + 1.0;
+                    camerasys::CameraSystem::RtsView v;
+                    if (cams.rtsView(activeCam, v))
+                        std::fprintf(stderr, "[Fitzel] RTS t=%.1f focus %.1f %.1f %.1f dist %.1f "
+                                     "yaw %.1f pitch %.1f eye %.1f %.1f %.1f cursor %s walker %s\n",
+                                     heldT, v.focus.x, v.focus.y, v.focus.z, v.dist,
+                                     glm::degrees(v.yaw), glm::degrees(v.pitch),
+                                     camera.position().x, camera.position().y, camera.position().z,
+                                     input.isCursorLocked() ? "locked" : "free",
+                                     fpsMode ? "on" : "off");
+                }
+                camerasys::CameraSystem::RtsInput in;
+                glm::vec2 push(0.0f);
+                if (key(GLFW_KEY_W) || key(GLFW_KEY_UP))    push.y += 1.0f;
+                if (key(GLFW_KEY_S) || key(GLFW_KEY_DOWN))  push.y -= 1.0f;
+                if (key(GLFW_KEY_D) || key(GLFW_KEY_RIGHT)) push.x += 1.0f;
+                if (key(GLFW_KEY_A) || key(GLFW_KEY_LEFT))  push.x -= 1.0f;
+                // The screen's edge: the deeper into the band the pointer is, the
+                // faster -- full speed where a fullscreen pointer stops, at the
+                // very edge. Only while this window has the pointer and the focus:
+                // a pointer parked on another monitor is not scrolling.
+                GLFWwindow* const win = window.nativeHandle();
+                if (rtsCam->rtsEdgeScroll && overView && !input.isMouseButtonDown(GLFW_MOUSE_BUTTON_MIDDLE) &&
+                    glfwGetWindowAttrib(win, GLFW_FOCUSED) && glfwGetWindowAttrib(win, GLFW_HOVERED)) {
+                    glm::vec2 vmin, vsize;
+                    ImVec2    m;
+                    if (scriptView(vmin, vsize) && scriptMouse(m)) {
+                        const glm::vec2 q = glm::vec2(m.x, m.y) - vmin;   // y down
+                        const float band = glm::max(rtsCam->rtsEdgeMargin, 1.0f);
+                        const auto deep = [&](float fromEdge) {
+                            return glm::clamp(1.0f - fromEdge / band, 0.0f, 1.0f);
+                        };
+                        if (q.x >= 0.0f && q.y >= 0.0f && q.x < vsize.x && q.y < vsize.y) {
+                            push.x += deep(vsize.x - 1.0f - q.x) - deep(q.x);
+                            push.y += deep(q.y) - deep(vsize.y - 1.0f - q.y);
+                        }
+                    }
+                }
+                float turn = 0.0f, zoomRate = 0.0f;
+                if (key(GLFW_KEY_E)) turn += 1.0f;
+                if (key(GLFW_KEY_Q)) turn -= 1.0f;
+                if (key(GLFW_KEY_PAGE_UP)   || key(GLFW_KEY_KP_ADD))      zoomRate += 1.0f;
+                if (key(GLFW_KEY_PAGE_DOWN) || key(GLFW_KEY_KP_SUBTRACT)) zoomRate -= 1.0f;
+                in.home = key(GLFW_KEY_HOME);
+                if (input.hasGamepad()) {
+                    push += glm::vec2( input.gamepadStick(GLFW_GAMEPAD_AXIS_LEFT_X),
+                                      -input.gamepadStick(GLFW_GAMEPAD_AXIS_LEFT_Y));
+                    turn += input.gamepadStick(GLFW_GAMEPAD_AXIS_RIGHT_X);
+                    in.tilt += input.gamepadStick(GLFW_GAMEPAD_AXIS_RIGHT_Y) *
+                               glm::radians(60.0f) * dt;
+                    zoomRate += input.gamepadTrigger(GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER) -
+                                input.gamepadTrigger(GLFW_GAMEPAD_AXIS_LEFT_TRIGGER);
+                    in.home = in.home || input.gamepadButton(GLFW_GAMEPAD_BUTTON_RIGHT_THUMB);
+                }
+                // A diagonal is no faster than straight on; Shift is.
+                if (glm::length(push) > 1.0f) push = glm::normalize(push);
+                const bool fast = key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT);
+                in.pan  = push * (fast ? 2.5f : 1.0f) * dt;
+                in.turn = glm::radians(rtsCam->rtsTurnSpeed) * turn * dt;
+                in.zoom = zoomRate * 6.0f * dt + (overView ? input.scrollDelta() : 0.0f);
+                // The middle mouse turns (left/right) and leans (up/down) the view,
+                // a quarter degree per pixel -- from a press over the view only.
+                const bool middle = input.isMouseButtonDown(GLFW_MOUSE_BUTTON_MIDDLE);
+                if (middle && !rtsMiddleWas) rtsTurning = overView;
+                if (!middle) rtsTurning = false;
+                rtsMiddleWas = middle;
+                if (rtsTurning) {
+                    const glm::vec2 d = input.mouseDelta();   // +y = up
+                    in.turn += glm::radians(0.25f) * d.x;
+                    in.tilt -= glm::radians(0.25f) * d.y;
+                }
+                cams.rtsInput(activeCam, in);
             } else if (fpsMode && scriptOwnsEye) {
                 // A script flies the eye (see host.setCamPos): the walking player
                 // stands aside rather than pull the camera back to its capsule --
@@ -11868,7 +12063,26 @@ static int appMain(int argc, char** argv) {
                 const float     cs = streamer.settings().chunkSize;
                 const glm::vec3 ep = camera.position();
                 const glm::vec2 cc(std::floor(ep.x / cs), std::floor(ep.z / cs));
-                const float     r  = static_cast<float>(streamer.radius());
+                // Only the square of chunks that are actually THERE: the far
+                // ground sinks under what can replace it, and no further. An eye
+                // that jumps -- an RTS view sent across the map, a teleport --
+                // otherwise looked through a black hole the shape of the ring for
+                // the seconds its chunks took to stream in. (Where both draw, the
+                // near pass is on top: the depth is cleared between them.)
+                const glm::ivec2 ci(cc);
+                int loadedRing = -1;
+                for (int k = 0; k <= streamer.radius(); ++k) {
+                    bool full = true;
+                    for (int dz = -k; dz <= k && full; ++dz)
+                        for (int dx = -k; dx <= k && full; ++dx)
+                            if (std::max(std::abs(dx), std::abs(dz)) == k &&
+                                !streamer.isLoaded(ci + glm::ivec2(dx, dz)))
+                                full = false;
+                    if (!full) break;
+                    loadedRing = k;
+                }
+                // -1: not even the eye's own chunk -- an empty square, no hole.
+                const float     r  = static_cast<float>(loadedRing);
                 farTerrain.enabled    = farTerrainOn;
                 farTerrain.waterLevel = waterLevel;
                 farTerrain.grassTint  = veg.grassTint;
@@ -18739,6 +18953,17 @@ static int appMain(int argc, char** argv) {
                 if (playMode && scriptFocusFar > 0.0f) {
                     pp.dofNear = scriptFocusNear;
                     pp.dofFar  = scriptFocusFar;
+                } else if (rtsView) {
+                    // A strategy view looks at a point 20..1000 m off: a scene's
+                    // depth of field, set for someone on foot, would blur the map
+                    // it is there to show. Sharp out past the focus, softening
+                    // only toward the horizon -- the top of a steep view is about
+                    // twice as far as the focus, of a flat one much further.
+                    camerasys::CameraSystem::RtsView rv;
+                    if (cams.rtsView(activeCam, rv)) {
+                        pp.dofNear = std::max(pp.dofNear, rv.dist * 1.6f);
+                        pp.dofFar  = std::max(pp.dofFar,  rv.dist * 4.0f);
+                    }
                 }
                 pp.exposure = frameLook.exposure;
                 pp.hueShift = frameLook.hueShift; pp.saturation = frameLook.saturation;
@@ -19098,9 +19323,10 @@ static int appMain(int argc, char** argv) {
                 }
 
                 // Crosshair, sized to the view. Hidden when disabled, and always
-                // hidden while driving (you aim on foot, not from the car).
+                // hidden while driving (you aim on foot, not from the car) -- and
+                // over a strategy map, where the pointer is what aims.
                 if (showCrosshair && host.crosshair && !vehicleMode && !gliderMode &&
-                    !showroomUi.active()) {
+                    !showroomUi.active() && !rtsView) {
                     const float ch = std::max(10.0f, vsize.y * 0.018f);
                     const ImU32 white = IM_COL32(255, 255, 255, 220);
                     dl->AddLine(ImVec2(c.x - ch, c.y), ImVec2(c.x + ch, c.y), white, 2.0f);

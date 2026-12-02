@@ -62,6 +62,8 @@ const Completion kGameMembers[] = {
     {"groundHeight", "groundHeight(x, y, z [, maxDist]) -> y  (what lies below: road, deck, drawn terrain)"},
     {"castRay", "castRay(ox, oy, oz, dx, dy, dz [, maxDist]) -> x, y, z, nx, ny, nz, id, dist  (bodies + drawn terrain; id -1 = the world)"},
     {"orbitFrame", "orbitFrame(weight, dist, side, up, fov)  -- this frame: aim over the shoulder"},
+    {"rtsCamera", "rtsCamera() -> x, y, z, dist, yaw, pitch  -- where the RTS view looks (nil: not one)"},
+    {"rtsFocus", "rtsFocus(x, z [, dist [, yaw]]) -> bool  -- glide the RTS view there"},
     {"emit", "emit(id)  -- replay the object's Particle burst where it is"},
     {"getLight", "getLight(id) -> {color, intensity, range, type, spotAngle, spotBlend, shadows, baked} | nil"},
     {"door", "door(id [, open]) -> t, open  (the object's Door: open/close it or ask; t 0 shut .. 1 open)"},

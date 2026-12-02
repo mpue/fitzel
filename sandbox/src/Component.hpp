@@ -1599,8 +1599,10 @@ public:
     // SHOOTS one -- it cuts between the moves an advert is made of instead of
     // holding a single angle (see MultiShot.hpp); Cockpit is BOLTED to the thing
     // it hangs on -- no easing, no aiming, no level horizon, the view from the
-    // seat.
-    enum Mode { Static = 0, Follow = 1, Multishot = 2, Cockpit = 3 };
+    // seat. Rts is the strategy game's eye: it looks down at a point on the
+    // ground, and the keyboard, the screen's edge and the wheel move that point,
+    // not the camera.
+    enum Mode { Static = 0, Follow = 1, Multishot = 2, Cockpit = 3, Rts = 4 };
 
     int   mode          = Static;
     float fov           = 60.0f; // vertical field of view (degrees)
@@ -1660,6 +1662,40 @@ public:
     // to catch up with (stiffness), nothing to keep in frame (lookHeight) and no
     // horizon to hold level (rollWith): the window and the world have to agree
     // exactly, or the craft appears to slide about inside its own cockpit.
+
+    // --- RTS ------------------------------------------------------------------
+    // WHAT IS STEERED IS A POINT ON THE GROUND, not the camera. WASD, the arrow
+    // keys and the screen's edge slide that point along the ground in the view's
+    // own heading, the wheel brings the eye closer to it or further off, Q/E and
+    // the middle mouse swing the eye round it -- and the eye follows the ground
+    // under the point up and down the hills, so a valley and a ridge look the
+    // same from the same zoom. The cursor stays free: the left and right buttons
+    // belong to the game (select, order), and game.mouseRay finds the ground.
+    //
+    // WHERE IT OPENS is where the camera is put and how it is aimed: the point
+    // its view meets the ground is the first focus, the distance to it the first
+    // zoom, so "Align to view" in the editor is how the opening shot is chosen.
+    // A camera looking at the horizon (the Add menu's) opens on the ground under
+    // itself instead, half-way through its zoom.
+    //
+    // The tilt follows the zoom, as in every modern strategy game: close in, the
+    // view leans toward the horizon and shows the houses' fronts; far out, it
+    // looks down on the map. The middle mouse leans it further for a while, and
+    // Home puts everything back to the opening shot.
+    float rtsPanSpeed  = 1.0f;   // ground speed, in its own distances per second
+    float rtsMinDist   = 20.0f;  // closest zoom (metres from the focus)
+    float rtsMaxDist   = 500.0f; // furthest zoom
+    float rtsPitchNear = 35.0f;  // degrees below the horizon at the closest zoom
+    float rtsPitchFar  = 65.0f;  // ...and at the furthest
+    float rtsTurnSpeed = 90.0f;  // Q/E, degrees per second
+    bool  rtsEdgeScroll = true;  // the pointer at the view's edge pans
+    float rtsEdgeMargin = 12.0f; // ...within this many pixels of it
+    float rtsSmooth    = 8.0f;   // how fast the view catches up (1/s; higher = snappier)
+    // The map: the focus stays inside this square (side `rtsMapSize`, centred on
+    // `rtsMapX/Z`), so the view cannot wander off into the void past the level.
+    // 0 = no edge. In the world's coordinates rather than round the opening
+    // focus, because the map is where it is, wherever the game opens on it.
+    float rtsMapX = 0.0f, rtsMapZ = 0.0f, rtsMapSize = 0.0f;
 
     // --- Multishot ------------------------------------------------------------
     // WHOSE camera this is, is a QUESTION AGAIN here, and it has to be, because

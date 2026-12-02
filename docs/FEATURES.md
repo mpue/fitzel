@@ -606,6 +606,14 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Rezept als `.retarget` daneben. Daz-Exporte werden dabei repariert (Kleidung auf
   dem Körperskelett, Haare und Wimpern am Kopf).
 - **Kameras**: Verfolger, Cockpit, Kamera-Wechsler, Kamerapfade, Split-Screen.
+- **RTS-Kamera** (Kamera-Modus *RTS*, Add-Menü *RTS camera*): die Sicht eines Strategiespiels.
+  Gesteuert wird ein Punkt am Boden — WASD/Pfeile und der Bildschirmrand schieben ihn in
+  Blickrichtung (Shift schneller), das Mausrad zoomt, Q/E und die mittlere Maustaste drehen und
+  neigen, Home springt zurück; die Neigung folgt dem Zoom (nah flacher, fern von oben), das Auge
+  folgt dem Gelände und hebt sich über Hügel. Kartengrenze als Quadrat, der Mauszeiger bleibt frei
+  für das Spiel (`game.mouseRay`). Als Main Camera ist sie der Spieler: Play startet in ihr, ohne
+  Läufer. Lua `game.rtsCamera`/`game.rtsFocus`, C# `Camera.Rts`/`Camera.RtsFocus`; `camcheck`
+  prüft Startbild, Schwenk, Zoom, Rand, Hügel und Bildraten-Unabhängigkeit.
 - **Multishot-Kamera** für Werbe- und Replay-Shots, darunter Dolly Zoom und Fly-by.
 - **Regen auf Glasscheiben** (Glass-drops-Komponente): Perlen landen auf einer Scheibe,
   manche wachsen zu Tropfen und laufen herunter, der Film trocknet wieder; das Glas bricht

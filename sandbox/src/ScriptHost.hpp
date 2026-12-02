@@ -285,6 +285,13 @@ struct ScriptHost {
     // game.releaseCamera: the walking player takes the eye back after game.setCameraPos
     // (a cutscene in the middle of a level) -- the view returns to its capsule.
     std::function<void()>          releaseCam;
+    // The strategy view (game.rtsCamera / game.rtsFocus): where the RTS camera
+    // that is the view looks -- the point on the ground, its distance, the
+    // view's heading in the camera's degrees (0 = +X, 90 = +Z) and how far below
+    // the horizon it looks -- and sending it to look somewhere else (dist < 0
+    // keeps the zoom, a NaN yaw the heading). False when the view is not one.
+    std::function<bool(glm::vec3& focus, float& dist, float& yaw, float& pitch)> rtsCamera;
+    std::function<bool(float x, float z, float dist, float yaw)>                 rtsFocus;
     // game.setStageWorld(x, y, z, size): the square of the world that lies on
     // raum's table while the game is a diorama in a room of the 3D desktop
     // (RaumStage.hpp) -- its middle, on the ground, and its edge in metres.

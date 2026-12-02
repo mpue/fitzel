@@ -1829,6 +1829,30 @@ int l_castRay(lua_State* L) {
     lua_pushnumber(L, hit.dist);
     return 8;
 }
+// rtsCamera() -> x, y, z, dist, yaw, pitch -- where the RTS view looks (nil
+// when the view is not an RTS camera); yaw/pitch in degrees
+int l_rtsCamera(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    glm::vec3 f(0.0f);
+    float dist = 0.0f, yaw = 0.0f, pitch = 0.0f;
+    if (!h || !h->rtsCamera || !h->rtsCamera(f, dist, yaw, pitch)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushnumber(L, f.x); lua_pushnumber(L, f.y); lua_pushnumber(L, f.z);
+    lua_pushnumber(L, dist); lua_pushnumber(L, yaw); lua_pushnumber(L, pitch);
+    return 6;
+}
+// rtsFocus(x, z [, dist [, yaw]]) -> bool -- send the RTS view there (eased)
+int l_rtsFocus(lua_State* L) {
+    ScriptHost* h = hostOf(L);
+    const float x    = num(L, 1);
+    const float z    = num(L, 2);
+    const float dist = optNum(L, 3, -1.0f);
+    const float yaw  = lua_isnoneornil(L, 4) ? std::nanf("") : num(L, 4);
+    lua_pushboolean(L, h && h->rtsFocus && h->rtsFocus(x, z, dist, yaw));
+    return 1;
+}
 // orbitFrame(weight, dist, side, up, fov) -- this frame only; 0 keeps a value
 int l_orbitFrame(lua_State* L) {
     ScriptHost* h = hostOf(L);
@@ -2721,6 +2745,7 @@ void ScriptSystem::installApi() {
     fn("dayLength", l_dayLength);     fn("setDayLength", l_setDayLength);
     fn("streetLamps", l_streetLamps); fn("setStreetLamps", l_setStreetLamps);
     fn("orbitFrame", l_orbitFrame);   fn("emit", l_emit);
+    fn("rtsCamera", l_rtsCamera);     fn("rtsFocus", l_rtsFocus);
     fn("door", l_door);
     fn("teleport", l_teleport);
     fn("toWorld", l_toWorld);

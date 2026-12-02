@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 
 struct Entity;
+class CameraComponent;
 // The multishot camera's running edit, kept per camera below. Forward-declared
 // rather than included: MultiShot.hpp includes THIS header for the pose type, so
 // including it back would be a cycle -- and nothing here needs its innards.
@@ -114,6 +115,42 @@ public:
     };
     void frameOrbit(const OrbitFrame& f) { m_frame = f; }
 
+    // What the person at the keyboard did to RTS camera `id` this frame, taken
+    // by the next update() -- the strategy camera's steer(). Only the camera
+    // that is the view gets any, for the same reason as steer(). Every number
+    // is already this frame's share (the caller multiplies by dt), so a frame
+    // that is twice as long pans twice as far and the speed is per second.
+    struct RtsInput {
+        glm::vec2 pan{0.0f};  // x = to the view's right, y = forward; 1 = one second's pan
+        float     zoom = 0.0f; // wheel notches; + = closer
+        float     turn = 0.0f; // radians the view turns to the right
+        float     tilt = 0.0f; // radians it leans further down
+        bool      home = false; // back to the opening shot
+    };
+    void rtsInput(int id, const RtsInput& in);
+
+    // Where an RTS camera looks: the point on the ground, its distance from the
+    // eye, the eye's angle round the focus (radians, counted as the orbit camera
+    // counts it: 0 = the eye on the +Z side looking along -Z, growing as the
+    // view turns left) and how far below the horizon it looks. What it is easing toward, not
+    // what is on screen this frame -- a script asking "where is the view going"
+    // wants the answer the next frames will give. False if `id` is not an RTS
+    // camera that was resolved this frame.
+    struct RtsView {
+        glm::vec3 focus{0.0f};
+        float     dist  = 0.0f;
+        float     yaw   = 0.0f;
+        float     pitch = 0.0f;
+    };
+    bool rtsView(int id, RtsView& out) const;
+    // Send RTS camera `id` to look at (x, z) from `dist` metres, heading `yaw`
+    // (game.rtsFocus: the minimap click, "jump to the selected unit"). A
+    // negative dist keeps the zoom, a NaN yaw the heading. It eases there like
+    // any other move, and it is kept until the camera next updates, so one asked
+    // for before the opening shot stood up still lands. Whether `id` IS an RTS
+    // camera is the caller's to know (the entity says); false only for id < 0.
+    bool rtsFocus(int id, float x, float z, float dist, float yaw);
+
     // The shot a follow camera with these settings would give around `target`
     // this frame -- for an object with no camera of its own, which is what
     // watching a rival is. Every camera entity goes through this same routine, so
@@ -165,8 +202,43 @@ private:
     };
     Pose orbit(int key, const Entity& target, const FollowShot& shot, float degPerPixel);
 
+    // An RTS camera's live state (see CameraComponent's RTS section): where it
+    // is going (`want`) and where it is this frame (`now`), eased apart so a
+    // jump of the focus glides instead of cutting. Live state for the same
+    // reasons as Chase.
+    struct RtsShot {
+        glm::vec2 focus{0.0f};   // the point on the ground (x, z)
+        float     dist = 0.0f;   // metres from the eye
+        float     yaw  = 0.0f;   // radians; 0 = the eye on the focus's +Z side
+        float     tilt = 0.0f;   // radians on top of the zoom's own pitch
+    };
+    struct Rts {
+        RtsShot  want, now, home;  // home = the opening shot (the Home key)
+        float    ground = 0.0f;    // eased ground height under the focus
+        float    wantPitch = 0.0f; // the pitch `want` comes to (for rtsView)
+        RtsInput pending;          // input since the last update
+        // A script's rtsFocus, kept until the next update: asked for before the
+        // camera has stood up its opening shot (a script's start()), it must
+        // land on top of that shot rather than be wiped by it.
+        bool      go = false;
+        glm::vec2 goFocus{0.0f};
+        float     goDist = -1.0f, goYaw = 0.0f;
+        bool      goTurn = false;
+        bool      seeded = false;  // false = stand up the opening shot first
+        // The transform the opening shot was read from. Moved (dragged in the
+        // editor, Align to view) before anyone steered it, the camera opens anew
+        // from where it now stands -- so Look through follows the gizmo. Once
+        // steered, the view is the player's and the transform no longer counts.
+        glm::vec3 seedPos{0.0f}, seedFront{0.0f};
+        bool      steered = false;
+    };
+    Pose rts(int key, const std::vector<Entity>& entities, const Entity& e,
+             const CameraComponent& cc, float dt);
+    float groundAt(float x, float z) const { return m_ground ? m_ground(x, z) : 0.0f; }
+
     std::unordered_map<int, Chase> m_chase;  // camera entity id -> eased state
     std::unordered_map<int, Orbit> m_orbit;  // orbit camera id -> its angles
+    std::unordered_map<int, Rts>   m_rts;    // RTS camera id -> its shot
     std::unordered_map<int, Pose>  m_pose;   // camera entity id -> this frame
     // Multishot cameras' running edits, kept for the same reason as m_chase and
     // swept the same way. Behind a pointer so this header does not have to drag

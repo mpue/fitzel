@@ -229,6 +229,35 @@ namespace Fitzel
         /// </summary>
         public static void OrbitFrame(float weight, float distance, float side, float up, float fov = 0f) =>
             Call("game", "orbitFrame", weight, distance, side, up, fov);
+
+        /// <summary>Where an RTS camera looks: the point on the ground, the distance to it, the heading
+        /// (degrees, 0 = +X, 90 = +Z) and the degrees below the horizon.</summary>
+        public struct RtsView
+        {
+            public Vector3 Focus;
+            public float Distance, Yaw, Pitch;
+        }
+
+        /// <summary>The strategy view while an RTS camera is the view, else null.</summary>
+        public static RtsView? Rts
+        {
+            get
+            {
+                var r = Call("game", "rtsCamera");
+                if (IsNil(r, 0)) return null;
+                return new RtsView
+                {
+                    Focus = new Vector3(Num(r, 0), Num(r, 1), Num(r, 2)),
+                    Distance = Num(r, 3), Yaw = Num(r, 4), Pitch = Num(r, 5),
+                };
+            }
+        }
+
+        /// <summary>Glide the RTS view to look at (x, z) -- the minimap click, the jump to a unit.
+        /// distance &lt; 0 keeps the zoom, no yaw keeps the heading. False when the view is not one.</summary>
+        public static bool RtsFocus(float x, float z, float distance = -1f, float? yaw = null) =>
+            yaw.HasValue ? Bool(Call("game", "rtsFocus", x, z, distance, yaw.Value), 0)
+                         : Bool(Call("game", "rtsFocus", x, z, distance), 0);
     }
 
     public static unsafe partial class Input
