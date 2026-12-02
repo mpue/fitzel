@@ -85,7 +85,7 @@ const Shape* shapeFor(Font& f, int glyph) {
     auto it = f.shapes.find(glyph);
     if (it != f.shapes.end()) return &it->second;
     Shape s;
-    const std::vector<std::vector<DV>> outlines = outlinesOf(f, glyph);
+    const std::vector<std::vector<DV>> outlines = outlinesOf(static_cast<const Font&>(f), glyph);
     if (!outlines.empty()) {
         // Triangles when they cover exactly what the sweep covers and close
         // into a solid; otherwise the sweep's trapezoids.

@@ -661,9 +661,13 @@ if(EMSCRIPTEN)
         # The page decides when main() runs: after game.fpak has arrived.
         "-sINVOKE_RUN=0"
         "-sEXIT_RUNTIME=0"
+        # C# scripts: the engine's half of the way to the .NET runtime the
+        # page starts beside it (CSharpHost.cpp, sandbox/dotnet/Fitzel.Web).
+        "--js-library=${CMAKE_SOURCE_DIR}/web/fitzel-dotnet.js"
         $<$<CONFIG:Debug>:-sASSERTIONS=2>
         $<$<NOT:$<CONFIG:Debug>>:-sASSERTIONS=1>)
-    set_target_properties(player PROPERTIES SUFFIX ".js")
+    set_target_properties(player PROPERTIES SUFFIX ".js"
+        LINK_DEPENDS ${CMAKE_SOURCE_DIR}/web/fitzel-dotnet.js)
     return()
 endif()
 

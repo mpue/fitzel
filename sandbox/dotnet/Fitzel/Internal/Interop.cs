@@ -38,6 +38,49 @@ namespace Fitzel.Internal
         public uint Col, Col2;
     }
 
+#if BROWSER
+    /// <summary>What the engine offers. In the browser the engine is another
+    /// WebAssembly module, so the same fields point at Browser.cs's methods,
+    /// which reach it through JavaScript (web/fitzel-dotnet.js); the callers
+    /// cannot tell. Same fields, same order, same parameters as below.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct NativeApi
+    {
+        public int Version;
+        public delegate*<byte*, void> Log;
+        public delegate*<byte*, void> Error;
+        public delegate*<int, int, int> Input;
+        public delegate*<float*, int> MousePos;
+        public delegate*<float> MouseWheel;
+        public delegate*<int, void> ShowCursor;
+        public delegate*<float*, float*, int> MouseRay;
+        public delegate*<byte*, int> Find;
+        public delegate*<byte*, int*, int, int> FindAll;
+        public delegate*<int, int, float*, int> GetVec;
+        public delegate*<int, int, float*, void> SetVec;
+        public delegate*<int, float*, float*, void> Impulse;
+        public delegate*<int, int*, byte*, int, int> Info;
+        public delegate*<int, int, void> SetActive;
+        public delegate*<int, byte*, void> SetName;
+        public delegate*<int, int, void> SetParent;
+        public delegate*<int, void> Destroy;
+        public delegate*<SpawnBlock*, int> Spawn;
+        public delegate*<byte*, float*, float, int> SpawnPrefab;
+        public delegate*<int, byte*, int> Clone;
+        public delegate*<float*, float*, float, HitBlock*, int> CastRay;
+        public delegate*<float*, float*, float*, void> Camera;
+        public delegate*<int, float*, void> SetCamera;
+        public delegate*<byte*, float, float, float*, float, float, void> Sound;
+        public delegate*<HudBlock*, byte*, void> Hud;
+        public delegate*<float, float, float> TerrainHeight;
+        public delegate*<int, float> GetFloat;
+        public delegate*<int, float, void> SetFloat;
+        public delegate*<byte*, void> SetHudText;
+        public delegate*<int, byte*, void> Scene;
+        public delegate*<int, int, byte*, float, void> Anim;
+        public delegate*<byte*, byte*, byte*, int*, byte*> CallApi;
+    }
+#else
     /// <summary>What the engine offers (filled in by the engine).</summary>
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeApi
@@ -92,6 +135,7 @@ namespace Fitzel.Internal
         public delegate* unmanaged<int, void> Destroy;
         public delegate* unmanaged<byte*, void*, delegate* unmanaged<void*, byte*, int, double, int, byte*, float*, void>, int> Scan;
     }
+#endif
 
     /// <summary>UTF-8 for the engine: a NUL-terminated copy to pin.</summary>
     internal static class Utf8

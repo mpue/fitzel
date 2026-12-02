@@ -1,0 +1,30 @@
+<!--
+  Fitzel.dll for the browser: the sources of ../Fitzel compiled for .NET's
+  WebAssembly runtime (BROWSER), plus Browser.cs, the way to the engine there.
+  web/build-web.sh publishes it with the runtime next to the web player
+  (bin/web/_framework/), and the web export of a C# game ships that folder
+  beside game.fpak. The game's Assembly-CSharp.dll, compiled against the
+  desktop Fitzel.dll, meets this one by name: same sources, same public API.
+-->
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Fitzel</AssemblyName>
+    <RootNamespace>Fitzel</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);BROWSER</DefineConstants>
+    <!-- The game's scripts are compiled after this and may use any part of
+         the framework: nothing of it can be trimmed away here. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <!-- Compressed copies of every file are the web server's business. -->
+    <CompressionEnabled>false</CompressionEnabled>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Fitzel/**/*.cs" Exclude="../Fitzel/bin/**;../Fitzel/obj/**" />
+  </ItemGroup>
+</Project>

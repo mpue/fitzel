@@ -1061,6 +1061,9 @@ für Standbilder und ein Synthesizer für eigene Musik.
   bleiben im Browser (IndexedDB). Läuft auch auf Hostern ohne eigene Header: ein
   mitgelieferter Service Worker macht die Seite für Threads cross-origin-isoliert.
   Kopflos: `sandbox.exe --open <projekt> --export-web <ordner>` (ebenso `--export`).
+  C#-Spiele laufen auch dort: Neben der Seite liegt dann `_framework/`, .NETs
+  WebAssembly-Runtime mit `Fitzel.dll`, die neben der Engine startet (`web/fitzel-dotnet.js`
+  verbindet die beiden).
   Im Browser fehlen Bildschirmraum-Reflexionen und Kontaktschatten. Punktlicht-Schatten
   laufen (wie am Desktop) über ein Textur-Array (`cubefacecheck` hält den Lookup gegen den
   Treiber).

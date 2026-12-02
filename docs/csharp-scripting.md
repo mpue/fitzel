@@ -208,8 +208,19 @@ C#-Menü die Tasten, sehen Lua- und andere C#-Skripte keine, und umgekehrt.
 
 *File → Export Game* packt **nur die übersetzte `Assembly-CSharp.dll`** ins Spiel
 (keine Quellen, keine Solution), legt `dotnet/Fitzel.dll` neben die exe und meldet
-im Status, dass der Zielrechner die .NET 10 Runtime braucht. Im **Web-Export**
-laufen C#-Skripte nicht (nur Lua).
+im Status, dass der Zielrechner die .NET 10 Runtime braucht.
+
+Im **Web-Export** laufen C#-Skripte auf .NETs WebAssembly-Runtime: Der Export
+legt `_framework/` neben die Seite (Runtime, Framework und `Fitzel.dll` für den
+Browser, ~26 MB, mit Brotli ~8 MB), und die Seite startet sie vor dem Spiel neben
+der Engine. Die Engine ist dort ein eigenes WebAssembly-Modul mit eigenem
+Speicher. Beide treffen sich in JavaScript (`web/fitzel-dotnet.js`), und die
+Skripte merken davon nichts. Gebaut wird `_framework/` von `web/build-web.sh`
+(bzw. `.bat`) aus `sandbox/dotnet/Fitzel.Web` mit dem .NET SDK, ohne Workload.
+Ohne SDK fehlt der Ordner, und der Export meldet, dass die C#-Skripte nicht laufen
+werden. Im Browser gibt es keine Umgebungsvariablen und kein Dateisystem außer
+dem des Spiels (`Game.SaveData` geht), und Zahlen werden nach der Sprache des
+Browsers formatiert.
 
 ## 6. Gut zu wissen
 

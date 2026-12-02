@@ -1170,6 +1170,13 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
                              : std::string("game");
     const auto rec = fs::copy_options::recursive |
                      fs::copy_options::overwrite_existing;
+    const bool csGame = fs::exists(projDir / "Assembly-CSharp.csproj", ec);
+    // The browser's .NET for a C# game: the runtime and Fitzel.dll compiled
+    // for it (sandbox/dotnet/Fitzel.Web), which web/build-web.bat publishes
+    // into web/_framework/ beside the player. Loose next to the page, like the
+    // player: the browser fetches it file by file.
+    const fs::path webFramework = exeDir / "web" / "_framework";
+    const bool     webDotnet    = web && csGame && fs::exists(webFramework / "dotnet.js", ec);
     // The browser's player: compiled once by web/build-web.bat, which puts it
     // and the page around it into web/ next to the editor. The same two files
     // serve every game, as player.exe does; only index.html learns the title.
@@ -1234,7 +1241,14 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
         }
         if (const std::size_t at = page.find("/*%STYLE%*/"); at != std::string::npos)
             page.replace(at, 11, style);
+        // A C# game: the page starts .NET beside the engine.
+        if (const std::size_t at = page.find("/*%DOTNET%*/false"); at != std::string::npos && webDotnet)
+            page.replace(at, 17, "true");
         std::ofstream(out / "index.html", std::ios::binary) << page;
+        // Replaced whole, never merged: its file names carry their hashes, and
+        // a previous export's would stay beside them.
+        fs::remove_all(out / "_framework", ec);
+        if (webDotnet) fs::copy(webFramework, out / "_framework", rec, ec);
     }
 
     // Ship the editor-free player, not the editor itself. It lives next to the
@@ -1335,9 +1349,10 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
     // C# scripts ship compiled: the game's assembly, not the sources, the
     // solution around them or the build's leftovers -- and the engine's half
     // (dotnet/Fitzel.dll) loose beside the exe, where .NET is started from, not
-    // in the archive. The player's machine needs the .NET 10 runtime.
+    // in the archive. The player's machine needs the .NET 10 runtime; a
+    // browser gets its own beside the page (_framework/, above).
     std::string csNote;
-    if (fs::exists(projDir / "Assembly-CSharp.csproj", ec)) {
+    if (csGame) {
         std::error_code e2;
         const fs::path proj = out / "project";
         std::vector<fs::path> gone;
@@ -1356,7 +1371,17 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
         if (!fs::exists(proj / "Library" / "ScriptAssemblies" / "Assembly-CSharp.dll", e2))
             csNote += " - C# scripts are not built, they will not run";
         if (web) {
-            csNote += " - C# scripts do not run in the browser (only Lua does)";
+#ifdef _WIN32
+            const char* frameworkHint = "web\\build-web.bat";
+#else
+            const char* frameworkHint = "web/build-web.sh";
+#endif
+            if (webDotnet)
+                csNote += " - C# scripts run on .NET's WebAssembly runtime (_framework/)";
+            else
+                csNote += std::string(" - the web player has no .NET runtime (") +
+                          webFramework.generic_string() + ") - run " + frameworkHint +
+                          " with the .NET SDK installed: C# scripts will not run";
         } else if (fs::exists(exeDir / "dotnet" / "Fitzel.dll", e2)) {
             fs::copy(exeDir / "dotnet", out / "dotnet", rec, e2);
             // The C# editor's language service is the editor's, not the game's.

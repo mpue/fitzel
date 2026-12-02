@@ -62,6 +62,24 @@ if not exist "%BUILD_DIR%\build.ninja" (
 "%CMAKE%" --build "%BUILD_DIR%" --target player %FITZEL_WEB_BUILD_ARGS%
 if errorlevel 1 exit /b 1
 
+REM C#-Spiele: .NETs WebAssembly-Runtime mit Fitzel.dll fuer den Browser
+REM (sandbox\dotnet\Fitzel.Web), als _framework\ neben dem Player. Ohne .NET
+REM SDK fehlt sie, und der Web-Export sagt bei einem C#-Spiel, dass seine
+REM Skripte nicht laufen werden.
+set "FRAMEWORK="
+where dotnet >nul 2>nul
+if errorlevel 1 (
+    echo [Hinweis] kein .NET SDK: der Web-Player kann keine C#-Spiele starten.
+) else (
+    if exist "%BUILD_DIR%\dotnet" rmdir /s /q "%BUILD_DIR%\dotnet"
+    set DOTNET_CLI_TELEMETRY_OPTOUT=1
+    set DOTNET_NOLOGO=1
+    dotnet publish sandbox\dotnet\Fitzel.Web\Fitzel.Web.csproj -c Release -nologo -v:q -tl:off ^
+        "-p:PublishDir=%CD%\%BUILD_DIR%\dotnet\\" --artifacts-path "%BUILD_DIR%\dotnet-artifacts"
+    if errorlevel 1 exit /b 1
+    set "FRAMEWORK=%BUILD_DIR%\dotnet\wwwroot\_framework"
+)
+
 REM Neben jeden Editor-Build legen, den es gibt: der Web-Export sucht den
 REM Player in <Editor-Ordner>\web\ (ProjectIO.cpp, exportGame).
 for %%B in (release gt default) do (
@@ -72,6 +90,11 @@ for %%B in (release gt default) do (
         copy /y "web\index.html"     "build\%%B\bin\web\" >nul
         copy /y "web\fitzel-coi.js"  "build\%%B\bin\web\" >nul
         copy /y "web\serve.py"       "build\%%B\bin\web\" >nul
+        REM Ganz ersetzt: die Dateinamen tragen ihren Hash, alte blieben sonst liegen.
+        if defined FRAMEWORK (
+            if exist "build\%%B\bin\web\_framework" rmdir /s /q "build\%%B\bin\web\_framework"
+            xcopy /e /i /q /y "%FRAMEWORK%" "build\%%B\bin\web\_framework" >nul
+        )
         echo Web-Player nach build\%%B\bin\web kopiert.
     )
 )
