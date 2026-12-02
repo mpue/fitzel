@@ -726,6 +726,12 @@ ModelPrimitive gltfPrimitive(const cgltf_primitive& prim, const glm::mat4& model
         if (!mp.alphaCutout && colorTex && nameSaysOpacity(colorTex->image) &&
             alphaHasTransparency(mp.texPixels))
             mp.alphaCutout = true;
+        // KHR_materials_transmission: a pane, a bottle, a lens. Mostly through
+        // is glass; a little is a tinted surface the transmission map paints.
+        if (mat->has_transmission && mat->transmission.transmission_factor >= 0.5f) {
+            mp.glass = true;
+            mp.ior   = mat->has_ior ? mat->ior.ior : 1.5f;
+        }
         // Tangent-space normal map (KHR standard normal_texture).
         if (mat->normal_texture.texture) {
             assignImage(gltfImage(images, mat->normal_texture.texture->image,
