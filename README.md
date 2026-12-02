@@ -9,6 +9,88 @@ as a standalone game that no longer contains the editor.
 
 ![A race through a generated city at sunset, running in the player](images/race-city.png)
 
+With Fitzel you can:
+
+- model a teapot with CSG in Strahl, then print it as a 3MF
+- build a game in Lua or C#, side by side on the same object
+- export it for Windows, Linux or the browser, with an installer if you like
+- draw what an object does as an event graph instead of writing code
+- generate a whole landscape from a region and a seed: rivers, towns, villages, farms, roads and forests
+- set the sun to exactly where it stands over Frankfurt at 13:27 on 21 June
+- sculpt mountains, wash them down with rain erosion and paint them with four PBR layers
+- run rivers and waterfalls along splines
+- sail a ship through a storm on an FFT ocean and walk around on its deck
+- swim, dive, and watch the surf break on the beach
+- grow trees in the tree generator, then knock them over or burn them down to stumps
+- fill the countryside with herds, birds, fish, birdsong and pollen drifting through the sunlight
+- turn the weather with one slider, from a clear sky to a thunderstorm
+- build a town with shops, a cinema, traffic lights, house numbers and street signs lettered in DIN 1451
+- let a village grow along its crooked lanes like a real one
+- ride the tram through town and get off at the next stop
+- fill the town with people who think for themselves (a local LLM) and chat with them
+- tell the town to make it evening and watch the street lamps come on
+- lay roads with junctions, bridges, tunnels and loopings
+- string up fences, walls, railway tracks and suspension bridges along splines
+- design a staircase that follows the step rule and walk up it
+- build skyscrapers, town houses and arch bridges from a procedural node graph, Houdini-style
+- build a space station from that graph, with sliders and expressions
+- furnish a house automatically, room by room
+- make boulders with weathered, lichen-covered rock textures
+- model like in Blender: extrude, bevel, loop cut, modifiers, UV unwrap along seams
+- keyframe any field on the timeline and blend clips in an animation state machine
+- retarget Mixamo, Daz or Character Creator animations onto your own character
+- let a ponytail swing with spring bones and put the feet on the stairs with IK
+- shove a character's arms and legs with the mouse and watch them swing back
+- hang flags, curtains and sails in the wind
+- walk up to a car, open the door, get in and drive away
+- race against AI opponents with checkpoints, boost pads, a leaderboard and a showroom start screen
+- generate a whole race track scene from a seed
+- fly a glider and leave contrails behind
+- play split-screen with up to four gamepads
+- fire lock-on missiles, shoot a pistol over the shoulder and pick up an inventory
+- shatter windows and leave bullet holes as decals
+- shoot real holes into figures and cut limbs off with a chainsaw
+- set Newton's cradle swinging without writing a script
+- ride moving platforms, ferries, turntables and seesaws
+- get a figure soaking wet under the shower
+- splash blood or mud onto the camera lens and wipe it off again
+- dissolve the world cube by cube
+- play DARKNESS, a modern Doom clone, all the way down to the underground station and the ENDSTATION
+- command robot armies in STEELWARS over the network, or let two LLMs fight it out
+- fight stickmen in FIGHT CLUB or skate with them in GRIND CLUB
+- break bricks in ARKANUM, or play Tetris, Sokoban, pinball, Invaders or a rhythm game
+- play chess against an engine
+- explore a human brain in CEREBRUM
+- walk through S.T.A.L.K.E.R. levels with their stalkers, anomalies and sounds
+- launch a heavy-lift rocket in a volumetric cloud of exhaust
+- render with OpenGL or Vulkan, in up to four viewports side by side
+- grade the picture with AgX or ACES, bloom, god rays, a comic-book or a tilt-shift look
+- bake a light grid and put a camera's live picture on a monitor or a mirror
+- render a still with the path tracer, 100,000 trees included
+- make music in the Song Sequencer, with a MIDI keyboard and VST3 instruments
+- patch sounds together on the modular synth
+- mix the game's sound on a DAW-style mixer with VST3 effects and reverb zones
+- find seamless loop points in the wave editor
+- direct cutscenes in the Sequencer with camera shots, animations and sound
+- shoot dolly zooms and fly-bys with the Multishot camera
+- record a Play run and watch it again
+- cut a trailer in the Video Sequencer and play videos on billboards in the game
+- film your game frame by frame, with motion blur
+- paint textures in a Photoshop-like image editor, or have ComfyUI paint them from a prompt
+- turn a stack of layers into a PBR material
+- light a scene the same way in Blender and Fitzel, and pull edits back in from Blender
+- bring in Unity FBX models and crowd packs
+- share prefabs between projects as a zip
+- write code in a built-in C# editor that works like VS Code
+- ask the local AI assistant to write a script or build the scene for you
+- 3D-print Gridfinity bins, cable holders, pen holders, QR codes and cards
+- design your own parts the way Fusion 360 does: sketches with constraints, a feature
+  timeline, every number an expression over named parameters
+- print your terrain as a coloured relief
+- print a spider web
+- cut a winter stencil to hang in the window
+- put your game on a table in a room in raum, the 3D desktop
+
 It is not tied to one kind of game. Most of the work has gone into the world itself:
 streamed procedural terrain that is sculpted and eroded, rivers, forests out to the
 horizon, roads laid as splines with bridges, tunnels, loops, kerbs and guard rails
