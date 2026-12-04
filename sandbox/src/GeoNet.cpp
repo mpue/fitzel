@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <thread>
 
 #ifdef _WIN32
@@ -31,6 +32,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #endif
 
 namespace geonet {
@@ -120,7 +123,9 @@ const char* reason(int status) {
     switch (status) {
     case 200: return "OK";
     case 400: return "Bad Request";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
     case 429: return "Too Many Requests";
     case 500: return "Internal Server Error";
     case 502: return "Bad Gateway";
@@ -148,11 +153,12 @@ bool init() {
 #endif
 }
 
-bool get(const std::string& host, int port, const std::string& path, int timeoutSec, Response& r,
-         std::string* err) {
-    init();
-    r = Response{};
-    const double until = now() + std::max(timeoutSec, 1);
+namespace {
+
+// Connect to host:port and send a GET for `path`. kNoSock, and `err` saying why,
+// when nothing answered or it went away before the request was out.
+Sock openGet(const std::string& host, int port, const std::string& path, double until,
+             std::string* err) {
     addrinfo hints{};
     hints.ai_family   = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -160,7 +166,7 @@ bool get(const std::string& host, int port, const std::string& path, int timeout
     const std::string ps = std::to_string(port);
     if (getaddrinfo(host.c_str(), ps.c_str(), &hints, &res) != 0 || !res) {
         if (err) *err = "cannot resolve " + host;
-        return false;
+        return kNoSock;
     }
     Sock s = kNoSock;
     for (addrinfo* a = res; a && s == kNoSock; a = a->ai_next) {
@@ -179,15 +185,55 @@ bool get(const std::string& host, int port, const std::string& path, int timeout
     freeaddrinfo(res);
     if (s == kNoSock) {
         if (err) *err = "nothing answers at " + host + ":" + ps;
-        return false;
+        return kNoSock;
     }
     const std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + host + ":" + ps +
                             "\r\nUser-Agent: Fitzel\r\nAccept: */*\r\nConnection: close\r\n\r\n";
     if (!sendAll(s, req.data(), req.size(), until)) {
         closeSock(s);
         if (err) *err = "the server went away";
-        return false;
+        return kNoSock;
     }
+    return s;
+}
+
+// fopen for a UTF-8 path: a file name with umlauts opens on Windows too.
+FILE* openFile(const std::string& utf8, const char* mode) {
+#ifdef _WIN32
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    std::wstring w(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), w.data(), n);
+    const std::wstring m(mode, mode + std::strlen(mode));
+    return _wfopen(w.c_str(), m.c_str());
+#else
+    return std::fopen(utf8.c_str(), mode);
+#endif
+}
+
+// The status line and headers of `head` (everything before the blank line).
+void parseHead(const std::string& head, Response& r) {
+    const std::size_t sp = head.find(' ');
+    r.status = sp != std::string::npos ? std::atoi(head.c_str() + sp + 1) : 0;
+    std::size_t pos = head.find("\r\n");
+    while (pos != std::string::npos && pos + 2 < head.size()) {
+        pos += 2;
+        const std::size_t e = std::min(head.find("\r\n", pos), head.size());
+        const std::string line = head.substr(pos, e - pos);
+        const std::size_t c = line.find(':');
+        if (c != std::string::npos) r.headers[lower(trim(line.substr(0, c)))] = trim(line.substr(c + 1));
+        pos = e < head.size() ? e : std::string::npos;
+    }
+}
+
+} // namespace
+
+bool get(const std::string& host, int port, const std::string& path, int timeoutSec, Response& r,
+         std::string* err) {
+    init();
+    r = Response{};
+    const double until = now() + std::max(timeoutSec, 1);
+    const Sock s = openGet(host, port, path, until, err);
+    if (s == kNoSock) return false;
     std::string in;
     char buf[65536];
     bool closed = false;
@@ -254,6 +300,127 @@ bool get(const std::string& host, int port, const std::string& path, int timeout
     return true;
 }
 
+bool getToFile(const std::string& host, int port, const std::string& path, const std::string& file,
+               int idleSec, Response& r,
+               const std::function<bool(std::uint64_t, std::uint64_t)>& progress, std::string* err) {
+    init();
+    r = Response{};
+    const double idle = std::max(idleSec, 1);
+    const Sock s = openGet(host, port, path, now() + idle, err);
+    if (s == kNoSock) return false;
+    std::string in;
+    char buf[65536];
+    auto readSome = [&]() -> long long {
+        if (waitFor(s, false, idle) <= 0) return -1;
+        const auto k = ::recv(s, buf, sizeof(buf), 0);
+        return k <= 0 ? 0 : static_cast<long long>(k);
+    };
+    // The head first.
+    std::size_t he = std::string::npos;
+    while ((he = in.find("\r\n\r\n")) == std::string::npos) {
+        const long long k = readSome();
+        if (k <= 0 || in.size() > 64 * 1024) {
+            closeSock(s);
+            if (err) *err = k < 0 ? "the server took too long" : "the server answered nothing";
+            return false;
+        }
+        in.append(buf, static_cast<std::size_t>(k));
+    }
+    if (in.compare(0, 5, "HTTP/") != 0) {
+        closeSock(s);
+        if (err) *err = "not an HTTP answer";
+        return false;
+    }
+    parseHead(in.substr(0, he), r);
+    std::string rest = in.substr(he + 4);
+    const auto cl = r.headers.find("content-length");
+    const bool known = cl != r.headers.end();
+    const std::uint64_t total = known ? std::strtoull(cl->second.c_str(), nullptr, 10) : 0;
+    const auto te = r.headers.find("transfer-encoding");
+    const bool chunked = te != r.headers.end() && lower(te->second).find("chunked") != std::string::npos;
+    // Anything but a plain 200 is small (an error's JSON) or framed in chunks:
+    // held whole, the way get() does it.
+    if (r.status != 200 || chunked) {
+        std::string body = std::move(rest);
+        for (long long k; (!known || body.size() < total) && (k = readSome()) > 0;)
+            body.append(buf, static_cast<std::size_t>(k));
+        closeSock(s);
+        if (chunked) {
+            std::string out;
+            std::size_t p = 0;
+            while (p < body.size()) {
+                const std::size_t e = body.find("\r\n", p);
+                if (e == std::string::npos) break;
+                const std::size_t n = static_cast<std::size_t>(std::strtoull(body.substr(p, e - p).c_str(), nullptr, 16));
+                if (n == 0) break;
+                out.append(body, e + 2, n);
+                p = e + 2 + n + 2;
+            }
+            body = std::move(out);
+        }
+        if (r.status != 200) {
+            r.body = std::move(body);
+            if (err) *err = "the server said " + std::to_string(r.status);
+            return false;
+        }
+        FILE* f = openFile(file, "wb");
+        const bool ok = f && std::fwrite(body.data(), 1, body.size(), f) == body.size();
+        if (f) std::fclose(f);
+        if (!ok && err) *err = "cannot write " + file;
+        if (ok && progress) progress(body.size(), body.size());
+        return ok;
+    }
+    FILE* f = openFile(file, "wb");
+    if (!f) {
+        closeSock(s);
+        if (err) *err = "cannot write " + file;
+        return false;
+    }
+    std::uint64_t got = 0;
+    bool ok = true;
+    auto put = [&](const char* data, std::size_t n) {
+        if (known && got + n > total) n = static_cast<std::size_t>(total - got);
+        if (n > 0 && std::fwrite(data, 1, n, f) != n) ok = false;
+        got += n;
+    };
+    put(rest.data(), rest.size());
+    double lastTold = 0.0;
+    while (ok && (!known || got < total)) {
+        const long long k = readSome();
+        if (k < 0) { if (err) *err = "the server stopped sending"; ok = false; break; }
+        if (k == 0) break;   // closed: the end, when no length was given
+        put(buf, static_cast<std::size_t>(k));
+        if (progress && now() - lastTold > 0.05) {
+            if (!progress(got, total)) { if (err) *err = "stopped"; ok = false; break; }
+            lastTold = now();
+        }
+    }
+    closeSock(s);
+    if (std::fclose(f) != 0) ok = false;
+    if (ok && known && got < total) {
+        if (err) *err = "the answer was cut short";
+        ok = false;
+    }
+    if (ok && progress) progress(got, known ? total : got);
+    return ok;
+}
+
+std::string escapePath(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~' || c == '/') {
+            o += ch;
+        } else {
+            char hex[4];
+            std::snprintf(hex, sizeof(hex), "%%%02X", c);
+            o += hex;
+        }
+    }
+    return o;
+}
+
 Socket listenOn(const std::string& bindAddr, int port, std::string* err) {
     init();
     addrinfo hints{};
@@ -295,6 +462,39 @@ Socket acceptOne(Socket listener) {
     int one = 1;
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
     return static_cast<Socket>(c);
+}
+
+Socket acceptOne(Socket listener, double timeoutSec, bool* loopback) {
+    if (waitFor(toSock(listener), false, timeoutSec) <= 0) return -1;
+    sockaddr_storage a{};
+    socklen_t len = sizeof(a);
+    const Sock c = ::accept(toSock(listener), reinterpret_cast<sockaddr*>(&a), &len);
+    if (c == kNoSock) return -1;
+    int one = 1;
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+    if (loopback) {
+        *loopback = false;
+        if (a.ss_family == AF_INET) {
+            const auto* in = reinterpret_cast<const sockaddr_in*>(&a);
+            *loopback = (ntohl(in->sin_addr.s_addr) >> 24) == 127;
+        } else if (a.ss_family == AF_INET6) {
+            const auto* in6 = reinterpret_cast<const sockaddr_in6*>(&a);
+            static const unsigned char v4mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+            const unsigned char* b = reinterpret_cast<const unsigned char*>(&in6->sin6_addr);
+            *loopback = IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr) ||
+                        (std::memcmp(b, v4mapped, 12) == 0 && b[12] == 127);
+        }
+    }
+    return static_cast<Socket>(c);
+}
+
+int localPort(Socket listener) {
+    sockaddr_storage a{};
+    socklen_t len = sizeof(a);
+    if (getsockname(toSock(listener), reinterpret_cast<sockaddr*>(&a), &len) != 0) return 0;
+    if (a.ss_family == AF_INET) return ntohs(reinterpret_cast<sockaddr_in*>(&a)->sin_port);
+    if (a.ss_family == AF_INET6) return ntohs(reinterpret_cast<sockaddr_in6*>(&a)->sin6_port);
+    return 0;
 }
 
 void closeSocket(Socket s) {
@@ -349,6 +549,145 @@ void respond(Socket sock, int status, const std::string& contentType, const std:
     head += "\r\n";
     const double until = now() + 60.0;
     if (sendAll(s, head.data(), head.size(), until)) sendAll(s, body.data(), body.size(), until);
+}
+
+bool respondFile(Socket sock, const std::string& contentType, const std::string& file,
+                 const std::map<std::string, std::string>& extra) {
+    FILE* f = openFile(file, "rb");
+    if (!f) return false;
+    std::error_code ec;
+    const std::uintmax_t size = std::filesystem::file_size(std::filesystem::path(file), ec);
+    const Sock s = toSock(sock);
+    std::string head = "HTTP/1.1 200 OK\r\n";
+    head += "Content-Type: " + contentType + "\r\n";
+    head += "Content-Length: " + std::to_string(ec ? 0 : size) + "\r\n";
+    head += "Access-Control-Allow-Origin: *\r\nConnection: close\r\n";
+    for (const auto& [k, v] : extra) head += k + ": " + v + "\r\n";
+    head += "\r\n";
+    // Each block gets a minute: the bound is on a stalled reader, not on a
+    // big file going out to a slow one.
+    bool ok = sendAll(s, head.data(), head.size(), now() + 60.0);
+    std::vector<char> buf(1 << 20);
+    while (ok) {
+        const std::size_t n = std::fread(buf.data(), 1, buf.size(), f);
+        if (n == 0) break;
+        ok = sendAll(s, buf.data(), n, now() + 60.0);
+    }
+    std::fclose(f);
+    return true;
+}
+
+// --- UDP ----------------------------------------------------------------------------
+
+Socket udpOpen(int port, std::string* err) {
+    init();
+    const Sock s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == kNoSock) {
+        if (err) *err = "no UDP socket";
+        return -1;
+    }
+    int yes = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#ifdef SO_REUSEPORT
+    setsockopt(s, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#endif
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&yes), sizeof(yes));
+    sockaddr_in a{};
+    a.sin_family      = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port        = htons(static_cast<unsigned short>(port));
+    if (::bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+        closeSock(s);
+        if (err) *err = "cannot listen on UDP port " + std::to_string(port);
+        return -1;
+    }
+    return static_cast<Socket>(s);
+}
+
+bool udpSend(Socket sock, const std::string& host, int port, const std::string& data) {
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port   = htons(static_cast<unsigned short>(port));
+    if (inet_pton(AF_INET, host.c_str(), &a.sin_addr) != 1) {
+        addrinfo hints{};
+        hints.ai_family   = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        addrinfo* res = nullptr;
+        if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) return false;
+        a.sin_addr = reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr;
+        freeaddrinfo(res);
+    }
+    return ::sendto(toSock(sock), data.data(), static_cast<int>(data.size()), 0, reinterpret_cast<sockaddr*>(&a),
+                    sizeof(a)) == static_cast<int>(data.size());
+}
+
+bool udpRecv(Socket sock, double timeoutSec, std::string& data, std::string* fromHost, int* fromPort) {
+    const Sock s = toSock(sock);
+    if (waitFor(s, false, timeoutSec) <= 0) return false;
+    char buf[2048];
+    sockaddr_in a{};
+    socklen_t len = sizeof(a);
+    const auto n = ::recvfrom(s, buf, sizeof(buf), 0, reinterpret_cast<sockaddr*>(&a), &len);
+    if (n < 0) return false;
+    data.assign(buf, static_cast<std::size_t>(n));
+    if (fromHost) {
+        char ip[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &a.sin_addr, ip, sizeof(ip));
+        *fromHost = ip;
+    }
+    if (fromPort) *fromPort = ntohs(a.sin_port);
+    return true;
+}
+
+std::vector<std::string> broadcastAddresses() {
+    std::vector<std::string> out{"255.255.255.255"};
+#ifndef _WIN32
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) == 0) {
+        for (ifaddrs* i = list; i; i = i->ifa_next) {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_BROADCAST) ||
+                !(i->ifa_flags & IFF_UP) || !i->ifa_broadaddr)
+                continue;
+            char ip[INET_ADDRSTRLEN] = {};
+            inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(i->ifa_broadaddr)->sin_addr, ip, sizeof(ip));
+            if (std::find(out.begin(), out.end(), ip) == out.end()) out.push_back(ip);
+        }
+        freeifaddrs(list);
+    }
+#endif
+    return out;
+}
+
+std::string lanAddress() {
+    init();
+    // A datagram socket "connected" toward the internet: nothing is sent, but the
+    // system picks the interface it would leave by, and says its address.
+    const Sock s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == kNoSock) return {};
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port   = htons(53);
+    inet_pton(AF_INET, "8.8.8.8", &a.sin_addr);
+    std::string out;
+    if (::connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) {
+        sockaddr_in me{};
+        socklen_t len = sizeof(me);
+        if (getsockname(s, reinterpret_cast<sockaddr*>(&me), &len) == 0) {
+            char ip[INET_ADDRSTRLEN] = {};
+            inet_ntop(AF_INET, &me.sin_addr, ip, sizeof(ip));
+            out = ip;
+        }
+    }
+    closeSock(s);
+    if (out == "0.0.0.0" || out.rfind("127.", 0) == 0) out.clear();
+    return out;
+}
+
+std::string hostName() {
+    init();
+    char name[256] = {};
+    if (::gethostname(name, sizeof(name) - 1) != 0) return {};
+    return name;
 }
 
 // --- Programs -----------------------------------------------------------------------
