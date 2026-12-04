@@ -66,6 +66,9 @@ struct FileMenuCtx {
     std::function<bool()>                          canExportUsd      = {};
     std::function<void()>                          exportSceneUsd    = {};
     std::function<bool()>                          canExportSceneUsd = {};
+    // "Test in Browser": the web export of the saved project, played in the
+    // browser window beside the editor (WebTest.hpp). Empty = not offered.
+    std::function<void()>                          testWeb = {};
 };
 
 struct SceneMenuCtx {

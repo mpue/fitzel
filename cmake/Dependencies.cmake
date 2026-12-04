@@ -311,6 +311,36 @@ if(NOT imcolortextedit_POPULATED)
     FetchContent_Populate(imcolortextedit)
 endif()
 
+# --- webview: the system's web view in a window (webplayer, Test in Browser) -
+# Header only: webview.h carries the implementation for each platform's own
+# engine -- WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS -- so
+# no browser is built or shipped. Its own CMakeLists (checks, packaging, a
+# shared library) is not wanted: sources only, like ImGuizmo.
+if(NOT EMSCRIPTEN)
+    FetchContent_Declare(
+        webview
+        GIT_REPOSITORY https://github.com/webview/webview.git
+        GIT_TAG        0.12.0
+        GIT_SHALLOW    ON
+    )
+    FetchContent_GetProperties(webview)
+    if(NOT webview_POPULATED)
+        FetchContent_Populate(webview)
+    endif()
+    # Windows: the WebView2 SDK's headers. webview.h brings its own loader for
+    # the runtime every Windows 10/11 has, so no WebView2Loader.dll ships.
+    if(WIN32)
+        FetchContent_Declare(
+            mswebview2
+            URL https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.1150.38
+        )
+        FetchContent_GetProperties(mswebview2)
+        if(NOT mswebview2_POPULATED)
+            FetchContent_Populate(mswebview2)
+        endif()
+    endif()
+endif()
+
 # SDL_GameControllerDB: the mapping file only (copied into assets/ by sandbox).
 # No CMakeLists.txt in it, so MakeAvailable just populates.
 FetchContent_MakeAvailable(gamecontrollerdb)

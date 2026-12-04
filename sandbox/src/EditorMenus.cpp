@@ -67,6 +67,10 @@ void drawFileMenu(const FileMenuCtx& c) {
         std::string picked;
         if (ed::pickFolder(picked, c.prefLocation)) c.exportWeb(picked);
     }
+    // ...and tried at once: exported for the web and played in a browser
+    // window of Fitzel's own; again, and the open window reloads.
+    if (c.testWeb && ImGui::MenuItem("Test in Browser", "Ctrl+F5", false, !c.currentProject.empty()))
+        c.testWeb();
     // What is selected, for a 3D printer: the slicers' format, in millimetres.
     if (c.export3mf &&
         ImGui::MenuItem("Export Selection as 3MF...", nullptr, false,

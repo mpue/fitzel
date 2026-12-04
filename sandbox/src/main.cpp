@@ -144,6 +144,7 @@
 #include "SongPanel.hpp"
 #include "VideoSeqPanel.hpp"
 #include "DocPanel.hpp"
+#include "WebTest.hpp"
 #include "UvPanel.hpp"
 #include "ViewportNav.hpp"
 #include "GraphPanel.hpp"
@@ -2755,6 +2756,64 @@ static int appMain(int argc, char** argv) {
         auto saveCurrent          = [&](){ if (prefabEditBusy("Saving the project")) return; projectio::saveCurrent(pio); noteSaved(); };
         auto exportGame           = [&](const std::string& o){ if (prefabEditBusy("Exporting the game")) return; projectio::exportGame(pio, o); };
         auto exportWeb            = [&](const std::string& o){ if (prefabEditBusy("Exporting the game")) return; projectio::exportGame(pio, o, projectio::ExportTarget::Web); };
+#ifndef FITZEL_PLAYER
+        // File > Test in Browser / "Web" beside Play / Ctrl+F5: the saved
+        // project exported for the web into a folder of the editor's own and
+        // played -- in the "Web browser" view where the page can be drawn
+        // offscreen (Linux), else in a browser window (WebTest.hpp); again, and
+        // the page reloads. The export is the real one -- the same page, player
+        // and archive a web server would get -- so what plays here plays there.
+        webtest::Browser webBrowser;
+        webtest::View    webView;
+        bool             showWebView = false;
+        // The 3D view whose area the Web view took, to hand back on Close.
+        int              webTookView = -1;
+        auto webTitle = [&] {
+            return !gameSettings.productName.empty() ? gameSettings.productName
+                                                      : std::filesystem::path(currentProject).stem().string();
+        };
+        auto playWeb = [&](bool embed) {
+            if (prefabEditBusy("Testing in the browser")) return;
+            if (currentProject.empty()) { exportStatus = "Save the project first."; return; }
+            const std::string dir = webtest::exportDir(currentProject).string();
+            projectio::exportGame(pio, dir, projectio::ExportTarget::Web);
+            // A refusal says why in exportStatus; only an export goes on to the page.
+            if (exportStatus.rfind("Exported to", 0) != 0 && exportStatus.rfind("Export finished", 0) != 0) return;
+            embed = embed && webtest::canEmbed();
+            if (embed) {
+                showWebView = true;
+                // Where the user is looking, as Play plays there: the area of
+                // the 3D view in use takes the Web view -- unless an area shows
+                // it already.
+                if (!areas::showing(webtest::View::kTitle)) {
+                    int k = areas::showing(edview::title(activeView)) ? activeView : -1;
+                    for (int v = 0; k < 0 && v < edview::kMaxViews; ++v)
+                        if ((v == 0 || views3d[v].open) && areas::showing(edview::title(v))) k = v;
+                    bool kept = true;
+                    if (k >= 0 && areas::showInstead(webtest::View::kTitle, edview::title(k), &kept)) {
+                        webTookView = k;
+                        if (!kept && k > 0) views3d[k].open = false;   // no area left for it
+                    }
+                }
+            }
+            std::string err;
+            if (!webBrowser.show(dir, webTitle(), embed, err)) { exportStatus = err; return; }
+            exportStatus = embed ? "Playing the saved project in the Web view - click into it for the keyboard, "
+                                   "F5 reloads, the page's console is in the Log."
+                                 : "Playing the saved project in the browser window - F5 reloads, F12 inspects, "
+                                   "the page's console is in the Log.";
+        };
+        auto testInBrowser = [&] { playWeb(true); };
+        // Close in the Web view: the page stops and its area goes back to the
+        // 3D view it was taken from.
+        auto closeWeb = [&] {
+            webBrowser.close();
+            if (webTookView >= 0 && areas::showing(webtest::View::kTitle))
+                areas::showInstead(edview::title(webTookView), webtest::View::kTitle);
+            else showWebView = false;
+            webTookView = -1;
+        };
+#endif
         auto listProjectsIn       = [&](const std::string& r){ return projectio::listProjectsIn(r); };
         // Loading/creating a project replaces the document, so the undo history
         // must not survive the boundary.
@@ -3600,7 +3659,8 @@ static int appMain(int argc, char** argv) {
         vsequi::Panel filmPanel;
         // Either window has the keyboard: Space, Del, S, the arrows are the
         // song's or the film's then, not the scene's.
-        auto songOwnsKeys = [&] { return songPanel.hasKeyboard() || filmPanel.hasKeyboard(); };
+        // ...and so are they while the Web view's page has the keyboard (WebTest.hpp).
+        auto songOwnsKeys = [&] { return songPanel.hasKeyboard() || filmPanel.hasKeyboard() || webView.ownsKeys(); };
         // The Shader Editor (ShaderEditor.hpp): custom shaders for materials and
         // the post stack, as code or as node graphs. Its keys are its own while
         // it has the focus (Ctrl+Z undoes the shader, not the scene).
@@ -9701,6 +9761,7 @@ static int appMain(int argc, char** argv) {
         fileMenu.canExportUsd      = [&] { return exportusd::canExport(editorCtx); };
         fileMenu.exportSceneUsd    = [&] { exportusd::begin(exportUsdDialog, editorCtx, true); };
         fileMenu.canExportSceneUsd = [&] { return exportusd::canExportScene(editorCtx); };
+        fileMenu.testWeb           = testInBrowser;
         // The View menu, as data (see PanelEntry). "Close all panels" walks this
         // same table, so it can no longer fall behind the menu.
         const std::vector<editormenu::PanelEntry> viewPanels = {
@@ -9807,6 +9868,7 @@ static int appMain(int argc, char** argv) {
             {"General",  "3D viewport 2",      "Scene 2",            &views3d[1].open, true},
             {"General",  "3D viewport 3",      "Scene 3",            &views3d[2].open, true},
             {"General",  "3D viewport 4",      "Scene 4",            &views3d[3].open, true},
+            {"General",  "Web browser",        webtest::View::kTitle, &showWebView},
             {"General",  "Hierarchy",          "Hierarchy",          nullptr},
             {"General",  "Inspector",          "Inspector",          nullptr},
             {"World",    "World generator",    "World generator",    &showWorldGen},
@@ -11173,6 +11235,17 @@ static int appMain(int argc, char** argv) {
                 if (wantAlign && !prevCamAlign) alignSelectionToView();
                 prevCamAdd = wantAdd;
                 prevCamAlign = wantAlign;
+            }
+            // Ctrl+F5: Test in Browser -- the browser's own F5 reloads, so
+            // Ctrl+F5 here is "export, then reload".
+            {
+                static bool prevWebTest = false;
+                const bool ctrl = input.isKeyDown(GLFW_KEY_LEFT_CONTROL) ||
+                                  input.isKeyDown(GLFW_KEY_RIGHT_CONTROL);
+                const bool want = ctrl && input.isKeyDown(GLFW_KEY_F5) && !playMode &&
+                                  !ImGui::GetIO().WantTextInput;
+                if (want && !prevWebTest && !currentProject.empty()) testInBrowser();
+                prevWebTest = want;
             }
 #endif
 
@@ -14698,6 +14771,21 @@ static int appMain(int argc, char** argv) {
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 1.0f, 0.55f, 1.0f));
                     if (ImGui::MenuItem("|>  Play")) startPlay();
                     ImGui::PopStyleColor();
+                    // ...and the same game as the web will have it, in the
+                    // Web view (File > Test in Browser). Playing, it says how
+                    // fast the page runs.
+                    const int webFps = webBrowser.fps();
+                    const std::string webLabel = webBrowser.open() && webFps >= 0
+                                                     ? "(o)  Web  " + std::to_string(webFps) + " fps###webtest"
+                                                     : std::string("(o)  Web###webtest");
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.78f, 1.0f, 1.0f));
+                    if (ImGui::MenuItem(webLabel.c_str(), nullptr, false, !currentProject.empty())) testInBrowser();
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip(currentProject.empty()
+                                              ? "Save the project first: the browser plays the saved project."
+                                              : "Test in Browser (Ctrl+F5): export the saved project for the web\n"
+                                                "and play it in a browser window -- again, and it reloads.");
                 }
                 ImGui::EndMainMenuBar();
             }
@@ -15403,6 +15491,23 @@ static int appMain(int argc, char** argv) {
                 ImGui::End();
             }
             if (wantActive >= 0) activateView(wantActive);
+
+            // The Web view (WebTest.hpp): the page Test in Browser plays. Its
+            // window closed, or its area showing something else, the page stops.
+            const auto webOwnWindow = [&] {
+                std::string err;
+                const std::string dir = webBrowser.folder();
+                if (dir.empty()) return false;
+                if (!webBrowser.show(dir, webTitle(), false, err)) { exportStatus = err; return false; }
+                return true;
+            };
+            webView.draw(webBrowser, &showWebView,
+                         {testInBrowser, [&] { webOwnWindow(); },
+                          [&] { if (webOwnWindow()) webBrowser.devtools(); }, closeWeb});
+            if (!showWebView && webBrowser.open() && webBrowser.embedded()) {
+                webBrowser.close();
+                webTookView = -1;
+            }
 
             docpanel::draw(luaApi, gui.monoFont());
             docpanel::draw(strahlRef, gui.monoFont());
@@ -16388,6 +16493,20 @@ static int appMain(int argc, char** argv) {
                             std::printf("[Fitzel] FITZEL_TERRAIN_THEN: %s\n",
                                         terrainmodel::autoName(terrainModelTool.params()).c_str());
                         }
+                        std::fflush(stdout);
+                    }
+                }
+            }
+            // FITZEL_WEBTEST=1 presses Test in Browser once the scene has
+            // loaded: how the browser window and the export behind it are
+            // looked at with no hand on the mouse.
+            {
+                static int webEnvWait = 0;
+                if (webEnvWait >= 0 && !sceneLoad.active && ++webEnvWait > 20) {
+                    webEnvWait = -1;
+                    if (std::getenv("FITZEL_WEBTEST")) {
+                        testInBrowser();
+                        std::printf("[Fitzel] FITZEL_WEBTEST: %s\n", exportStatus.c_str());
                         std::fflush(stdout);
                     }
                 }

@@ -444,6 +444,18 @@ Szenen der Reihenfolge kommen immer mit in den Export.
 (ohne Editor); *File > Export for Web...* baut es für den Browser. Vorher die Startszene
 in *File > Game Settings...* wählen. Details: README, Kapitel „Shipping a game“.
 
+*File > Test in Browser* (oder **Web** neben *Play*, Strg+F5) exportiert das gespeicherte
+Projekt für den Browser und spielt es in der **View „Web browser“** -- ein Editor wie die
+3D-Views, den jeder Bereich über sein Dropdown zeigen kann. Test in Browser setzt sie dorthin,
+wo die benutzte 3D-View war; *Close* gibt den Bereich zurück. Noch einmal, und die Seite lädt
+neu. Ein Klick in die Seite gibt ihr die Tastatur (Entf, Strg+Z & Co. lassen sie dann in
+Ruhe). Oben: *Export & reload*, *Reload* (F5), *Inspector* (F12), *Own window*, *Close*,
+Adresse und Bilder pro Sekunde (die stehen auch neben *Play*). „Click to play“ wird selbst
+gedrückt, die Konsole der Seite steht im Log (`[Web] ...`). Den Inspektor -- und Vollbild
+oder Pointer-Lock -- gibt es nur im eigenen Fenster: *Own window* bzw. *Inspector* holt die
+Seite dorthin (unter Windows und macOS spielt sie vorerst immer dort). Getestet wird der
+gespeicherte Stand: erst speichern (Strg+S). Linux braucht WebKitGTK (`libwebkit2gtk-4.1-0`).
+
 ## Der Bildeditor (Image editor)
 
 *View > Assets > Image editor* oder Rechtsklick auf eine Textur im Asset-Browser: ein

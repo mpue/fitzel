@@ -144,6 +144,9 @@ rm -rf -- "$STAGE"
 begin fitzel
 put 755 "$BIN/sandbox"                "$OPT/sandbox"
 put 755 "$BIN/player"                 "$OPT/player"
+# File > Test in Browser: das Browserfenster auf WebKitGTK (nur wenn gebaut;
+# ohne libwebkit2gtk-4.1-0 sagt der Editor, was fehlt).
+[[ -x "$BIN/webplayer" ]] && put 755 "$BIN/webplayer" "$OPT/webplayer"
 put 644 docs/third-party-licenses.md  "$OPT/third-party-licenses.md"
 put 644 docs/lua-scripting.md         "$OPT/lua-scripting.md"
 put 644 docs/strahl.md                "$OPT/strahl.md"
@@ -215,7 +218,7 @@ finish fitzel "$ARCH" -Zxz \
  runs the finished game. The editor exports games for Linux, Windows and
  the web." \
     "Depends: $DEPENDS" \
-    "Recommends: fitzel-content-base, zenity | kdialog" \
+    "Recommends: fitzel-content-base, zenity | kdialog, libwebkit2gtk-4.1-0" \
     "Suggests: fitzel-content-more, ffmpeg"
 
 ((ENGINE_ONLY)) && { rm -rf -- "$STAGE"; echo "Fertig."; exit 0; }

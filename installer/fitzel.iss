@@ -91,6 +91,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; --- The engine -------------------------------------------------------------------
 Source: "{#Bin}\sandbox.exe";              DestDir: "{app}"; Components: engine; Flags: ignoreversion
 Source: "{#Bin}\player.exe";               DestDir: "{app}"; Components: engine; Flags: ignoreversion
+; File > Test in Browser: the browser window on the system's WebView2.
+Source: "{#Bin}\webplayer.exe";            DestDir: "{app}"; Components: engine; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#Bin}\third-party-licenses.md";  DestDir: "{app}"; Components: engine; Flags: ignoreversion
 ; The references Help -> Lua API and Help -> Strahl Reference show.
 Source: "{#Bin}\lua-scripting.md";        DestDir: "{app}"; Components: engine; Flags: ignoreversion

@@ -406,6 +406,9 @@ set(SANDBOX_EDITOR_SOURCES
     # Help -> Lua API / Strahl Reference: docs/lua-scripting.md and
     # docs/strahl.md, read and searched in the editor.
     src/DocPanel.cpp
+    # File > Test in Browser: starts webplayer (tools/webplayer.cpp) on the web
+    # export and talks to it over its stdin/stdout.
+    src/WebTest.cpp
     # Taken out of main.cpp: the menu bar, the toolbar strip's icons, the Lua
     # editor's completion + script templates, and the Assets browser's
     # thumbnail disk cache.
@@ -1440,6 +1443,65 @@ if(WIN32)
 endif()
 # The editor starts it from its own folder: build it with the editor.
 add_dependencies(sandbox fitzelgeo)
+
+# webplayer (sandbox/tools/webplayer.cpp): the browser that plays a web export --
+# File > Test in Browser, "Web" beside Play -- in the editor's Web browser view
+# (--embed: drawn offscreen, pictures over src/WebFrames.hpp; Linux) or a
+# window of its own. The system's own web view
+# (WebKitGTK / WebView2 / WKWebView) through the header-only webview library,
+# and the export served from the same process with the headers its threads need
+# (src/WebServe.hpp). No browser is built or shipped. On Linux it needs
+# WebKitGTK's development files (libwebkit2gtk-4.1-dev); without them it is
+# left out and the editor says so.
+#   build/linux/bin/webplayer <export folder | URL> [--size 1280x720] [--title T]
+#   build/linux/bin/webplayer --selftest
+set(FITZEL_WEBPLAYER_LIBS "")
+set(FITZEL_HAVE_WEBPLAYER OFF)
+if(WIN32)
+    set(FITZEL_WEBPLAYER_LIBS ws2_32 advapi32 ole32 shell32 shlwapi user32 version)
+    set(FITZEL_HAVE_WEBPLAYER ON)
+elseif(APPLE)
+    set(FITZEL_WEBPLAYER_LIBS "-framework WebKit" dl)
+    set(FITZEL_HAVE_WEBPLAYER ON)
+else()
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(FITZEL_WEBKITGTK QUIET IMPORTED_TARGET webkit2gtk-4.1 gtk+-3.0)
+    endif()
+    if(FITZEL_WEBKITGTK_FOUND)
+        set(FITZEL_WEBPLAYER_LIBS PkgConfig::FITZEL_WEBKITGTK dl)
+        set(FITZEL_HAVE_WEBPLAYER ON)
+    else()
+        message(STATUS "webplayer: WebKitGTK not found (libwebkit2gtk-4.1-dev) -- Test in Browser is left out")
+    endif()
+endif()
+if(FITZEL_HAVE_WEBPLAYER)
+    add_executable(webplayer tools/webplayer.cpp src/WebServe.cpp src/GeoNet.cpp)
+    target_include_directories(webplayer PRIVATE src ${webview_SOURCE_DIR}/core/include)
+    target_link_libraries(webplayer PRIVATE nlohmann_json::nlohmann_json ${FITZEL_WEBPLAYER_LIBS})
+    if(WIN32)
+        target_include_directories(webplayer PRIVATE ${mswebview2_SOURCE_DIR}/build/native/include)
+        # A window, not a console; main() stays the entry point.
+        set_target_properties(webplayer PROPERTIES WIN32_EXECUTABLE TRUE)
+        if(MSVC)
+            target_link_options(webplayer PRIVATE /ENTRY:mainCRTStartup)
+        endif()
+    endif()
+    add_dependencies(sandbox webplayer)
+endif()
+
+# webplayercheck (sandbox/tools/webplayercheck.cpp): the server behind the
+# browser window -- what a request path may reach, the types and the isolation
+# headers, over real loopback requests -- and, where a display and the
+# webplayer are there, `webplayer --selftest`: cross-origin isolation,
+# SharedArrayBuffer, WebGL 2 and a worker sharing memory with the page.
+#   cd build/linux/bin && ./webplayercheck [--no-window]
+add_executable(webplayercheck tools/webplayercheck.cpp src/WebServe.cpp src/GeoNet.cpp)
+target_include_directories(webplayercheck PRIVATE src)
+target_link_libraries(webplayercheck PRIVATE nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_link_libraries(webplayercheck PRIVATE ws2_32)
+endif()
 
 # geocheck (sandbox/tools/geocheck.cpp): the world generator's real places
 # without a window -- tile maths, the cache's tile format, multipolygon rings,

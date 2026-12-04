@@ -53,6 +53,8 @@ fetched sources, so it cannot drift away from what is actually being built:
 | Open3DGC (bundled with assimp) | (see parent) | MIT |
 | utf8cpp (bundled with assimp) | (see parent) | Boost Software License 1.0 |
 | pugixml (bundled with assimp) | (see parent) | MIT |
+| webview (webplayer only) | 0.12.0 | MIT |
+| WebView2 SDK headers (webplayer, Windows build only) | 1.0.1150.38 | see the package's LICENSE.txt |
 
 ## GLFW
 
@@ -2199,3 +2201,48 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## webview
+
+https://github.com/webview/webview.git @ `0.12.0` (`3ab4b5d722`)
+
+Compiled into `webplayer` (File > Test in Browser) only, header only; the
+web engine itself is the system's (WebKitGTK, WebView2, WKWebView) and is not
+shipped.
+
+Licence: MIT
+
+```
+MIT License
+
+Copyright (c) 2017 Serge Zaitsev
+Copyright (c) 2022 Steffen André Langnes
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## WebView2 SDK headers
+
+https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.1150.38
+
+The Windows build of `webplayer` compiles against the SDK's headers
+(`WebView2.h`); no Microsoft binary ships with it -- the WebView2 runtime is
+part of Windows 10/11. The licence is the `LICENSE.txt` inside that package;
+copy its text here when a Windows release is built.
+

@@ -1225,6 +1225,17 @@ für Standbilder und ein Synthesizer für eigene Musik.
   C#-Spiele laufen auch dort: Neben der Seite liegt dann `_framework/`, .NETs
   WebAssembly-Runtime mit `Fitzel.dll`, die neben der Engine startet (`web/fitzel-dotnet.js`
   verbindet die beiden).
+  **„Test in Browser“** (File-Menü, **Web** neben Play, Strg+F5) exportiert das
+  gespeicherte Projekt so und spielt es sofort im Editor, in der View **„Web browser“**
+  (jeder Bereich kann sie zeigen, wie eine 3D-View): `webplayer`, die WebView des Systems
+  (WebKitGTK / WebView2 / WKWebView, kein mitgebauter Browser, unter einem halben
+  Megabyte) mit eingebautem Server, der die Header für Threads schickt. Unter Linux zeichnet
+  sie die Seite offscreen und reicht jedes Bild über Shared Memory in die View (60 fps),
+  Maus und Tasten der View gehen zurück; *Own window* (und der Inspektor) holt sie in ein
+  eigenes Fenster, in dem sie unter Windows/macOS vorerst immer spielt. Wieder gedrückt
+  lädt die Seite neu; die Konsole der Seite im Log, ihre Bildrate neben Play.
+  `webplayer --selftest` prüft die WebView des Rechners, `webplayercheck` Server, WebView
+  und den Weg in die View.
   Im Browser fehlen Bildschirmraum-Reflexionen und Kontaktschatten. Punktlicht-Schatten
   laufen (wie am Desktop) über ein Textur-Array (`cubefacecheck` hält den Lookup gegen den
   Treiber).

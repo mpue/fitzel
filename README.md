@@ -1874,6 +1874,7 @@ one thing.
 | `projectcheck <project> [--json]` | Does a game project hold together without a window? Every scene loads and finds the models, materials, scripts and sounds it names; every Lua script compiles; the start scene's scripts run headless for a few game seconds with keys pressed now and then, errors with file:line (marked when the line calls something the harness does not simulate); `--expect-log` / `--expect-entity` check what a game should do. The Leitstand's Fitzel agent runs it after every change. |
 | `csharpcheck` · `cseditorcheck` | Does a C# project build, and do its scripts run against real entities and a real Lua VM? Does the C# editor do what a key promises, against the real language service? |
 | `tramcheck` · `areacheck` · `imagecheck` | Do trams stop, open their doors and carry the people who get on? Does the area tree split, join and round-trip? Does the image editor's core paint, select and undo without a window? |
+| `webplayercheck [--no-window]` | Does a web export play in Test in Browser's window? The server reaches files under the export and nothing beside it (`..` plain or as `%2e%2e`, a drive, a backslash), sends `application/wasm` and the other types a browser insists on, and puts the cross-origin isolation headers and `no-store` on every answer, a 404 included; a 5 MB archive arrives byte for byte, 24 requests at once all answered. Then `webplayer --selftest` in the real web view: cross-origin isolated, `SharedArrayBuffer`, WebGL 2, shared WebAssembly memory and a worker writing into memory the page reads; and `webplayer --embed` as the Web view runs it: pictures through the shared file at the size asked and after a new one, the page's own colour as opaque RGBA, a click and a key sent as commands arriving as DOM events with point, key and code, the file gone after quit. Exits non-zero. |
 | `customshadercheck [out]` · `shadergraphcanvascheck` | Does every shader template and every node of the graph catalogue compile, for each kind it is meant for -- with compiler errors on the user's own line, parameters that keep their values, files and graphs that read back as written, the example graphs built, and materials and post passes drawn, on OpenGL and on Vulkan (`FITZEL_RHI=vulkan`)? Does the graph canvas and the code editor do what a click, a drag or a key promises? |
 | `worldcheck [--map]` · `geocheck` | Does every region come out right over a dozen seeds -- rivers falling to their mouth, places spaced by rank, suburbs at the city's edge, Autobahns on their 4 % with wide radii and no level crossing? Does a real place's railway lie on its formation, over its bridges and under the road bridges with room for the wires? `--map` draws a plan. |
 | `citygamecheck [--scene file]` · `camcheck` | Does the city game's simulation hold on a made-up valley -- a real town taken over, plots zoned along its roads and off the river and the rails, sites started by demand and finished, money and calendar, pulling down, streets, save and load, and three years run without anything running away? With `--scene`, a real scene's starting numbers. Does the RTS camera open, pan, zoom, push at the screen's edge and climb over hills the same at any frame rate? |
@@ -1973,6 +1974,28 @@ web server: `index.html`, the browser player (WebAssembly and WebGL 2, built onc
 trimmed, textures are shrunk to a per-game budget, saves stay in IndexedDB, and a service
 worker makes the page cross-origin isolated on hosts that cannot send the headers
 themselves. Screen-space reflections and contact shadows are left out in the browser.
+
+**Test in Browser** (*File > Test in Browser*, **Web** beside Play, Ctrl+F5) makes that
+export of the saved project and plays it in the **Web browser view** -- an editor any area
+can show, like a 3D view; Test in Browser puts it where the 3D view in use was, *Close*
+gives that area back. Done again, the page reloads. On Linux the page plays inside the
+editor: `webplayer --embed` draws it in an offscreen GTK window (WebGL included, at the
+page's own 60 fps), hands each picture over shared memory (`src/WebFrames.hpp`, a file in
+`/dev/shm`) and takes the view's pointer and keys as commands, turned back into GDK
+events; click into the page to give it the keyboard (Del, Ctrl+Z and the other editor keys
+leave it alone then). *Own window* -- and *Inspector* (F12), which WebKit cannot show for a
+page drawn offscreen -- move the same page into a browser window of its own, which is also
+where it plays on Windows and macOS for now. It is `webplayer` beside the editor: the system's own web view --
+WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS -- through the header-only
+[webview](https://github.com/webview/webview) library, so no browser is built or shipped
+(the program is under half a megabyte), and a small server in the same process that sends
+the export the cross-origin isolation headers its threads need (no Python). "Click to
+play" is pressed for you (`--no-autostart` leaves it), F5 reloads, F12 opens the web
+inspector, the page's console lands in the editor's Log as `[Web] ...`, and "Web" beside
+Play shows the page's frame rate. By hand: `webplayer <export folder | URL>`;
+`webplayer --selftest` says whether this machine's web view can run an export. On Linux it
+needs WebKitGTK (`libwebkit2gtk-4.1-dev` to build, `-0` to run); WebKitGTK only shows
+`SharedArrayBuffer` with `JSC_useSharedArrayBuffer=1`, which webplayer sets for itself.
 
 A pack never loses a file quietly: an unreadable, unplaceable or short file fails it, the
 archive is written under a temporary name and renamed into place only when complete, and
