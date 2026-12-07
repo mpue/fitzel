@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -91,6 +93,19 @@ float rayAABB(const glm::vec3& ro, const glm::vec3& rd,
 // shape has to work, and a modelled mesh is routinely open.
 float rayTriangle(const glm::vec3& ro, const glm::vec3& rd,
                   const glm::vec3& a, const glm::vec3& b, const glm::vec3& c);
+
+// The turn, in degrees as an entity's rotation, that lays an unturned box flat
+// on a surface facing `normal`: its +Y along the normal and its +X level, so its
+// -Z points up the surface -- upright on a wall, and on a floor (or a ceiling)
+// towards -Z as an unturned box has it. A tilt about X, then a heading about Y.
+inline glm::vec3 rotationOnto(const glm::vec3& normal) {
+    const float len = glm::length(normal);
+    if (len < 1e-6f) return glm::vec3(0.0f);
+    const glm::vec3 n = normal / len;
+    const float tilt    = std::acos(std::clamp(n.y, -1.0f, 1.0f));
+    const float heading = std::abs(n.x) + std::abs(n.z) > 1e-6f ? std::atan2(n.x, n.z) : 0.0f;
+    return glm::degrees(glm::vec3(tilt, heading, 0.0f));
+}
 
 // --- Splines -----------------------------------------------------------------
 // Centripetal Catmull-Rom (alpha = 0.5) through b and c. The uniform variant

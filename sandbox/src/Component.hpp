@@ -38,6 +38,9 @@ struct GizmoDraw {
     // gizmo drawn without the box would be showing a framing radius it invented.
     glm::vec3 parentHalf{1.0f};
     bool      hasParent = false;
+    // The drawn entity's own half-extents: for a component whose box is what it
+    // works on (a decal projects through it).
+    glm::vec3 half{0.5f};
     virtual void line(const glm::vec3& a, const glm::vec3& b, const glm::vec4& col) = 0;
     // A `radius` circle centred at `c`, in the plane whose normal is `axis`.
     virtual void circle(const glm::vec3& c, float radius,
@@ -1945,6 +1948,19 @@ public:
     static const std::vector<Property>& properties();
     void save(nlohmann::json& j) const override;
     void load(const nlohmann::json& j) override;
+    // Which way it lays its image: an arrow down its -Y through the box, onto
+    // the face that takes it -- a box set beside a wall unturned shows at once
+    // that it looks at the floor. The tick on the top face is the image's top.
+    void onGizmo(GizmoDraw& g, const glm::vec3& c, const glm::quat& rot) const override {
+        const glm::vec4 col{0.4f, 0.85f, 1.0f, 0.95f};
+        const glm::vec3 down = rot * glm::vec3(0.0f, -g.half.y, 0.0f);
+        const glm::vec3 x = rot * glm::vec3(g.half.x, 0.0f, 0.0f), z = rot * glm::vec3(0.0f, 0.0f, g.half.z);
+        const glm::vec3 tip = c + down;
+        g.line(c - down, tip, col);
+        g.line(tip, tip - down * 0.3f + x * 0.25f, col);
+        g.line(tip, tip - down * 0.3f - x * 0.25f, col);
+        g.line(c - down, c - down - z * 0.5f, col);
+    }
 };
 
 // --- Built-in component: Wet (a water film on the object) ---------------------

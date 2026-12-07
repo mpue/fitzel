@@ -89,6 +89,14 @@ void gather(const std::vector<Entity>& entities, ModelLibrary& models, const Hei
 std::uint64_t signature(const std::vector<Entity>& entities, ModelLibrary& models,
                         const glm::mat4& boxToWorld, const Receivers& who);
 
+// Where a decal laid along a ray would lie: the first face the ray from `from`
+// along `dir` meets of anything gather() takes -- a modelled or procedural mesh
+// as its modifiers show it, an imported static model, a plain primitive -- and
+// that face's outward normal. A face turned away from the ray is passed
+// through: it is not drawn, and it would take no image. False: none.
+bool surfaceHit(const std::vector<Entity>& entities, ModelLibrary& models, const glm::vec3& from,
+                const glm::vec3& dir, glm::vec3& pos, glm::vec3& normal);
+
 // The box of a thrown decal: centred on `pos`, its +Y along the surface normal,
 // `size` across and half that deep, the image turned `spinDeg` about the normal.
 // `aspect` is the image's width over its height: `size` stays the width, the

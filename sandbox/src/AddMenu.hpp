@@ -61,6 +61,10 @@ struct Item {
     const char* component = nullptr;          // type id, made by components::create
     void      (*setup)(Entity&) = nullptr;    // anything past the defaults
     Special     special   = Special::None;
+    // Laid on the face of an object under the pointer (Target::hasSurface)
+    // rather than set on the ground: turned so its +Y is the face's normal, its
+    // base `lift` off it. A decal, which projects down its -Y.
+    bool        onSurface = false;
 };
 
 const std::vector<Item>& catalog();
@@ -73,10 +77,16 @@ struct Target {
     glm::vec3 at{0.0f};
     bool      onGround = true;   // `at` is the ground it stands on (else its centre)
     int       parentId = -1;     // hang it under this entity
+    // The face of an object under the pointer, nearer than the ground: where,
+    // and its outward normal. Only an Item::onSurface goes there.
+    bool      hasSurface = false;
+    glm::vec3 surfaceAt{0.0f};
+    glm::vec3 surfaceNormal{0.0f, 1.0f, 0.0f};
 };
 
 // The entity for an item: id and name set, component attached and set up,
-// standing on (or centred at) `at` in WORLD space. Parenting is the caller's.
+// standing on (or centred at) `at` in WORLD space -- or, for an item that goes
+// on a surface, laid on the target's surface. Parenting is the caller's.
 Entity make(const Item& it, int id, const Target& t, const glm::vec3& newHalf);
 
 struct Actions {

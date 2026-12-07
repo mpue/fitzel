@@ -17,6 +17,7 @@
 #include "EditMesh.hpp"
 #include "ModelLibrary.hpp"
 #include "Modifiers.hpp"   // modifiers::shown
+#include "SandboxMath.hpp" // rayTriangle
 #include "SceneGraph.hpp"  // scenegraph::compose
 
 namespace decals {
@@ -164,6 +165,38 @@ fitzel::MeshData project(const glm::mat4& boxToWorld, const std::vector<Tri>& tr
 
 namespace {
 
+// What an object offers a decal, in world space, each triangle to `fn(a, b, c)`:
+// a modelled mesh -- one the Procedural window cooked too -- as its modifier
+// stack shows it, an imported static model's collision triangles, a plain
+// primitive. A figure playing its animation offers nothing. `scratch` holds a
+// mesh's corners while its faces are fanned.
+template <class Fn>
+void trianglesOf(const Entity& e, ModelLibrary& models, std::vector<glm::vec3>& scratch, Fn&& fn) {
+    // A modelled mesh's faces, fanned into triangles, through `mm`.
+    auto mesh = [&](const EditMesh& m, const glm::mat4& mm) {
+        scratch.resize(m.verts.size());
+        for (std::size_t i = 0; i < m.verts.size(); ++i) scratch[i] = glm::vec3(mm * glm::vec4(m.verts[i], 1.0f));
+        for (const auto& f : m.faces)
+            for (std::size_t k = 1; k + 1 < f.size(); ++k)
+                fn(scratch[static_cast<std::size_t>(f[0])], scratch[static_cast<std::size_t>(f[k])],
+                   scratch[static_cast<std::size_t>(f[k + 1])]);
+    };
+    if (const auto* mc = e.components.get<MeshComponent>()) {
+        const modifiers::Shown shown = modifiers::shown(e, *mc);
+        if (shown.mesh)
+            mesh(*shown.mesh, scenegraph::compose(e.center, e.rotation, editmesh::fitScale(*shown.mesh, e.half)));
+    } else if (const auto* mdl = e.components.get<ModelComponent>()) {
+        const LoadedModel* lm = models.byId(mdl->modelId);
+        if (!lm || lm->animated) return;
+        const glm::mat4 mm = modelToWorld(e, *lm);
+        for (std::size_t i = 0; i + 2 < lm->meshTris.size(); i += 3)
+            fn(glm::vec3(mm * glm::vec4(lm->meshTris[i], 1.0f)), glm::vec3(mm * glm::vec4(lm->meshTris[i + 1], 1.0f)),
+               glm::vec3(mm * glm::vec4(lm->meshTris[i + 2], 1.0f)));
+    } else {
+        mesh(primitiveOf(e), scenegraph::compose(e.center, e.rotation, glm::vec3(1.0f)));
+    }
+}
+
 // gather() and signature() over a list already sifted by receives(): the placed
 // decals share one list a frame instead of each sifting the whole scene again.
 void gatherFrom(const std::vector<const Entity*>& list, ModelLibrary& models, const HeightFn& terrain,
@@ -174,42 +207,18 @@ void gatherFrom(const std::vector<const Entity*>& list, ModelLibrary& models, co
         const glm::vec3 tlo = glm::min(a, glm::min(b, c)), thi = glm::max(a, glm::max(b, c));
         return thi.x >= lo.x && tlo.x <= hi.x && thi.y >= lo.y && tlo.y <= hi.y && thi.z >= lo.z && tlo.z <= hi.z;
     };
-    // A modelled mesh's faces, fanned into triangles, through `mm`.
-    auto addMesh = [&](const EditMesh& m, const glm::mat4& mm) {
-        std::vector<glm::vec3> w(m.verts.size());
-        for (std::size_t i = 0; i < m.verts.size(); ++i) w[i] = glm::vec3(mm * glm::vec4(m.verts[i], 1.0f));
-        for (const auto& f : m.faces)
-            for (std::size_t k = 1; k + 1 < f.size(); ++k) {
-                const glm::vec3& a = w[static_cast<std::size_t>(f[0])];
-                const glm::vec3& b = w[static_cast<std::size_t>(f[k])];
-                const glm::vec3& c = w[static_cast<std::size_t>(f[k + 1])];
-                if (inBox(a, b, c)) out.push_back({a, b, c});
-            }
-    };
+    std::vector<glm::vec3> scratch;
     for (const Entity* ep : list) {
         const Entity& e = *ep;
         if (!overlaps(lo, hi, e.center, glm::length(e.half) * 1.01f)) continue;
         // Gone as a whole (a glass sheet shot out): nothing left to receive.
+        const bool model = !e.components.get<MeshComponent>() && e.components.get<ModelComponent>();
         if (who.hole && !e.components.get<ModelComponent>() && who.hole(e.id, e.center)) continue;
-        if (const auto* mc = e.components.get<MeshComponent>()) {
-            const modifiers::Shown shown = modifiers::shown(e, *mc);
-            if (!shown.mesh) continue;
-            addMesh(*shown.mesh, scenegraph::compose(e.center, e.rotation, editmesh::fitScale(*shown.mesh, e.half)));
-        } else if (const auto* mdl = e.components.get<ModelComponent>()) {
-            const LoadedModel* lm = models.byId(mdl->modelId);
-            if (!lm || lm->animated) continue;
-            const glm::mat4 mm = modelToWorld(e, *lm);
-            for (std::size_t i = 0; i + 2 < lm->meshTris.size(); i += 3) {
-                const glm::vec3 a(mm * glm::vec4(lm->meshTris[i], 1.0f));
-                const glm::vec3 b(mm * glm::vec4(lm->meshTris[i + 1], 1.0f));
-                const glm::vec3 c(mm * glm::vec4(lm->meshTris[i + 2], 1.0f));
-                if (!inBox(a, b, c)) continue;
-                if (who.hole && who.hole(e.id, (a + b + c) / 3.0f)) continue;   // a broken pane
-                out.push_back({a, b, c});
-            }
-        } else {
-            addMesh(primitiveOf(e), scenegraph::compose(e.center, e.rotation, glm::vec3(1.0f)));
-        }
+        trianglesOf(e, models, scratch, [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) {
+            if (!inBox(a, b, c)) return;
+            if (model && who.hole && who.hole(e.id, (a + b + c) / 3.0f)) return;   // a broken pane
+            out.push_back({a, b, c});
+        });
     }
     if (who.terrain && terrain) {
         // The drawn ground under the box, as a grid of quads fine enough for the
@@ -282,6 +291,34 @@ void gather(const std::vector<Entity>& entities, ModelLibrary& models, const Hei
 std::uint64_t signature(const std::vector<Entity>& entities, ModelLibrary& models, const glm::mat4& boxToWorld,
                         const Receivers& who) {
     return signatureOf(receiversOf(entities, who), models, boxToWorld, who);
+}
+
+bool surfaceHit(const std::vector<Entity>& entities, ModelLibrary& models, const glm::vec3& from,
+                const glm::vec3& dir, glm::vec3& pos, glm::vec3& normal) {
+    if (glm::dot(dir, dir) < 1e-12f) return false;
+    const glm::vec3 rd = glm::normalize(dir);
+    float best = 1e30f;
+    bool  hit  = false;
+    std::vector<glm::vec3> scratch;
+    for (const Entity* ep : receiversOf(entities, Receivers{})) {
+        const Entity& e = *ep;
+        // A sphere round it (its half-extents' diagonal, whatever the turn)
+        // skips what the ray passes by, or meets only behind a nearer hit.
+        const glm::vec3 oc = e.center - from;
+        const float along = glm::dot(oc, rd), r = glm::length(e.half) * 1.01f;
+        if (along < -r || along - r > best || glm::dot(oc, oc) - along * along > r * r) continue;
+        trianglesOf(e, models, scratch, [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) {
+            const glm::vec3 n = glm::cross(b - a, c - a);
+            if (glm::dot(n, rd) >= 0.0f) return;   // turned away: not drawn, and takes no image
+            const float t = rayTriangle(from, rd, a, b, c);
+            if (t < 0.0f || t >= best) return;
+            best   = t;
+            pos    = from + rd * t;
+            normal = glm::normalize(n);
+            hit    = true;
+        });
+    }
+    return hit;
 }
 
 glm::mat4 boxAt(const glm::vec3& pos, const glm::vec3& normal, float size, float spinDeg, float aspect) {

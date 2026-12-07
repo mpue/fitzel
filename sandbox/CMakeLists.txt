@@ -1571,7 +1571,7 @@ target_link_libraries(softcheck PRIVATE fitzel nlohmann_json::nlohmann_json)
 add_executable(viewcheck tools/viewcheck.cpp src/SceneSubmit.cpp src/Decals.cpp
                          src/EditMeshModifiers.cpp src/Modifiers.cpp src/MeshSimplify.cpp
                          src/BuildingGen.cpp
-                         src/SceneGraph.cpp
+                         src/SceneGraph.cpp src/SandboxMath.cpp src/CameraPath.cpp
                          src/ProjectIO.cpp src/GameSettings.cpp
                          src/Selection.cpp
                          src/ModelLibrary.cpp src/Component.cpp
@@ -1976,9 +1976,14 @@ target_link_libraries(shattercheck PRIVATE fitzel stb_headers nlohmann_json::nlo
 # decalcheck -- decals cut from the surfaces under them (Decals.hpp): the
 # footprint on a floor, UVs, lift, facing and slope limits, a cut over an edge,
 # receivers gathered from real entities (a dynamic body and another decal left
-# out), the terrain's slope, a thrown hole's box, the engine's bullet hole. No GL.
+# out), the terrain's slope, one laid on the face a ray meets (the side of a
+# tank the Procedural window cooked), a thrown hole's box, the engine's bullet
+# hole. No GL.
 #   build/release/bin/decalcheck.exe
 add_executable(decalcheck tools/decalcheck.cpp src/Decals.cpp src/Modifiers.cpp
+                          src/ProcGraph.cpp src/ProcExpr.cpp src/ProcNodes.cpp src/ProcNodesBuild.cpp
+                          src/ProcNodesFurniture.cpp src/ProcNodesInterior.cpp src/HouseGen.cpp
+                          src/ProcNoise.cpp src/ProcNodesRock.cpp src/ProcRockTex.cpp src/UvOps.cpp
                           src/EditMeshModifiers.cpp src/MeshSimplify.cpp src/SceneGraph.cpp
                           src/ModelLibrary.cpp src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
                           src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp

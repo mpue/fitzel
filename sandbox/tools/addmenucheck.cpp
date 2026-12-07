@@ -3,7 +3,8 @@
 //
 //   1. Every catalogue item makes an entity of its type with its component
 //      (created through the component registry, so a mistyped type id shows),
-//      named after it, standing on the ground it was given.
+//      named after it, standing on the ground it was given -- a decal laid on
+//      the face of an object under the pointer instead, facing it.
 //   2. The filter: words in any order and any case, keywords included.
 //   3. The menu itself, drawn through the editor's own Gui: it opens with the
 //      filter focused, typing narrows the list, Enter adds the first match, a
@@ -77,6 +78,22 @@ int main(int argc, char** argv) {
         check(b.components.get<PhysicsComponent>()->dynamic, "Physics box: dynamic");
         const Entity w = addmenu::make(*find("Static collider"), 4, {}, glm::vec3(0.5f));
         check(!w.components.get<PhysicsComponent>()->dynamic, "Static collider: static");
+        // Under the pointer a wall facing +X in front of the ground: a decal is
+        // laid on it, facing it (its -Y into the wall, the image upright); a
+        // crate still stands on the ground.
+        addmenu::Target wall;
+        wall.at            = glm::vec3(0.0f, 0.0f, 5.0f);
+        wall.hasSurface    = true;
+        wall.surfaceAt     = glm::vec3(2.0f, 1.5f, -1.0f);
+        wall.surfaceNormal = glm::vec3(1.0f, 0.0f, 0.0f);
+        const Entity dec = addmenu::make(*find("Decal"), 6, wall, glm::vec3(0.5f));
+        const glm::quat dq = glm::quat(glm::radians(dec.rotation));
+        check(glm::length(dec.center - wall.surfaceAt) < 1e-4f &&
+                  glm::length(dq * glm::vec3(0.0f, 1.0f, 0.0f) - wall.surfaceNormal) < 1e-4f &&
+                  (dq * glm::vec3(0.0f, 0.0f, -1.0f)).y > 0.999f,
+              "Decal: laid on the face under the pointer, facing it, the image upright");
+        const Entity crate = addmenu::make(*find("Physics box"), 7, wall, glm::vec3(0.5f));
+        check(crate.center.x == 0.0f && crate.center.z == 5.0f, "...a crate still goes on the ground");
         const Entity box = addmenu::make(*find("Box"), 5, {}, glm::vec3(1.5f, 0.25f, 2.0f));
         check(box.half == glm::vec3(1.5f, 0.25f, 2.0f), "Box: the toolbar's size");
         addmenu::Target centred;

@@ -7,6 +7,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "Component.hpp"
+#include "SandboxMath.hpp" // rotationOnto
 #include "SceneOps.hpp"   // kPlaneHalfY
 #include "UiStyle.hpp"
 #include "ViewportFrame.hpp"
@@ -262,7 +263,8 @@ const std::vector<Item>& catalog() {
         {"Effects", "Volumetric fog", "A body of mist filling the box.", "mist haze volume",
          T::Empty, {8.0f, 3.0f, 8.0f}, false, 0.0f, "volumetric_fog"},
         {"Effects", "Decal", "Lays its material's image on whatever is in the box.",
-         "sticker projection graffiti", T::Box, {1.0f, 0.5f, 1.0f}, false, -0.5f, "decal"},
+         "sticker projection graffiti", T::Box, {1.0f, 0.5f, 1.0f}, false, -0.5f, "decal", nullptr,
+         Special::None, true},
 
         // --- Racing -----------------------------------------------------------
         {"Racing", "Start / finish", "Where a lap begins and ends.", "lap line race",
@@ -315,6 +317,12 @@ Entity make(const Item& it, int id, const Target& t, const glm::vec3& newHalf) {
     if (it.setup) it.setup(e);
     e.id   = id;
     e.name = std::string(it.label) + " " + std::to_string(id);
+    if (it.onSurface && t.hasSurface) {
+        const glm::vec3 n = glm::normalize(t.surfaceNormal);
+        e.localRotation = e.rotation = rotationOnto(n);
+        e.localCenter = e.center = t.surfaceAt + n * (e.half.y + it.lift);
+        return e;
+    }
     e.localCenter = e.center =
         t.onGround ? t.at + glm::vec3(0.0f, e.half.y + it.lift, 0.0f) : t.at;
     return e;
@@ -406,17 +414,27 @@ void viewport(const ViewportFrame& view, bool editing, const ImVec2* rightClick,
                             1.0f - (at.y - view.origin.y) / view.h * 2.0f);
         glm::vec3 hit;
         target = Target{};
-        if (view.pickTerrain && view.pickTerrain(ndc, view.viewProj, hit)) {
+        const glm::mat4 inv = glm::inverse(view.viewProj);
+        glm::vec4 n = inv * glm::vec4(ndc, -1.0f, 1.0f), f = inv * glm::vec4(ndc, 1.0f, 1.0f);
+        const glm::vec3 o = glm::vec3(n) / n.w;
+        const glm::vec3 d = glm::normalize(glm::vec3(f) / f.w - o);
+        const bool ground = view.pickTerrain && view.pickTerrain(ndc, view.viewProj, hit);
+        if (ground) {
             target.at = hit;
         } else {
-            const glm::mat4 inv = glm::inverse(view.viewProj);
-            glm::vec4 n = inv * glm::vec4(ndc, -1.0f, 1.0f), f = inv * glm::vec4(ndc, 1.0f, 1.0f);
-            const glm::vec3 o = glm::vec3(n) / n.w;
-            const glm::vec3 d = glm::normalize(glm::vec3(f) / f.w - o);
             glm::vec3 p = o + d * 10.0f;
             if (d.y < -1e-3f && o.y > 0.0f) p = o + d * std::min(10.0f, -o.y / d.y);
             if (view.groundAt) p.y = std::min(p.y, view.groundAt(p.x, p.z));
             target.at = p;
+        }
+        // ...and the face of an object there, when one is in front of the
+        // ground: what an item that goes on a surface (a decal) is laid on.
+        glm::vec3 sp, sn;
+        if (view.pickSurface && view.pickSurface(o, d, sp, sn) &&
+            (!ground || glm::dot(sp - o, d) < glm::dot(hit - o, d))) {
+            target.hasSurface    = true;
+            target.surfaceAt     = sp;
+            target.surfaceNormal = sn;
         }
         ImGui::SetNextWindowPos(at);
         ImGui::OpenPopup("##addMenu");

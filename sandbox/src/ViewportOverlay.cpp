@@ -98,6 +98,7 @@ void selection(const EditorContext& ed, const ViewportFrame& view) {
     VpGizmo gz;
     gz.dl   = ImGui::GetWindowDrawList();
     gz.view = &view;
+    gz.half = b.half;
     if (b.parent >= 0)
         if (const Entity* pe = ed.document.find(b.parent)) {
             gz.parentCenter = pe->center;

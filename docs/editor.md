@@ -122,7 +122,8 @@ Genaue Koordinaten tippt man im Panel *3D cursor* (*View > Objects > 3D cursor*)
   Moving platform, Turntable, Seesaw, Script), *Physics* (Physics box/ball, Static collider, Floating box, Wave maker),
   *Audio* (Audio source, Sound zone, Reverb zone, Synth, Song player), *Effects* (Particles,
   Volumetric fog, Decal), *Racing* (Start / finish, Checkpoint, Grid position, Boost pad),
-  *World* (Terrain …).
+  *World* (Terrain …). Ein *Decal* landet auf der Fläche des Objekts unter dem Zeiger (auch
+  einer Wand, einer Tasse), zu ihr gedreht; alles andere steht auf dem Boden.
 - **Kameras:** *Camera from view* (**Strg+Alt+C**) stellt eine Kamera dorthin, wo man gerade
   steht; *Align to view* (**Strg+Alt+0**) bewegt die ausgewählte Kamera (oder ein Objekt)
   dorthin. Beide auch als Toolbar-Knöpfe.

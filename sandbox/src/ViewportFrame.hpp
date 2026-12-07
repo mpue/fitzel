@@ -30,6 +30,9 @@ struct ViewportFrame {
     // The terrain under a viewport NDC point (main's roadPickTerrain), and its height.
     std::function<bool(glm::vec2, const glm::mat4&, glm::vec3&)> pickTerrain;
     std::function<float(float, float)>                           groundAt;
+    // The face of an object a world ray (origin, direction) meets first -- one
+    // a decal could be laid on (decals::surfaceHit) -- and its outward normal.
+    std::function<bool(const glm::vec3&, const glm::vec3&, glm::vec3&, glm::vec3&)> pickSurface;
 
     // What `cam` shows through an image at `origin`, `w` x `h` pixels, with the
     // cursor at `mouse` (screen pixels): the view-projection, the cursor in NDC

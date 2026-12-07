@@ -15076,6 +15076,9 @@ static int appMain(int argc, char** argv) {
                 sceneView.groundAt    = [&streamer](float x, float z) {
                     return streamer.heightAt(x, z);
                 };
+                sceneView.pickSurface = [&](const glm::vec3& o, const glm::vec3& d, glm::vec3& at, glm::vec3& n) {
+                    return decals::surfaceHit(entities, models, o, d, at, n);
+                };
                 viewportMouseNdc = sceneView.mouseNdc;
                 // Keep the multi-selection consistent with the active object before
                 // any panel/viewport consumes it this frame.
@@ -15356,6 +15359,48 @@ static int appMain(int argc, char** argv) {
 
                     // Shift+S opens the Blender-style snap menu (Ctrl+S stays Save).
                     cursor3d::snapMenu(editorCtx, sceneView, cursor, !playMode);
+                    // FITZEL_ADDMENU="<x>,<y>|<filter>" (x, y: 0..1 across the
+                    // active 3D view -- a view becomes active under the pointer, so
+                    // with no pointer it is the first) right-clicks there once the
+                    // scene has loaded, types the
+                    // filter into the Add menu and adds the first match with Enter
+                    // -- where it lands (a decal on the face under that point) is
+                    // then in the log and on a screenshot.
+                    {
+                        static int addEnvWait = 0, addEnvStep = 0;
+                        static std::string addEnvFilter;
+                        if (addEnvWait >= 0 && !sceneLoad.active && ++addEnvWait > 30) {
+                            addEnvWait = -1;
+                            if (const char* spec = std::getenv("FITZEL_ADDMENU")) {
+                                float fx = 0.5f, fy = 0.5f;
+                                const char* bar = std::strchr(spec, '|');
+                                if (std::sscanf(spec, "%f,%f", &fx, &fy) == 2 && bar) {
+                                    addEnvFilter = bar + 1;
+                                    rmbPressPos  = ImVec2(sceneView.origin.x + fx * sceneView.w,
+                                                          sceneView.origin.y + fy * sceneView.h);
+                                    addMenuReq   = true;
+                                    addEnvStep   = 1;
+                                }
+                            }
+                        } else if (addEnvStep > 0) {
+                            ImGuiIO& aio = ImGui::GetIO();
+                            ++addEnvStep;
+                            if (addEnvStep == 4) aio.AddInputCharactersUTF8(addEnvFilter.c_str());
+                            if (addEnvStep == 7) aio.AddKeyEvent(ImGuiKey_Enter, true);
+                            if (addEnvStep == 8) aio.AddKeyEvent(ImGuiKey_Enter, false);
+                            if (addEnvStep == 10) {
+                                addEnvStep = 0;
+                                const Entity* e = sel.valid() ? &entities[static_cast<std::size_t>(sel.index())] : nullptr;
+                                if (e)
+                                    std::printf("[Fitzel] FITZEL_ADDMENU: added %s at %.2f %.2f %.2f, turned %.1f %.1f %.1f\n",
+                                                e->name.c_str(), e->center.x, e->center.y, e->center.z, e->rotation.x,
+                                                e->rotation.y, e->rotation.z);
+                                else
+                                    std::printf("[Fitzel] FITZEL_ADDMENU: nothing added\n");
+                                std::fflush(stdout);
+                            }
+                        }
+                    }
                     // Right-click (or Shift+A) opens the Add menu at the pointer.
                     addmenu::viewport(sceneView, !playMode, addMenuReq ? &rmbPressPos : nullptr,
                                       addMenuActions);

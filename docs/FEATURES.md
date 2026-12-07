@@ -1154,7 +1154,10 @@ für Standbilder und ein Synthesizer für eigene Musik.
 - **Decals**: Komponente „Decal“ – der Kasten des Objekts legt das Bild seines Materials
   auf alles, was darin liegt: modellierte Objekte, importierte Modelle, Gelände (Plakat
   an der Wand, Riss im Boden, Moos, Brandfleck). Echte Geometrie, aus den Dreiecken
-  darunter geschnitten – beleuchtet, beschattet, im Spiel und im Pathtracer. Dazu
+  darunter geschnitten – beleuchtet, beschattet, im Spiel und im Pathtracer. Auch auf
+  Meshes aus dem Procedural-Fenster. Über das Add-Menü (Rechtsklick auf die Stelle,
+  *Effects > Decal*) liegt es gleich auf der Fläche unter dem Zeiger, zu ihr gedreht, das
+  Bild aufrecht; ausgewählt zeigt ein Pfeil, wohin es projiziert. Dazu
   `game.decal` für Einschusslöcher zur Laufzeit; `weapon.lua` setzt sie.
 - **Kamera auf Textur**: ein Material zeigt live, was eine Kamera der Szene sieht
   (Monitor, Überwachungsbildschirm, Spiegel) -- Kamera, Bildgröße und "leuchtet wie

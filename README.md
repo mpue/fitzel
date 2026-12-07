@@ -931,7 +931,16 @@ a **Decal** component (*Add Component > Decal*) and a Material, and its box beco
 decal. Whatever lies in the box -- modelled objects, plain primitives, imported static
 models, the terrain -- gets the material's image laid on it, projected down the box's own
 -Y; move, turn and scale the box like any object, and the box itself is never drawn. A
-material with *Cutout* or *Blend* alpha is what a decal wants.
+material with *Cutout* or *Blend* alpha is what a decal wants. Meshes the Procedural window
+cooked receive like any modelled object.
+
+The quickest way to put one down is the Add menu: right-click the spot on a wall, a mug,
+a floor and pick *Effects > Decal* -- it is laid on the face under the pointer, turned so
+it projects into it with the image upright, the box straddling the surface. Selected, a
+decal shows an arrow down its -Y, which way it lays its image, and a tick on its top face
+for the image's top: a box merely set beside a wall, unturned, still looks at the floor
+and leaves the wall bare. (`FITZEL_ADDMENU=<x>,<y>|<filter>` right-clicks the 3D view at
+that fraction of it and adds the first match, for a screenshot.)
 
 The decal is real geometry, cut from the receivers' own triangles: every triangle in the
 box that faces the projection is clipped to the box (a surface tilted further than
@@ -1861,7 +1870,7 @@ one thing.
 | `retargetcheck` | Does every bone land where it belongs? Maps synthetic Mixamo, Unreal and BVH skeletons onto the humanoid template, writes a USD character as `.glb` and holds it against the USD posed (blend shapes too; `--usd file` for a real one), and -- where Blender and the test files are there -- converts a real FBX motion, compares the transfer bone by bone with a reference clip and loads the result back through the engine's loader. Exits non-zero. |
 | `collidecheck` | Does a mesh collide as the shape that is drawn? Balls dropped on an L-shaped mesh land in the notch only if the collider is the mesh, not a hull; ramps, planes, a dynamic mesh, static imported models and whole model groups (a trough, a doorway) -- and a figure's capsule at walls, on bridges and up kerbs. Exits non-zero. |
 | `ikcheck [--model a.glb ...]` | Inverse kinematics on a made-up skeleton in five rigs' naming: are the limbs found, does a two-bone chain reach its target with its bones' lengths kept and the knee bending the way it bent, do feet stand on steps, in holes and on slopes, and do hands go where they are sent and come back after the frame? With `--model`, the limbs of real figures. Exits non-zero. |
-| `decalcheck` | Is a decal cut where it should be? Its footprint on a floor exactly, U and V 0..1 across it, the lift, nothing on a surface facing away or too steep, cut where a surface ends, receivers gathered from real entities (a crate's lid; a dynamic body and another decal left out; a plain primitive), the terrain's slope, a thrown hole's box on a wall, and the engine's bullet hole. No GL. Exits non-zero. |
+| `decalcheck` | Is a decal cut where it should be? Its footprint on a floor exactly, U and V 0..1 across it, the lift, nothing on a surface facing away or too steep, cut where a surface ends, receivers gathered from real entities (a crate's lid; a dynamic body and another decal left out; a plain primitive), the terrain's slope, one laid on the face a ray meets as the Add menu does (the side of a tank the Procedural window cooked, where the same box unturned takes nothing), a thrown hole's box on a wall, and the engine's bullet hole. No GL. Exits non-zero. |
 | `camtexcheck` | Does a camera's picture land in the material that shows it -- drawn once per camera and size, at most 30 times a second, at the picture's shape, with the framebuffer and viewport put back and the link kept in a file? A real GL context. Exits non-zero. |
 | `treecheck <outDir>` | Does the tree generator grow every preset finite, in range, at the height asked for and the same twice -- and does the `.glb` load back the way a vegetation species reads it? Draws each tree in the generator's studio to a PNG. |
 | `audiocheck <wav> [--quick]` | Does the device give the engine more than one output channel? A mono output is the likeliest reason for a world with no direction in it. Before that, silently: does a sound stopped with a fade play again when asked? `--quick` runs only that. |
