@@ -535,11 +535,18 @@ public:
         };
         return p;
     }
+    glm::mat4 matrix() const {
+        return glm::translate(glm::mat4(1.0f), move) * eulerDeg(turn) * glm::scale(glm::mat4(1.0f), scale * uniform);
+    }
+    // Only the selected points moved is a reshape, not a move.
+    bool carries(int, glm::mat4& xf) const override {
+        xf = matrix();
+        return !onlySelected;
+    }
     std::string cook(const std::vector<const Geo*>& in, Geo& out) const override {
         if (std::string e = needsInput(in); !e.empty()) return e;
         out = *in[0];
-        const glm::mat4 xf = glm::translate(glm::mat4(1.0f), move) * eulerDeg(turn) *
-                             glm::scale(glm::mat4(1.0f), scale * uniform);
+        const glm::mat4 xf = matrix();
         if (!onlySelected || !out.hasSel) {
             transformGeo(out, xf);
             return onlySelected ? "No points selected: moved all of them" : "";
@@ -591,23 +598,30 @@ public:
         }();
         return p;
     }
-    std::string cook(const std::vector<const Geo*>& in, Geo& out) const override {
-        if (std::string e = needsInput(in); !e.empty()) return e;
-        const int n = std::clamp(count, 1, 512);
+    // Where copy `i` of `n` goes.
+    glm::mat4 copyAt(int i, int n) const {
         // A full turn would put the last copy on the first: spread over n gaps
         // then, over n - 1 for an arc that ends where it says.
         const bool closed = std::fabs(sweep) >= 359.99f;
         const float gaps = closed ? static_cast<float>(n) : static_cast<float>(std::max(n - 1, 1));
         const glm::vec3 ax   = axisVec(axis);
         const glm::vec3 out0 = glm::vec3(axisFrame(axis) * glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+        const float deg = start + sweep * static_cast<float>(i) / gaps;
+        const glm::mat4 r = glm::rotate(glm::mat4(1.0f), glm::radians(deg), ax);
+        if (turnCopies) return r * glm::translate(glm::mat4(1.0f), out0 * radius);
+        return glm::translate(glm::mat4(1.0f), glm::vec3(r * glm::vec4(out0 * radius, 0.0f)));
+    }
+    // The first copy stands for all of them.
+    bool carries(int, glm::mat4& xf) const override {
+        xf = copyAt(0, std::clamp(count, 1, 512));
+        return true;
+    }
+    std::string cook(const std::vector<const Geo*>& in, Geo& out) const override {
+        if (std::string e = needsInput(in); !e.empty()) return e;
+        const int n = std::clamp(count, 1, 512);
         for (int i = 0; i < n; ++i) {
-            const float deg = start + sweep * static_cast<float>(i) / gaps;
-            const glm::mat4 r = glm::rotate(glm::mat4(1.0f), glm::radians(deg), ax);
-            glm::mat4 xf;
-            if (turnCopies) xf = r * glm::translate(glm::mat4(1.0f), out0 * radius);
-            else            xf = glm::translate(glm::mat4(1.0f), glm::vec3(r * glm::vec4(out0 * radius, 0.0f)));
             Geo c = *in[0];
-            transformGeo(c, xf);
+            transformGeo(c, copyAt(i, n));
             append(out, c);
         }
         return "";
@@ -633,13 +647,22 @@ public:
         };
         return p;
     }
+    // Where copy `i` of `n` goes.
+    glm::mat4 copyAt(int i, int n) const {
+        const float first = centred ? -0.5f * static_cast<float>(n - 1) : 0.0f;
+        return glm::translate(glm::mat4(1.0f), step * (first + static_cast<float>(i)));
+    }
+    // The first copy stands for all of them.
+    bool carries(int, glm::mat4& xf) const override {
+        xf = copyAt(0, std::clamp(count, 1, 512));
+        return true;
+    }
     std::string cook(const std::vector<const Geo*>& in, Geo& out) const override {
         if (std::string e = needsInput(in); !e.empty()) return e;
         const int n = std::clamp(count, 1, 512);
-        const float first = centred ? -0.5f * static_cast<float>(n - 1) : 0.0f;
         for (int i = 0; i < n; ++i) {
             Geo c = *in[0];
-            transformGeo(c, glm::translate(glm::mat4(1.0f), step * (first + static_cast<float>(i))));
+            transformGeo(c, copyAt(i, n));
             append(out, c);
         }
         return "";
@@ -663,13 +686,21 @@ public:
         };
         return p;
     }
+    glm::mat4 reflection() const {
+        glm::vec3 s(1.0f);
+        s[std::clamp(axis, 0, 2)] = -1.0f;
+        return glm::scale(glm::mat4(1.0f), s);
+    }
+    // The original where it was -- or, without it, its reflection.
+    bool carries(int, glm::mat4& xf) const override {
+        xf = keep ? glm::mat4(1.0f) : reflection();
+        return true;
+    }
     std::string cook(const std::vector<const Geo*>& in, Geo& out) const override {
         if (std::string e = needsInput(in); !e.empty()) return e;
         if (keep) out = *in[0];
         Geo c = *in[0];
-        glm::vec3 s(1.0f);
-        s[std::clamp(axis, 0, 2)] = -1.0f;
-        transformGeo(c, glm::scale(glm::mat4(1.0f), s));
+        transformGeo(c, reflection());
         append(out, c);
         return "";
     }
@@ -694,6 +725,11 @@ public:
     const char* displayName() const override { return "Copy onto points"; }
     int inputSlots() const override { return 2; }
     const char* inputName(int slot) const override { return slot == 0 ? "Shape" : "Points of"; }
+    // The points stay where they are; the shape goes onto them, many times.
+    bool carries(int slot, glm::mat4& xf) const override {
+        xf = glm::mat4(1.0f);
+        return slot == 1;
+    }
     const std::vector<Property>& props() const override {
         static const std::vector<Property> p = [] {
             std::vector<Property> v;
@@ -840,6 +876,11 @@ public:
     const char* displayName() const override { return "Sweep"; }
     int inputSlots() const override { return 2; }
     const char* inputName(int slot) const override { return slot == 0 ? "Path" : "Profile (optional)"; }
+    // The pipe lies along the path where it is; the profile is laid along it.
+    bool carries(int slot, glm::mat4& xf) const override {
+        xf = glm::mat4(1.0f);
+        return slot == 0;
+    }
     const std::vector<Property>& props() const override {
         static const std::vector<Property> p = [] {
             std::vector<Property> v;

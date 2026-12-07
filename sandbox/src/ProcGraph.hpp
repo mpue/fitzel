@@ -156,6 +156,20 @@ public:
     // the graph goes on with it.
     virtual std::string cook(const std::vector<const Geo*>& in, Geo& out) const = 0;
 
+    // Where what comes in at `slot` ends up in what this node makes: moved as
+    // a whole by `xf` -- the identity for most steps, which add to their input
+    // or work on it where it is (a path swept into a pipe, a profile turned
+    // from where it stands, a footprint pulled up) -- or nowhere one matrix
+    // can say (false): copied onto other points, laid along a path, moved by
+    // what only the cook knows. Asked of the node as the cook sees it (its
+    // expressions worked out). The editor puts a Curve's point handles on what
+    // a node downstream shows through this (carried()).
+    virtual bool carries(int slot, glm::mat4& xf) const {
+        (void)slot;
+        xf = glm::mat4(1.0f);
+        return true;
+    }
+
     int              id = 0;
     std::string      name;      // unique within its graph: "tube1", "ring"
     std::vector<int> inputs;    // node ids, one per slot; -1 = not wired
@@ -306,6 +320,18 @@ EditMesh cook(const Graph& g, int id, CookInfo* info = nullptr);
 // The faces of `g` as an object shows them: corners no face uses dropped,
 // parallel arrays nobody filled left empty.
 EditMesh facesOf(const Geo& g);
+
+// The nodes whose geometry reaches node `id` moved only as a whole (see
+// Node::carries), `id` itself first, each with the matrix from its own space
+// to where `id` shows it. A bypassed node passes its first input through as
+// it is. A node reached along several wires is listed once, by the first that
+// carries it; one reached only through a copy onto points or a sweep's
+// profile is not listed at all.
+struct Carried {
+    int       node = -1;
+    glm::mat4 xf{1.0f};
+};
+std::vector<Carried> carried(const Graph& g, int id);
 
 // One number for everything that decides the result: the graph as the file
 // keeps it, less where the nodes sit on the canvas -- moving a node is not a

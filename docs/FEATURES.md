@@ -513,7 +513,11 @@ für Standbilder und ein Synthesizer für eigene Musik.
   ausgewählte Punkte werden im Viewport eingezeichnet. Die Punkte einer Curve haben
   dort Griffe: ziehen (in der Ebene, in der die Kurve liegt, mit Strg senkrecht dazu,
   auf 0,1 m gerastert), „+“ auf einem Teilstück setzt einen Punkt dazwischen, ziehfrei
-  schieben Pfeiltasten und Bild↑/↓ den gewählten Punkt, Entf nimmt ihn heraus.
+  schieben Pfeiltasten und Bild↑/↓ den gewählten Punkt, Entf nimmt ihn heraus. Die
+  Griffe bleiben, wenn ein Knoten weiter unten gewählt ist (Sweep, Revolve, der Output):
+  jede Curve, die dort als Ganzes ankommt, zeigt ihre Punkte dort, wo sie landet --
+  durch Transform, die erste Kopie einer Reihe oder eines Kreises und Mirror hindurch;
+  das Profil eines Sweep und die Form, die Copy onto points verteilt, zeigen keine.
   Prefab-Knoten setzen Prefabs des Projekts als echte Objekte unter das prozedurale
   Objekt (verschieb-, kopier- und auf Punkte setzbar; Undo schließt sie ein).
   **Realize** schmilzt sie stattdessen in das Mesh ein (ein Objekt statt vieler, jede Fläche

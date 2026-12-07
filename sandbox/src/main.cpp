@@ -16726,6 +16726,50 @@ static int appMain(int argc, char** argv) {
                     std::fflush(stdout);
                 }
             }
+            // FITZEL_PROC="<preset>[|pick=<node>]" ('_' in the preset's name for
+            // a space) makes an object from the Procedural window's preset of
+            // that name once the scene has loaded, opens the window on it and
+            // picks the node of that name (else the output) -- so a screenshot
+            // shows its curves, and the handles of their points, in the scene.
+            {
+                static int procEnvWait = 0;
+                static int procPickAt  = -1;
+                static std::string procPick;
+                if (procEnvWait >= 0 && !sceneLoad.active && ++procEnvWait > 20) {
+                    procEnvWait = -1;
+                    if (const char* spec = std::getenv("FITZEL_PROC")) {
+                        std::string name = spec;
+                        if (const std::size_t bar = name.find("|pick="); bar != std::string::npos) {
+                            procPick = name.substr(bar + 6);
+                            name.resize(bar);
+                        }
+                        std::replace(name.begin(), name.end(), '_', ' ');
+                        int preset = -1;
+                        const auto& presets = procpreset::list();
+                        for (std::size_t k = 0; k < presets.size(); ++k)
+                            if (presets[k].name == name) preset = static_cast<int>(k);
+                        glm::vec3 at(0.0f);
+                        if (preset >= 0) {
+                            if (const Entity* made = document.find(procPanel.create(preset))) at = made->center;
+                            showProcedural = true;
+                            procPickAt = 5;   // the window shows the object first, then the pick
+                        }
+                        std::printf("[Fitzel] FITZEL_PROC: %s (%s at %.1f %.1f %.1f)\n", spec,
+                                    preset >= 0 ? "made" : "no preset of that name", at.x, at.y, at.z);
+                        std::fflush(stdout);
+                    }
+                }
+                if (procPickAt > 0 && --procPickAt == 0 && !procPick.empty() && sel.valid()) {
+                    const auto* pg = entities[static_cast<std::size_t>(sel.index())].components.get<ProcGraphComponent>();
+                    int id = -1;
+                    if (pg)
+                        for (const auto& n : pg->graph.nodes)
+                            if (n->name == procPick) id = n->id;
+                    if (id >= 0) procPanel.pickNode(id);
+                    std::printf("[Fitzel] FITZEL_PROC: picked %s (%s)\n", procPick.c_str(), id >= 0 ? "ok" : "no such node");
+                    std::fflush(stdout);
+                }
+            }
             // View 8: walking along behind a person on a town's pavement, the
             // one nearest the first village's core (to see the people up close).
             if (worldEnvCam.on && worldEnvView == 8 && !townTraffic.sim().walkers().empty()) {

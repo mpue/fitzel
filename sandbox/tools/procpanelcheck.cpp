@@ -789,8 +789,117 @@ int main(int argc, char** argv) {
         setField("by", 5);
         sceneFrame(away, false);
         check(where.count("sh:c") == 0, "testing anything else, the node shows no handles");
+
+        // --- A Curve's handles with a node further down picked ---------------------------------
+        // Through a Transform: the handles sit where it puts the curve, named
+        // after their node, and a drag lands in the curve's own numbers -- the
+        // handle stays under the pointer however the curve was turned.
+        const std::size_t hUp = proc::hashOf(*graph());
+        const unsigned revUp = history.revision();
         io.DisplaySize = ImVec2(3800.0f, 1400.0f);
         frame(false);
+        click("add");
+        click("add:transform");
+        std::string tName;
+        for (const auto& n : graph()->nodes)
+            if (std::string(n->typeId()) == "transform") tName = n->name;
+        click("out:curve1");
+        click("in:" + tName + ":0");
+        click("node:" + tName);
+        proc::Node* tn = byName(tName);
+        check(tn && !tn->inputs.empty() && tn->inputs[0] == byName("curve1")->id,
+              "a Transform wired after the curve, picked", tName);
+        auto setOn = [&](const std::string& node, const char* key, auto value) {
+            proc::Node* n = byName(node);
+            if (!n) return;
+            for (const Property& pr : n->props())
+                if (pr.key == key) *static_cast<decltype(value)*>(pr.field(n)) = value;
+        };
+        io.DisplaySize = ImVec2(3800.0f, 2400.0f);
+        sceneFrame(away, false);
+        sceneFrame(away, false);
+        const ImVec2 still = centreOf("pt:curve1:1");
+        check(where.count("pt:curve1:0") == 1 && where.count("pt:curve1:1") == 1 &&
+                  where.count("plus:curve1:0") == 1 && where.count("pt:0") == 0,
+              "with a node further down picked, the Curve's points are handles still, under its name");
+        setOn(tName, "move", glm::vec3(30.0f, 0.0f, 0.0f));
+        sceneFrame(away, false);
+        const ImVec2 moved = centreOf("pt:curve1:1");
+        check(moved.x > still.x + 10.0f && std::abs(moved.y - still.y) < 0.5f,
+              "...where the Transform puts the curve (moved along X: across the screen only)",
+              std::to_string(still.x) + "," + std::to_string(still.y) + " -> " + std::to_string(moved.x) + "," +
+                  std::to_string(moved.y));
+        setOn(tName, "turn", glm::vec3(0.0f, 25.0f, 0.0f));
+        sceneFrame(away, false);
+        const std::vector<glm::vec3> ptsUp = curvePts();
+        const unsigned revDrag = history.revision();
+        unsigned pushed = revDrag - revUp;
+        const ImVec2 h1 = centreOf("pt:curve1:1");
+        // Sideways: the camera sees the curve's plane nearly edge-on, where a
+        // pointer moved up or down soon leaves it (and the point holds still).
+        const ImVec2 to(h1.x + 90.0f, h1.y);
+        sceneDrag(h1, to);
+        sceneFrame(away, false);
+        const ImVec2 h1b = centreOf("pt:curve1:1");
+        const std::vector<glm::vec3> ptsDragged = curvePts();
+        const glm::vec3 q1 = ptsDragged.size() == ptsUp.size() && ptsUp.size() >= 2 ? ptsDragged[1] : glm::vec3(0.0f);
+        // The plane it moves in, as the editor picks it: flat in one of the
+        // graph's planes, else the ground's.
+        int k = 1;
+        if (ptsUp.size() >= 2) {
+            const glm::vec3 ext = glm::abs(ptsUp[1] - ptsUp[0]);
+            k = ext.y <= 1e-3f ? 1 : ext.z <= 1e-3f ? 2 : ext.x <= 1e-3f ? 0 : 1;
+        }
+        const int a = (k + 1) % 3, b = (k + 2) % 3;
+        check(ptsDragged.size() == ptsUp.size() && ptsUp.size() >= 2 && ptsDragged[0] == ptsUp[0] &&
+                  q1 != ptsUp[1] && q1[k] == ptsUp[1][k] && onTenth(q1[a]) && onTenth(q1[b]) &&
+                  history.revision() == revDrag + 1,
+              "dragging it moves the Curve's own point, in its plane, snapped, as one undo step", str3(q1));
+        check(std::hypot(h1b.x - to.x, h1b.y - to.y) < 2.0f,
+              "...and the handle ends under the pointer, through the Transform's move and turn",
+              std::to_string(h1b.x - to.x) + ", " + std::to_string(h1b.y - to.y) + " px off");
+        history.undo(document);
+        sceneFrame(away, false);
+        check(curvePts() == ptsUp, "...and undo puts it back");
+        const unsigned revMark = history.revision();
+
+        // Only the selected points moved is a reshape: no handles through it.
+        setOn(tName, "onlySelected", true);
+        sceneFrame(away, false);
+        check(where.count("pt:curve1:0") == 0, "a Transform of the selected points only gives no handles");
+        setOn(tName, "onlySelected", false);
+
+        // A Sweep: its path's points are handles (here through the Transform),
+        // its profile's are not -- the profile is laid along the path.
+        io.DisplaySize = ImVec2(3800.0f, 1400.0f);
+        frame(false);
+        click("add");
+        click("add:curve");
+        click("add");
+        click("add:sweep");
+        std::string sName;
+        for (const auto& n : graph()->nodes)
+            if (std::string(n->typeId()) == "sweep") sName = n->name;
+        click("out:" + tName);
+        click("in:" + sName + ":0");
+        click("out:curve2");
+        click("in:" + sName + ":1");
+        click("node:" + sName);
+        const proc::Node* sw = byName(sName);
+        check(sw && sw->inputs.size() >= 2 && sw->inputs[0] == byName(tName)->id &&
+                  byName("curve2") && sw->inputs[1] == byName("curve2")->id,
+              "a Sweep along the moved curve with a second Curve as its profile, picked", sName);
+        io.DisplaySize = ImVec2(3800.0f, 2400.0f);
+        sceneFrame(away, false);
+        sceneFrame(away, false);
+        check(where.count("pt:curve1:0") == 1 && where.count("pt:curve2:0") == 0,
+              "...shows the path's points as handles, not the profile's");
+        pushed += history.revision() - revMark;
+        for (unsigned i = 0; i < pushed; ++i) history.undo(document);
+        io.DisplaySize = ImVec2(3800.0f, 1400.0f);
+        frame(false);
+        check(proc::hashOf(*graph()) == hUp, "...and undoing it all leaves the graph as it was",
+              std::to_string(pushed) + " steps");
         frame(false);
     }
 

@@ -69,12 +69,17 @@ public:
     // is open. Curves are never drawn by the renderer; this is where they are
     // seen. A Curve's own points get handles (see handles()).
     void viewport(const ViewportFrame& view);
-    // The picked Curve's points as handles in the Scene window -- the input
-    // half, run ahead of the transform gizmo so that a point under the pointer
-    // takes the click from it. A click picks a point, a drag moves it in the
-    // plane the curve lies in (a path on the ground stays on the ground, a
-    // profile standing up stays standing; with Ctrl held at the grab, square
-    // to that plane instead), snapped to a tenth of a metre. The "+" halfway
+    // Curve points as handles in the Scene window: those of the picked Curve,
+    // and -- with a node further down picked (a Sweep, a Revolve, the output)
+    // -- of every Curve upstream whose line reaches it moved only as a whole
+    // (proc::carried(): through a Transform or the first of a row of copies
+    // the handles move with it; a sweep's profile and the shape a Copy onto
+    // points puts down have none). The input half, run ahead of the transform
+    // gizmo so that a point under the pointer takes the click from it. A
+    // click picks a point, a drag moves it in the plane the curve lies in (a
+    // path on the ground stays on the ground, a profile standing up stays
+    // standing; with Ctrl held at the grab, square to that plane instead),
+    // snapped to a tenth of a metre in the curve's own numbers. The "+" halfway
     // along a stretch puts a new point there. Without any drag: the arrow keys
     // move the picked point half a metre (Shift: 2.5) as seen from the camera,
     // Page Up/Down square to the plane, the Delete key takes it off (and picks
@@ -169,6 +174,9 @@ private:
     // centre, its six faces (the box) or its radius at six points (the sphere).
     bool shapeHandles(const ViewportFrame& view, Entity& e, ProcGraphComponent& pg,
                       const MeshComponent& mc, proc::Node& node);
+    // The node whose geometry the overlay draws and whose curves have handles:
+    // the picked one, else (another object's pick, or none) the output.
+    int shownNode(const Entity& e, const proc::Graph& g) const;
     void addNode(Entity& e, const std::string& kind);
     // Take the picked nodes out, as one undo step.
     void removePicked(Entity& e);
@@ -309,12 +317,13 @@ private:
     int         m_overlayNode = -1, m_overlayFor = -1;
     // The curve handles (handles()): the picked point -- of which node, of
     // which object -- and what is under the pointer (a point, or the "+" of
-    // the stretch after point i). A drag: whether it has gone past the drag
+    // the stretch after point i, each of which node). A drag: whether it has gone past the drag
     // threshold yet, whether it lifts (Ctrl at the grab), the axis it does not
     // move along, where the point was, how far the pointer's hit on the plane
     // sat from it, and where the press was. A burst of nudges still open.
     int       m_pt = -1, m_ptNode = -1, m_ptFor = -1;
     int       m_ptHover = -1, m_plusHover = -1;
+    int       m_ptHoverNode = -1, m_plusHoverNode = -1;
     bool      m_ptDrag = false, m_ptMoved = false, m_ptLift = false;
     int       m_ptAxis = 1;
     glm::vec3 m_ptStart{0.0f}, m_ptGrab{0.0f};

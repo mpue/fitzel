@@ -1188,7 +1188,10 @@ hearing of graphs, and the game never cooks. The wiring is the author's: drag fr
 dot or click both ends; a free node with one input put down over a wire goes in between.
 The canvas lays the graph out until a node is moved by hand. A curve's points have
 handles in the scene -- a drag moves a point in the plane the curve lies in, the "+" on a
-stretch adds one, the arrow keys move the picked point without any dragging.
+stretch adds one, the arrow keys move the picked point without any dragging. They stay
+while a node further down is picked (a Sweep, a Revolve, the output): every curve that
+reaches it moved only as a whole shows its points where they end up, through a Transform
+or the first of a row of copies (`Node::carries`).
 
 ![A pipe swept along a curve with a torus on every picked point, and the graph that makes it](docs/img/procedural.jpg)
 
@@ -1196,7 +1199,8 @@ A node kind is a class with its settings as Property rows and a `cook()`, plus o
 `add<T>` line in the registrar at the bottom of `sandbox/src/ProcNodes.cpp`; the graph,
 the file format and the window know no particular kind. `proccheck` cooks and measures
 every kind and the presets; `procpanelcheck` drives the window with real mouse and key
-events.
+events; `FITZEL_PROC=<preset>|pick=<node>` makes a preset and opens the window on that
+node, for a screenshot.
 
 ### QR codes
 
@@ -1853,7 +1857,7 @@ one thing.
 | `capturecheck [out] [panorama]` | Is the tracer handed the scene that was actually drawn? Builds a scene through the real engine types, submits it to a real `Renderer` and harvests it exactly as the Render panel does -- then checks where vertices landed, which way normals point under a non-uniform scale, what came back out of a texture, that a texture's alpha channel alone does not make an opaque material transparent, and that each terrain layer coloured the ground its band claims. Given a panorama as well, it writes that HDRI out twice -- straight from the buffer and through the tracer's own direction lookup -- which is the only way to settle "the sky is the wrong colour", since a map is otherwise only ever visible through the tonemap, the grade and whatever the light did on the way. Exits non-zero. |
 | `iconcheck [png] [exe]` | Will Windows really use the icon "Export Game" wrote into the exe? Exits non-zero. |
 | `proccheck [--scene dir]` | Is every procedural node kind closed where it must be, wound outward, with the face count worked out by hand -- and do the graph's rules hold (no loops, deleting a step closes the chain), the file round trip and every preset cooked whole? Exits non-zero. |
-| `procpanelcheck` | Does the Procedural window do what a click promises? Drives it with real ImGui mouse and key events in a frame nobody draws: steppers and typed values, adding and wiring nodes, dragging and boxing them, curve point handles in the scene, a node dropped onto a wire, the Delete key that never reaches the object, undo all the way back to the preset. Exits non-zero. |
+| `procpanelcheck` | Does the Procedural window do what a click promises? Drives it with real ImGui mouse and key events in a frame nobody draws: steppers and typed values, adding and wiring nodes, dragging and boxing them, curve point handles in the scene (also through a Transform and a Sweep further down), a node dropped onto a wire, the Delete key that never reaches the object, undo all the way back to the preset. Exits non-zero. |
 | `retargetcheck` | Does every bone land where it belongs? Maps synthetic Mixamo, Unreal and BVH skeletons onto the humanoid template, writes a USD character as `.glb` and holds it against the USD posed (blend shapes too; `--usd file` for a real one), and -- where Blender and the test files are there -- converts a real FBX motion, compares the transfer bone by bone with a reference clip and loads the result back through the engine's loader. Exits non-zero. |
 | `collidecheck` | Does a mesh collide as the shape that is drawn? Balls dropped on an L-shaped mesh land in the notch only if the collider is the mesh, not a hull; ramps, planes, a dynamic mesh, static imported models and whole model groups (a trough, a doorway) -- and a figure's capsule at walls, on bridges and up kerbs. Exits non-zero. |
 | `ikcheck [--model a.glb ...]` | Inverse kinematics on a made-up skeleton in five rigs' naming: are the limbs found, does a two-bone chain reach its target with its bones' lengths kept and the knee bending the way it bent, do feet stand on steps, in holes and on slopes, and do hands go where they are sent and come back after the frame? With `--model`, the limbs of real figures. Exits non-zero. |

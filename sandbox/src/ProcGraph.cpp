@@ -336,6 +336,32 @@ void mergeIntoOutput(Graph& g, int id) {
     g.output = m;
 }
 
+std::vector<Carried> carried(const Graph& g, int id) {
+    std::vector<Carried> out;
+    std::unordered_set<int> seen;
+    // Depth first along the slots in order, so a node is listed with the
+    // route of the first wire that carries it there.
+    std::function<void(int, const glm::mat4&)> walk = [&](int cur, const glm::mat4& xf) {
+        const Node* n = g.find(cur);
+        if (!n || !seen.insert(cur).second) return;
+        out.push_back({cur, xf});
+        const std::size_t wired = n->inputs.size();
+        const std::size_t slots = n->bypass    ? std::min<std::size_t>(1, wired)
+                                : n->variadic() ? wired
+                                                : std::min(wired, static_cast<std::size_t>(n->inputSlots()));
+        const std::unique_ptr<Node> r = n->bypass ? nullptr : resolved(g, *n);
+        const Node& asCooked = r ? *r : *n;
+        for (std::size_t s = 0; s < slots; ++s) {
+            if (n->inputs[s] < 0) continue;
+            glm::mat4 m(1.0f);
+            if (!n->bypass && !asCooked.carries(static_cast<int>(s), m)) continue;
+            walk(n->inputs[s], xf * m);
+        }
+    };
+    walk(id, glm::mat4(1.0f));
+    return out;
+}
+
 std::size_t hashOf(const Graph& g) {
     nlohmann::json j;
     g.save(j);

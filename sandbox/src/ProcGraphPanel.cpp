@@ -421,6 +421,57 @@ constexpr float kPlusReach  = 11.0f;
 // enough to swallow a tremor. A nudge moves by whole steps and needs none.
 constexpr float kPointSnap  = 0.1f;
 
+// A curve whose points are handles in the Scene window: the node that holds
+// the point list, the points, and the matrix from them to the world -- the
+// object's, after whatever moved the curve on its way to the node the window
+// shows (proc::carried). `name` is the node's for a curve upstream, "" for
+// the shown node's own points; the harness calls their handles "pt:path:3"
+// and "pt:3".
+struct HandleCurve {
+    int                    node = -1;
+    std::string            name;
+    glm::mat4              toWorld{1.0f};
+    std::vector<glm::vec3> pts;
+    bool                   closed = false;
+
+    std::string probe(const char* kind, int i) const {
+        return std::string(kind) + (name.empty() ? "" : name + ":") + std::to_string(i);
+    }
+    int count() const { return static_cast<int>(pts.size()); }
+    glm::vec3& at(int i) { return pts[static_cast<std::size_t>(i)]; }
+    const glm::vec3& at(int i) const { return pts[static_cast<std::size_t>(i)]; }
+    // The straight stretches between the points, and the middle of the one
+    // after point i (where its "+" sits).
+    int stretches() const { return count() < 2 ? 0 : (closed ? count() : count() - 1); }
+    glm::vec3 mid(int i) const { return 0.5f * (at(i) + at((i + 1) % count())); }
+};
+
+// The curves whose points are handles while node `shown` is what the window
+// shows: its own, if it holds a point list, and every one upstream whose line
+// reaches it moved only as a whole -- the path of a pipe, the profile of a
+// dome, a road's line under its railings. A bypassed one gives nothing
+// downstream, and one whose list follows an expression is the expression's (a
+// drag would write points the cook ignores). A Select points node shown has
+// handles of its own instead (shapeHandles()).
+std::vector<HandleCurve> handleCurves(const proc::Graph& g, int shown, const glm::mat4& model) {
+    std::vector<HandleCurve> out;
+    const proc::Node* sn = g.find(shown);
+    if (!sn || std::string(sn->typeId()) == "selectpoints") return out;
+    for (const proc::Carried& c : proc::carried(g, shown)) {
+        const proc::Node* n = g.find(c.node);
+        const std::string* src = n ? pointsOf(*n) : nullptr;
+        if (!src || n->exprs.count("points") > 0 || (n->bypass && c.node != shown)) continue;
+        HandleCurve h;
+        h.node    = c.node;
+        h.name    = c.node == shown ? std::string() : n->name;
+        h.toWorld = model * c.xf;
+        h.pts     = proc::parsePoints(*src);
+        h.closed  = closedOf(*n) && h.count() >= 3;
+        out.push_back(std::move(h));
+    }
+    return out;
+}
+
 } // namespace
 
 // =============================================================================
@@ -825,15 +876,20 @@ int Panel::create(int preset) {
     return id;
 }
 
+int Panel::shownNode(const Entity& e, const proc::Graph& g) const {
+    // Only once the window has shown this object: until then the picked node
+    // is another graph's.
+    return (m_nodeOf == e.id && g.find(m_node)) ? m_node : g.output;
+}
+
 bool Panel::handles(const ViewportFrame& view) {
     g_probe   = &probe;
     m_ptHover = m_plusHover = -1;
+    m_ptHoverNode = m_plusHoverNode = -1;
     m_ptKeys  = false;
     Entity* e = m_open ? target() : nullptr;
     ProcGraphComponent* pg = e ? e->components.get<ProcGraphComponent>() : nullptr;
     const MeshComponent* mc = e ? e->components.get<MeshComponent>() : nullptr;
-    // Only once the window has shown this object: until then the picked node
-    // is another graph's.
     proc::Node* node = (pg && mc && m_nodeOf == e->id) ? pg->graph.find(m_node) : nullptr;
     if (node && std::string(node->typeId()) == "selectpoints") {
         m_pt     = -1;
@@ -842,47 +898,47 @@ bool Panel::handles(const ViewportFrame& view) {
     }
     m_shHover = -1;
     m_shDrag  = false;
-    const std::string* src = node ? pointsOf(*node) : nullptr;
-    if (!src) {
+    std::vector<HandleCurve> curves;
+    if (pg && mc) curves = handleCurves(pg->graph, shownNode(*e, pg->graph), graphToWorld(*e, *mc, *pg));
+    if (curves.empty()) {
         m_pt     = -1;
         m_ptDrag = false;
         return false;
     }
-    if (m_ptFor != e->id || m_ptNode != node->id) {
-        // Another curve: nothing of it picked yet.
+    auto curveOf = [&](int nodeId) -> HandleCurve* {
+        for (HandleCurve& c : curves)
+            if (c.node == nodeId) return &c;
+        return nullptr;
+    };
+    if (m_ptFor != e->id || !curveOf(m_ptNode)) {
+        // Another object, or a curve that has no handles now: nothing of it picked.
         m_ptFor  = e->id;
-        m_ptNode = node->id;
+        m_ptNode = -1;
         m_pt     = -1;
         m_ptDrag = false;
     }
-    std::vector<glm::vec3> pts = proc::parsePoints(*src);
-    auto P = [&](int i) -> glm::vec3& { return pts[static_cast<std::size_t>(i)]; };
-    const int  n      = static_cast<int>(pts.size());
-    const bool closed = closedOf(*node) && n >= 3;
-    const int  stretches = n < 2 ? 0 : (closed ? n : n - 1);
-    if (m_pt >= n) m_pt = -1;
-    const int nodeId = node->id;
-    const glm::mat4 model   = graphToWorld(*e, *mc, *pg);
-    const glm::mat4 toGraph = glm::inverse(model);
-    auto screen = [&](const glm::vec3& p, ImVec2& out) {
-        return view.project(glm::vec3(model * glm::vec4(p, 1.0f)), out);
+    if (HandleCurve* c = curveOf(m_ptNode); c && m_pt >= c->count()) m_pt = -1;
+    auto screen = [&](const HandleCurve& c, const glm::vec3& p, ImVec2& out) {
+        return view.project(glm::vec3(c.toWorld * glm::vec4(p, 1.0f)), out);
     };
-    auto midOf = [&](int i) { return 0.5f * (P(i) + P((i + 1) % n)); };
-    // The points written back: one change, cooked. Its undo step stays open
-    // while a drag or a burst of nudges goes on (see draw()).
-    auto write = [&]() {
-        const std::string text = proc::formatPoints(pts);
+    // A curve's points written back: one change, cooked. Its undo step stays
+    // open while a drag or a burst of nudges goes on (see draw()).
+    auto write = [&](const HandleCurve& c) {
+        const std::string text = proc::formatPoints(c.pts);
+        const int nodeId = c.node;
         change(*e, [&](proc::Graph& g) {
             if (proc::Node* nn = g.find(nodeId))
                 if (std::string* s = pointsOf(*nn)) *s = text;
         });
     };
-    // Where the pointer's ray meets the plane the grabbed point moves in.
-    auto rayOnPlane = [&](glm::vec3& hit) {
+    // Where the pointer's ray meets the plane the grabbed point moves in, in
+    // the curve's own space.
+    auto rayOnPlane = [&](const HandleCurve& c, glm::vec3& hit) {
         glm::vec3 ro, rd;
         view.mouseRay(ro, rd);
-        const glm::vec3 o(toGraph * glm::vec4(ro, 1.0f));
-        const glm::vec3 d(toGraph * glm::vec4(rd, 0.0f));
+        const glm::mat4 toCurve = glm::inverse(c.toWorld);
+        const glm::vec3 o(toCurve * glm::vec4(ro, 1.0f));
+        const glm::vec3 d(toCurve * glm::vec4(rd, 0.0f));
         const int   k   = m_ptAxis;
         const float len = glm::length(d);
         // A plane seen edge-on gives no sensible hit: the point holds still.
@@ -897,73 +953,78 @@ bool Panel::handles(const ViewportFrame& view) {
     // --- What the pointer is over: a point first, else a stretch's "+" ---------
     if (view.hovered && !m_ptDrag) {
         float best = kPointReach;
-        for (int i = 0; i < n; ++i) {
-            ImVec2 s;
-            if (!screen(P(i), s)) continue;
-            const float d = std::hypot(s.x - view.mousePos.x, s.y - view.mousePos.y);
-            if (d < best) { best = d; m_ptHover = i; }
-        }
+        for (const HandleCurve& c : curves)
+            for (int i = 0; i < c.count(); ++i) {
+                ImVec2 s;
+                if (!screen(c, c.at(i), s)) continue;
+                const float d = std::hypot(s.x - view.mousePos.x, s.y - view.mousePos.y);
+                if (d < best) { best = d; m_ptHover = i; m_ptHoverNode = c.node; }
+            }
         if (m_ptHover < 0) {
             best = kPlusReach;
-            for (int i = 0; i < stretches; ++i) {
-                ImVec2 s;
-                if (!screen(midOf(i), s)) continue;
-                const float d = std::hypot(s.x - view.mousePos.x, s.y - view.mousePos.y);
-                if (d < best) { best = d; m_plusHover = i; }
-            }
+            for (const HandleCurve& c : curves)
+                for (int i = 0; i < c.stretches(); ++i) {
+                    ImVec2 s;
+                    if (!screen(c, c.mid(i), s)) continue;
+                    const float d = std::hypot(s.x - view.mousePos.x, s.y - view.mousePos.y);
+                    if (d < best) { best = d; m_plusHover = i; m_plusHoverNode = c.node; }
+                }
         }
     }
     // The harness clicks handles by name, like the window's own controls.
     if (g_probe && *g_probe) {
-        for (int i = 0; i < n + stretches; ++i) {
-            ImVec2 s;
-            const bool pt = i < n;
-            if (!screen(pt ? P(i) : midOf(i - n), s)) continue;
-            (*g_probe)((pt ? "pt:" : "plus:") + std::to_string(pt ? i : i - n),
-                       ImVec2(s.x - 3.0f, s.y - 3.0f), ImVec2(s.x + 3.0f, s.y + 3.0f));
-        }
+        for (const HandleCurve& c : curves)
+            for (int i = 0; i < c.count() + c.stretches(); ++i) {
+                ImVec2 s;
+                const bool pt = i < c.count();
+                if (!screen(c, pt ? c.at(i) : c.mid(i - c.count()), s)) continue;
+                (*g_probe)(pt ? c.probe("pt:", i) : c.probe("plus:", i - c.count()),
+                           ImVec2(s.x - 3.0f, s.y - 3.0f), ImVec2(s.x + 3.0f, s.y + 3.0f));
+            }
     }
 
     // --- A press: grab a point, or put a new one in on a stretch ---------------
-    auto grab = [&](int i) {
+    auto grab = [&](const HandleCurve& c, int i) {
+        m_ptNode   = c.node;
         m_pt       = i;
         m_ptScroll = true;
         m_ptDrag   = true;
         m_ptMoved  = false;
         m_ptLift   = io.KeyCtrl;
-        m_ptAxis   = squareAxis(pts);
-        m_ptStart  = P(i);
+        m_ptAxis   = squareAxis(c.pts);
+        m_ptStart  = c.at(i);
         m_ptPress  = view.mousePos;
         m_ptGrab   = glm::vec3(0.0f);
         glm::vec3 hit;
-        if (!m_ptLift && rayOnPlane(hit)) m_ptGrab = m_ptStart - hit;
+        if (!m_ptLift && rayOnPlane(c, hit)) m_ptGrab = m_ptStart - hit;
     };
     if (view.hovered && !m_ptDrag && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        if (m_ptHover >= 0) {
-            grab(m_ptHover);
-        } else if (m_plusHover >= 0) {
+        if (HandleCurve* c = curveOf(m_ptHoverNode); c && m_ptHover >= 0) {
+            grab(*c, m_ptHover);
+        } else if (HandleCurve* p = curveOf(m_plusHoverNode); p && m_plusHover >= 0) {
             // Halfway along the stretch, picked and held: a drag from the "+"
             // carries the new point straight on.
             const int at = m_plusHover + 1;
-            const glm::vec3 mid = midOf(m_plusHover);
-            pts.insert(pts.begin() + at, mid);
-            write();
-            grab(at);
+            const glm::vec3 mid = p->mid(m_plusHover);
+            p->pts.insert(p->pts.begin() + at, mid);
+            write(*p);
+            grab(*p, at);
             m_plusHover = -1;
         } else {
             m_pt = -1;   // a click anywhere else lets the point go
         }
     }
+    HandleCurve* held = m_pt >= 0 ? curveOf(m_ptNode) : nullptr;
 
     // --- The drag ----------------------------------------------------------------
     // Absolute from the press, like every drag here: where the pointer is now
     // says where the point is -- the gesture, not the journey -- so a hand
     // that overshoots and comes back leaves the point where it stopped.
     if (m_ptDrag) {
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || m_pt < 0 ||
-            m_pt >= static_cast<int>(pts.size())) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || !held) {
             m_ptDrag = false;
         } else {
+            HandleCurve& c = *held;
             const ImVec2 mp = view.mousePos;
             // A press that has not travelled is a click: it picks, and changes nothing.
             if (std::hypot(mp.x - m_ptPress.x, mp.y - m_ptPress.y) >= io.MouseDragThreshold)
@@ -978,7 +1039,7 @@ bool Panel::handles(const ViewportFrame& view) {
                     glm::vec3 axis(0.0f);
                     axis[k] = 1.0f;
                     ImVec2 a, b;
-                    if (screen(m_ptStart, a) && screen(m_ptStart + axis, b)) {
+                    if (screen(c, m_ptStart, a) && screen(c, m_ptStart + axis, b)) {
                         const glm::vec2 v(b.x - a.x, b.y - a.y);
                         const float vv = glm::dot(v, v);
                         if (vv > 1.0f) {   // an axis pointing at the eye moves nothing
@@ -989,31 +1050,31 @@ bool Panel::handles(const ViewportFrame& view) {
                     }
                 } else {
                     glm::vec3 hit;
-                    if (rayOnPlane(hit)) {
+                    if (rayOnPlane(c, hit)) {
                         to = hit + m_ptGrab;
-                        for (int c = 0; c < 3; ++c) to[c] = c == k ? m_ptStart[k] : snapTo(to[c], kPointSnap);
+                        for (int a = 0; a < 3; ++a) to[a] = a == k ? m_ptStart[k] : snapTo(to[a], kPointSnap);
                         ok = true;
                     }
                 }
-                if (ok && to != P(m_pt)) {
-                    P(m_pt) = to;
-                    write();
+                if (ok && to != c.at(m_pt)) {
+                    c.at(m_pt) = to;
+                    write(c);
                 }
             }
         }
     }
 
     // --- Keys, for the picked point while the pointer is on the scene ----------
-    if (m_pt >= 0 && m_pt < static_cast<int>(pts.size()) && view.hovered && !m_ptDrag &&
-        !io.WantTextInput) {
+    if (held && view.hovered && !m_ptDrag && !io.WantTextInput) {
+        HandleCurve& c = *held;
         // The Delete key is the point's: never the object's, nor the window's
         // (picked from the list, the window may still have the focus).
         m_ptKeys      = true;
         m_ptKeysFrame = ImGui::GetFrameCount();
         if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-            if (pts.size() > 2) {   // a curve keeps two at least
-                pts.erase(pts.begin() + m_pt);
-                write();
+            if (c.count() > 2) {   // a curve keeps two at least
+                c.pts.erase(c.pts.begin() + m_pt);
+                write(c);
                 // The one before is picked next: a second press -- meant or
                 // not -- takes another point, never the whole object.
                 m_pt = std::max(0, m_pt - 1);
@@ -1024,9 +1085,9 @@ bool Panel::handles(const ViewportFrame& view) {
             // Left/Right; the other is Up/Down -- up on screen, or away from
             // the camera for a plane seen flat on. Page Up/Down go square to it.
             const float step = io.KeyShift ? 2.5f : 0.5f;
-            const int   k = squareAxis(pts);
+            const int   k = squareAxis(c.pts);
             const int   a = (k + 1) % 3, b = (k + 2) % 3;
-            const glm::mat3 m3(model);
+            const glm::mat3 m3(c.toWorld);
             auto worldDir = [&](int ax) {
                 glm::vec3 u(0.0f);
                 u[ax] = 1.0f;
@@ -1045,17 +1106,20 @@ bool Panel::handles(const ViewportFrame& view) {
             const float rSign = glm::dot(wr, right) >= 0.0f ? 1.0f : -1.0f;
             const float onUp  = glm::dot(wu, up);
             const float uSign = (std::abs(onUp) > 0.1f ? onUp : glm::dot(wu, fwd)) >= 0.0f ? 1.0f : -1.0f;
+            // Page Up lifts a curve lying flat as the world sees it: one that
+            // came in mirrored or turned over still goes up.
+            const float kSign = worldDir(k).y < -0.5f ? -1.0f : 1.0f;
             glm::vec3 d(0.0f);
             if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)) d[rAx] += rSign * step;
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow,  true)) d[rAx] -= rSign * step;
             if (ImGui::IsKeyPressed(ImGuiKey_UpArrow,    true)) d[uAx] += uSign * step;
             if (ImGui::IsKeyPressed(ImGuiKey_DownArrow,  true)) d[uAx] -= uSign * step;
-            if (ImGui::IsKeyPressed(ImGuiKey_PageUp,     true)) d[k] += step;
-            if (ImGui::IsKeyPressed(ImGuiKey_PageDown,   true)) d[k] -= step;
+            if (ImGui::IsKeyPressed(ImGuiKey_PageUp,     true)) d[k] += kSign * step;
+            if (ImGui::IsKeyPressed(ImGuiKey_PageDown,   true)) d[k] -= kSign * step;
             if (d != glm::vec3(0.0f)) {
-                P(m_pt) += d;
+                c.at(m_pt) += d;
                 m_ptNudge = true;
-                write();
+                write(c);
             }
         }
     }
@@ -1213,7 +1277,7 @@ void Panel::viewport(const ViewportFrame& view) {
     const ProcGraphComponent* pg = e->components.get<ProcGraphComponent>();
     const MeshComponent*      mc = e->components.get<MeshComponent>();
     if (!pg || !mc) return;
-    const int node = pg->graph.find(m_node) ? m_node : pg->graph.output;
+    const int node = shownNode(*e, pg->graph);
     const std::size_t h = proc::hashOf(pg->graph);
     if (m_overlayFor != e->id || m_overlayNode != node || m_overlayHash != h) {
         m_overlay     = proc::cookGeo(pg->graph, node);
@@ -1229,21 +1293,24 @@ void Panel::viewport(const ViewportFrame& view) {
     const ImU32 line = IM_COL32(90, 200, 255, 235);
     const ImU32 lit  = IM_COL32(255, 170, 40, 255);
     const ImU32 dim  = IM_COL32(205, 205, 215, 140);
-    // A Curve picked: its own points become handles (handles()), and the dots
-    // of what it made would only crowd them.
-    const proc::Node*  hn   = m_nodeOf == e->id ? pg->graph.find(m_node) : nullptr;
-    const std::string* hsrc = hn ? pointsOf(*hn) : nullptr;
-    const std::vector<glm::vec3> hpts = hsrc ? proc::parsePoints(*hsrc) : std::vector<glm::vec3>{};
-    const int  hcount    = static_cast<int>(hpts.size());
-    const bool hclosed = hn && closedOf(*hn) && hcount >= 3;
-    const int  hstretches = hcount < 2 ? 0 : (hclosed ? hcount : hcount - 1);
-    auto H = [&](int i) { return hpts[static_cast<std::size_t>(i % hcount)]; };
+    const proc::Node* hn = m_nodeOf == e->id ? pg->graph.find(m_node) : nullptr;
+    // The curves whose points are handles (handles()): the shown node's own,
+    // and those upstream that reach it moved only as a whole.
+    const std::vector<HandleCurve> hcs = handleCurves(pg->graph, node, model);
+    auto hscreen = [&](const HandleCurve& c, const glm::vec3& p, ImVec2& out) {
+        return view.project(glm::vec3(c.toWorld * glm::vec4(p, 1.0f)), out);
+    };
     // The line through the points as given, faint, under the curve: a smoothed
     // curve bends near it, not through the middle of each stretch.
-    for (int i = 0; i < hstretches; ++i) {
-        ImVec2 a, b;
-        if (screen(H(i), a) && screen(H(i + 1), b)) dl->AddLine(a, b, IM_COL32(205, 205, 215, 110), 1.0f);
-    }
+    for (const HandleCurve& c : hcs)
+        for (int i = 0; i < c.stretches(); ++i) {
+            ImVec2 a, b;
+            if (hscreen(c, c.at(i), a) && hscreen(c, c.at((i + 1) % c.count()), b))
+                dl->AddLine(a, b, IM_COL32(205, 205, 215, 110), 1.0f);
+        }
+    // A Curve shown: its own points are the handles, and the dots of what it
+    // made would only crowd them.
+    const bool ownHandles = !hcs.empty() && hcs.front().node == node;
     const proc::Geo& g = m_overlay;
     for (const proc::Curve& c : g.curves) {
         const int n = static_cast<int>(c.pts.size());
@@ -1255,7 +1322,7 @@ void Panel::viewport(const ViewportFrame& view) {
                 dl->AddLine(a, b, c.tag.empty() ? line : IM_COL32(120, 210, 170, 150), c.tag.empty() ? 2.0f : 1.0f);
         }
         // A building's markings (rooms, doors, windows) are many: lines, no points.
-        if (hsrc || !c.tag.empty()) continue;
+        if (ownHandles || !c.tag.empty()) continue;
         for (int i = 0; i < n; ++i) {
             ImVec2 s;
             if (!screen(c.pts[static_cast<std::size_t>(i)], s)) continue;
@@ -1264,45 +1331,49 @@ void Panel::viewport(const ViewportFrame& view) {
         }
     }
     // The handles: a "+" halfway along each stretch, the points on top -- the
-    // picked one lit, with where it is -- and while a point is lifted square
-    // to its plane, the line it travels on.
-    if (hsrc) {
-        if (m_ptDrag && m_ptMoved && m_ptLift) {
+    // picked one lit, with where it is (and whose, when it is a curve upstream)
+    // -- and while a point is lifted square to its plane, the line it travels on.
+    for (const HandleCurve& c : hcs) {
+        if (c.node == m_ptNode && m_ptDrag && m_ptMoved && m_ptLift) {
             glm::vec3 axis(0.0f);
             axis[m_ptAxis] = 1.0f;
             ImVec2 a, b;
-            if (screen(m_ptStart - axis * 50.0f, a) && screen(m_ptStart + axis * 50.0f, b))
+            if (hscreen(c, m_ptStart - axis * 50.0f, a) && hscreen(c, m_ptStart + axis * 50.0f, b))
                 dl->AddLine(a, b, IM_COL32(255, 210, 60, 120), 1.5f);
         }
-        for (int i = 0; i < hstretches; ++i) {
+        for (int i = 0; i < c.stretches(); ++i) {
             ImVec2 s;
-            if (!screen(0.5f * (H(i) + H(i + 1)), s)) continue;
-            const bool  hover = i == m_plusHover;
+            if (!hscreen(c, c.mid(i), s)) continue;
+            const bool  hover = c.node == m_plusHoverNode && i == m_plusHover;
             const float r     = hover ? 6.5f : 4.5f;
-            const ImU32 c     = hover ? IM_COL32(255, 255, 255, 255) : IM_COL32(215, 225, 235, 200);
+            const ImU32 col   = hover ? IM_COL32(255, 255, 255, 255) : IM_COL32(215, 225, 235, 200);
             dl->AddCircleFilled(s, r, IM_COL32(20, 24, 30, 170));
-            dl->AddCircle(s, r, c, 0, 1.5f);
-            dl->AddLine(ImVec2(s.x - r * 0.55f, s.y), ImVec2(s.x + r * 0.55f, s.y), c, 1.5f);
-            dl->AddLine(ImVec2(s.x, s.y - r * 0.55f), ImVec2(s.x, s.y + r * 0.55f), c, 1.5f);
+            dl->AddCircle(s, r, col, 0, 1.5f);
+            dl->AddLine(ImVec2(s.x - r * 0.55f, s.y), ImVec2(s.x + r * 0.55f, s.y), col, 1.5f);
+            dl->AddLine(ImVec2(s.x, s.y - r * 0.55f), ImVec2(s.x, s.y + r * 0.55f), col, 1.5f);
         }
-        for (int i = 0; i < hcount; ++i) {
+        for (int i = 0; i < c.count(); ++i) {
             ImVec2 s;
-            if (!screen(H(i), s)) continue;
-            const bool  picked = i == m_pt;
-            const bool  hover  = i == m_ptHover;
+            if (!hscreen(c, c.at(i), s)) continue;
+            const bool  picked = c.node == m_ptNode && i == m_pt;
+            const bool  hover  = c.node == m_ptHoverNode && i == m_ptHover;
             const float rad    = picked ? 7.0f : (hover ? 6.5f : 5.0f);
-            const ImU32 c      = picked ? IM_COL32(255, 210, 60, 255)
+            const ImU32 col    = picked ? IM_COL32(255, 210, 60, 255)
                                : hover  ? IM_COL32(210, 235, 255, 255)
                                         : IM_COL32(90, 180, 255, 235);
-            dl->AddCircleFilled(s, rad, c);
+            dl->AddCircleFilled(s, rad, col);
             dl->AddCircle(s, rad, IM_COL32(0, 0, 0, 190), 0, 1.5f);
-            if (picked) {
-                const glm::vec3 p = H(i);
-                char label[64];
-                std::snprintf(label, sizeof label, "%.1f  %.1f  %.1f", p.x, p.y, p.z);
+            if (picked || (hover && !c.name.empty())) {
+                // A curve upstream says which node it is: the shown node's
+                // settings are not the ones the point belongs to.
+                const glm::vec3 p = c.at(i);
+                char label[160];
+                if (picked) std::snprintf(label, sizeof label, "%s%s%.1f  %.1f  %.1f", c.name.c_str(),
+                                          c.name.empty() ? "" : "  ", p.x, p.y, p.z);
+                else        std::snprintf(label, sizeof label, "%s", c.name.c_str());
                 const ImVec2 at(s.x + rad + 3.0f, s.y + 2.0f);
                 dl->AddText(ImVec2(at.x + 1.0f, at.y + 1.0f), IM_COL32(0, 0, 0, 200), label);
-                dl->AddText(at, IM_COL32(255, 225, 140, 245), label);
+                dl->AddText(at, picked ? IM_COL32(255, 225, 140, 245) : IM_COL32(210, 235, 255, 235), label);
             }
         }
     }
