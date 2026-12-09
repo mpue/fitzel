@@ -110,7 +110,16 @@ std::string lower(std::string s) {
 
 bool saveable(const std::string& path) {
     const std::string e = lower(fs::path(path).extension().string());
-    return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".tga" || e == ".bmp" || e == ".psd";
+    return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".tga" || e == ".bmp" || e == ".psd" ||
+           (e == ".avif" && img::avifAvailable());
+}
+
+// The file dialogs' filters: what load() reads, what save() writes.
+std::string openPatterns() {
+    return std::string("*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd;*.gif") + (img::avifAvailable() ? ";*.avif" : "");
+}
+std::string savePatterns() {
+    return std::string("*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd") + (img::avifAvailable() ? ";*.avif" : "");
 }
 
 // The options bar lays its items out left to right and starts a new row when
@@ -379,12 +388,12 @@ bool ImageEditor::open(const std::string& pathIn) {
 
 void ImageEditor::openDialog() {
     std::string out;
-    if (ed::pickFile(out, startDir(), "Images", "*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd;*.gif")) open(out);
+    if (ed::pickFile(out, startDir(), "Images", openPatterns())) open(out);
 }
 
 void ImageEditor::placeDialog(View& v) {
     std::string out;
-    if (!ed::pickFile(out, startDir(), "Images", "*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd;*.gif")) return;
+    if (!ed::pickFile(out, startDir(), "Images", openPatterns())) return;
     img::Document src;
     std::string err;
     if (!src.load(out, err)) { m_d.status = err; return; }
@@ -404,7 +413,8 @@ bool ImageEditor::save(View& v, bool as) {
         const std::string name = !path.empty() ? fs::path(path).stem().string() + ext
                                : (v.doc.name().empty() ? std::string("untitled") : v.doc.name()) + ext;
         std::string out;
-        if (!ed::saveFile(out, dir, name, "Images (png, jpg, tga, bmp, psd)", "*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.psd", "png"))
+        const std::string kinds = img::avifAvailable() ? "Images (png, jpg, tga, bmp, psd, avif)" : "Images (png, jpg, tga, bmp, psd)";
+        if (!ed::saveFile(out, dir, name, kinds, savePatterns(), "png"))
             return false;
         path = out;
     }
@@ -424,6 +434,7 @@ bool ImageEditor::saveTo(View& v, const std::string& path) {
         msg += " (" + std::to_string(v.doc.layerCount()) + " layers flattened into the file; they stay here -- .psd keeps them)";
     }
     if (e == ".jpg" || e == ".jpeg") msg += " -- JPEG keeps no transparency";
+    if (e == ".avif") msg += " (AVIF, quality " + std::to_string(img::Document::kAvifQuality) + ")";
     // Another tab that had this file open shows what is no longer there. One
     // tab per file, as open() keeps it: an untouched one goes, one with
     // changes stays but lets go of the file, so its Ctrl+S cannot overwrite

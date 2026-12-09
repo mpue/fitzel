@@ -1079,6 +1079,8 @@ für Standbilder und ein Synthesizer für eigene Musik.
   tileable“ (nahtlos kachelbar, mit Kachelvorschau) und „Normal map from height“.
   Bildgröße, Arbeitsfläche, Freistellen, Zuschneiden, Drehen, Spiegeln; Zwischenablage
   auch mit anderen Programmen (Screenshot einfügen); Datei als Ebene platzieren.
+  AVIF öffnet und speichert er auch (libavif + libaom: Drehung, Spiegelung und Ausschnitt
+  aus der Datei, 10/12 Bit, Alpha; gespeichert in 4:4:4, Qualität 85, Alpha nur bei Bedarf).
   Speichern als PNG/JPG/TGA/BMP oder als PSD mit allen Ebenen, Masken und
   Flächendeckkraft (Photoshop öffnet sie, PSDs aus Photoshop öffnen sich hier mit Ebenen und
   Masken; die Ebenenstile reisen in einem eigenen Block mit, andere Programme sehen sie im

@@ -134,6 +134,32 @@ COMPONENTS = [
     Component("nlohmann_json", "JSON for Modern C++", "MIT",
               Text("LICENSE.MIT")),
     Component("jolt", "Jolt Physics", "MIT", Text("LICENSE")),
+    # --- AVIF in the Image editor (FITZEL_AVIF): the editor only, no game links it
+    Component("libavif", "libavif (Image editor only)", "BSD-2-Clause; bundled parts see text",
+              Text("LICENSE"),
+              "Compiled into the editor only, for AVIF pictures in the Image editor; "
+              "an exported game does not contain it. The text names the files of "
+              "libavif that come from elsewhere (dav1d's OBU reader, libyuv)."),
+    Component(None, "libaom (AV1 codec, fetched by libavif)", "BSD-2-Clause",
+              Text("LICENSE"),
+              "Editor only, under libavif: v3.12.1, the version libavif builds "
+              "with AVIF_CODEC_AOM=LOCAL (its cmake/Modules/LocalAom.cmake).",
+              src="libaom"),
+    Component(None, "Alliance for Open Media Patent License (libaom)", "AOMedia Patent License 1.0",
+              Text("PATENTS"), src="libaom"),
+    Component(None, "libyuv (bundled with libaom)", "BSD-3-Clause",
+              Text("third_party/libyuv/LICENSE"), src="libaom"),
+    Component(None, "FAST corner detector (bundled with libaom)", "BSD-3-Clause",
+              Text("third_party/fastfeat/LICENSE"), src="libaom"),
+    Component(None, "vector (bundled with libaom)", "MIT",
+              Text("third_party/vector/LICENSE"), src="libaom"),
+    Component(None, "x86inc (bundled with libaom)", "ISC",
+              Text("third_party/x86inc/LICENSE"),
+              "In x86 builds made with nasm or yasm only.", src="libaom"),
+    Component(None, "SVT-AV1 kernels (bundled with libaom)", "BSD-3-Clause-Clear",
+              Text("third_party/SVT-AV1/LICENSE.md"),
+              "In x86 builds made with nasm or yasm only (AVX2 convolutions).",
+              src="libaom"),
     Component("vst3_pluginterfaces", "VST 3 plug-in interfaces", "MIT",
               Text("LICENSE.txt"),
               "Only the interface headers of the VST 3 SDK, for hosting plugins "

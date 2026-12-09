@@ -341,6 +341,68 @@ if(NOT EMSCRIPTEN)
     endif()
 endif()
 
+# --- libavif + libaom: AVIF pictures in the Image editor -----------------------
+# Opened and saved by the editor (sandbox/src/ImageAvif.cpp), not by any game,
+# so the player never links it and the browser build has none. libavif reads
+# and writes the container -- items, alpha, grids, rotation -- and turns YUV
+# into RGBA; libaom is the AV1 codec under it, both ways, fetched and built by
+# libavif's own LOCAL route at the version that release was tested with.
+# libaom wants nasm or yasm for its x86 SIMD; without one it is built for a
+# generic CPU, plain C -- slower, still about a second for a 2K picture. Its
+# build runs Perl scripts: Windows finds the one Git for Windows carries, and a
+# machine with no Perl at all builds the editor without AVIF (it says so).
+# The target `fitzel_avif` is what users link: libavif and FITZEL_AVIF=1, or
+# nothing.
+add_library(fitzel_avif INTERFACE)
+if(NOT EMSCRIPTEN)
+    option(FITZEL_AVIF "Open and save AVIF pictures in the Image editor (libavif + libaom)" ON)
+    set(_fzAvif ${FITZEL_AVIF})
+    if(_fzAvif)
+        find_package(Perl QUIET)
+        if(NOT PERL_FOUND AND WIN32)
+            find_package(Git QUIET)
+            if(GIT_EXECUTABLE)
+                get_filename_component(_fzGitDir ${GIT_EXECUTABLE} DIRECTORY)
+                find_program(PERL_EXECUTABLE perl HINTS ${_fzGitDir}/../usr/bin ${_fzGitDir}/../../usr/bin)
+                find_package(Perl QUIET)
+            endif()
+        endif()
+        if(NOT PERL_FOUND)
+            message(STATUS "Fitzel: no Perl found -- the Image editor is built without AVIF")
+            set(_fzAvif OFF)
+        endif()
+    endif()
+    if(_fzAvif)
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x86|i[3-6]86)$")
+            find_program(FITZEL_AOM_ASSEMBLER NAMES nasm yasm)
+            if(NOT FITZEL_AOM_ASSEMBLER)
+                message(STATUS "Fitzel: no nasm/yasm -- libaom (AVIF) built without its x86 assembly")
+                set(AOM_TARGET_CPU generic CACHE STRING "libaom's CPU (generic: no nasm/yasm)" FORCE)
+            elseif(AOM_TARGET_CPU STREQUAL "generic")
+                unset(AOM_TARGET_CPU CACHE)   # an assembler turned up since: detect again
+            endif()
+        endif()
+        FetchContent_Declare(
+            libavif
+            GIT_REPOSITORY https://github.com/AOMediaCodec/libavif.git
+            GIT_TAG        v1.3.0
+            GIT_SHALLOW    ON
+        )
+        set(AVIF_CODEC_AOM    LOCAL CACHE STRING "" FORCE)   # libaom v3.12.1, encoder and decoder
+        set(AVIF_LIBYUV       OFF   CACHE STRING "" FORCE)   # its own YUV <-> RGB is enough for one picture
+        set(AVIF_LIBSHARPYUV  OFF   CACHE STRING "" FORCE)
+        set(AVIF_ZLIBPNG      OFF   CACHE STRING "" FORCE)   # only its command-line tools read PNG/JPEG
+        set(AVIF_JPEG         OFF   CACHE STRING "" FORCE)
+        set(AVIF_LIBXML2      OFF   CACHE STRING "" FORCE)
+        set(AVIF_BUILD_APPS   OFF   CACHE BOOL "" FORCE)
+        set(AVIF_BUILD_TESTS  OFF   CACHE BOOL "" FORCE)
+        set(AVIF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(libavif)
+        target_link_libraries(fitzel_avif INTERFACE avif)
+        target_compile_definitions(fitzel_avif INTERFACE FITZEL_AVIF=1)
+    endif()
+endif()
+
 # SDL_GameControllerDB: the mapping file only (copied into assets/ by sandbox).
 # No CMakeLists.txt in it, so MakeAvailable just populates.
 FetchContent_MakeAvailable(gamecontrollerdb)

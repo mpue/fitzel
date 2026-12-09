@@ -21,6 +21,10 @@
 
 #include "../src/ImageDoc.hpp"
 
+#if FITZEL_AVIF
+#include <avif/avif.h>   // files laid out by the AVIF test below (rotation, mirror, crop)
+#endif
+
 namespace fs = std::filesystem;
 using namespace img;
 
@@ -737,6 +741,148 @@ int main(int argc, char** argv) {
         PsdLayers pl;
         CHECK(readPsd(bytes, pl, err) && pl.layers.size() == 3, "readPsd on the bytes");
     }
+
+    // --- AVIF: lossy and lossless round trips, alpha, and how the file says to lay it -------
+#if FITZEL_AVIF
+    {
+        CHECK(avifAvailable() && isImageFile("a/b/Photo.AVIF"), "the editor reads .avif");
+        // Four flat quarters, a soft gradient and a see-through band.
+        Document d;
+        d.create(96, 64, {1, 1, 1, 1});
+        {
+            std::uint8_t* p = d.pixelsMut(0);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 96; ++x) {
+                    std::uint8_t* q = p + (std::size_t(y) * 96 + x) * 4;
+                    const bool r = x < 48, b = y < 32;
+                    q[0] = r ? 200 : 30; q[1] = std::uint8_t(x * 2 + y); q[2] = b ? 220 : 40;
+                    q[3] = y >= 40 && y < 50 ? std::uint8_t(60 + x) : 255;
+                }
+        }
+        std::string err;
+        const std::string lossy = (out / "round.avif").string(), exact = (out / "round_lossless.avif").string();
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(d.save(lossy, err), "save avif: %s", err.c_str());
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(!d.modified() && d.path() == fs::path(lossy).generic_string(), "a saved avif is the document's file");
+        Document e;
+        CHECK(e.load(lossy, err), "load avif: %s", err.c_str());
+        CHECK(e.width() == 96 && e.height() == 64, "avif keeps its size (%dx%d)", e.width(), e.height());
+        double sum = 0;
+        int worst = 0;
+        if (e.width() == 96 && e.height() == 64) {
+            const Pixels &a = d.pixels(0), &b = e.pixels(0);
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const int dd = std::abs(int(a[i]) - int(b[i]));
+                sum += dd; worst = std::max(worst, dd);
+            }
+            sum /= double(a.size());
+        }
+        std::printf("[imagecheck] avif q%d: %.1f ms, %ju bytes, mean diff %.2f, max %d\n", Document::kAvifQuality, ms,
+                    std::uintmax_t(fs::file_size(lossy)), sum, worst);
+        CHECK(sum < 1.5 && worst < 48, "quality %d stays close (mean %.2f, max %d)", Document::kAvifQuality, sum, worst);
+        CHECK(at(e, 0, 10, 45)[3] < 120 && at(e, 0, 10, 10)[3] == 255, "alpha comes back (%d, %d)",
+              at(e, 0, 10, 45)[3], at(e, 0, 10, 10)[3]);
+
+        CHECK(d.save(exact, err, 92, 100), "save lossless avif: %s", err.c_str());
+        CHECK(e.load(exact, err) && diff(e.pixels(0), d.pixels(0)) == 0, "quality 100 is lossless (max diff %d)",
+              diff(e.pixels(0), d.pixels(0)));
+        CHECK(!fs::exists(lossy + ".saving"), "no temp file left behind");
+
+        // An opaque picture writes no alpha plane.
+        Document o;
+        o.create(32, 32, {0.3f, 0.6f, 0.9f, 1});
+        const std::string opaque = (out / "opaque.avif").string();
+        CHECK(o.save(opaque, err), "save opaque avif: %s", err.c_str());
+        {
+            std::vector<unsigned char> bytes;
+            std::FILE* f = std::fopen(opaque.c_str(), "rb");
+            if (f) { int c; while ((c = std::fgetc(f)) != EOF) bytes.push_back(std::uint8_t(c)); std::fclose(f); }
+            avifDecoder* dec = avifDecoderCreate();
+            avifImage* im = avifImageCreateEmpty();
+            const avifResult r = avifDecoderReadMemory(dec, im, bytes.data(), bytes.size());
+            CHECK(r == AVIF_RESULT_OK && !im->alphaPlane && im->yuvFormat == AVIF_PIXEL_FORMAT_YUV444,
+                  "opaque: no alpha plane, 4:4:4 (%s)", avifResultToString(r));
+            avifImageDestroy(im);
+            avifDecoderDestroy(dec);
+        }
+
+        // Rotation, mirror and crop as the file asks: a 40x20 picture, red in the
+        // top-left corner, green in the top-right, blue in the bottom-left.
+        Pixels src(std::size_t(40) * 20 * 4, 128);
+        auto put = [&](int x, int y, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 4; ++i) {
+                    std::uint8_t* q = &src[(std::size_t(y + j) * 40 + x + i) * 4];
+                    q[0] = r; q[1] = g; q[2] = b; q[3] = 255;
+                }
+        };
+        for (std::size_t i = 3; i < src.size(); i += 4) src[i] = 255;
+        put(0, 0, 255, 0, 0); put(36, 0, 0, 255, 0); put(0, 16, 0, 0, 255);
+        auto writeWith = [&](const std::string& path, int flags, int angle, int axis, avifCropRect cropTo) {
+            avifImage* im = avifImageCreate(40, 20, 8, AVIF_PIXEL_FORMAT_YUV444);
+            im->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_IDENTITY;
+            avifRGBImage rgb;
+            avifRGBImageSetDefaults(&rgb, im);
+            rgb.pixels = src.data();
+            rgb.rowBytes = 40 * 4;
+            rgb.ignoreAlpha = AVIF_TRUE;
+            bool ok = avifImageRGBToYUV(im, &rgb) == AVIF_RESULT_OK;
+            im->transformFlags = flags;
+            im->irot.angle = std::uint8_t(angle);
+            im->imir.axis = std::uint8_t(axis);
+            avifDiagnostics diag;
+            if (flags & AVIF_TRANSFORM_CLAP) ok = ok && avifCleanApertureBoxFromCropRect(&im->clap, &cropTo, 40, 20, &diag);
+            avifEncoder* enc = avifEncoderCreate();
+            enc->quality = AVIF_QUALITY_LOSSLESS;
+            avifRWData data = AVIF_DATA_EMPTY;
+            ok = ok && avifEncoderWrite(enc, im, &data) == AVIF_RESULT_OK;
+            if (ok) {
+                std::FILE* f = std::fopen(path.c_str(), "wb");
+                ok = f && std::fwrite(data.data, 1, data.size, f) == data.size;
+                if (f) std::fclose(f);
+            }
+            avifRWDataFree(&data);
+            avifEncoderDestroy(enc);
+            avifImageDestroy(im);
+            return ok;
+        };
+        auto colour = [](const Document& doc, int x, int y) {
+            const std::uint8_t* q = at(doc, 0, x, y);
+            return q[0] > 200 ? 'r' : q[1] > 200 ? 'g' : q[2] > 200 ? 'b' : '.';
+        };
+        const std::string turned = (out / "turned.avif").string();
+        // A quarter turn anticlockwise: green goes to the top-left, red to the bottom-left.
+        CHECK(writeWith(turned, AVIF_TRANSFORM_IROT, 1, 0, {}), "write an irot avif");
+        CHECK(e.load(turned, err) && e.width() == 20 && e.height() == 40 && colour(e, 1, 1) == 'g' &&
+              colour(e, 1, 38) == 'r' && colour(e, 18, 38) == 'b',
+              "irot 90 turns it anticlockwise (%dx%d: %c %c %c)", e.width(), e.height(), colour(e, 1, 1),
+              colour(e, 1, 38), colour(e, 18, 38));
+        // Left and right swapped (axis 1): green top-left, red top-right.
+        CHECK(writeWith(turned, AVIF_TRANSFORM_IMIR, 0, 1, {}), "write an imir avif");
+        CHECK(e.load(turned, err) && e.width() == 40 && colour(e, 1, 1) == 'g' && colour(e, 38, 1) == 'r' &&
+              colour(e, 38, 18) == 'b', "imir axis 1 mirrors left-right (%c %c %c)", colour(e, 1, 1), colour(e, 38, 1),
+              colour(e, 38, 18));
+        // Top and bottom swapped (axis 0): blue top-left, red bottom-left.
+        CHECK(writeWith(turned, AVIF_TRANSFORM_IMIR, 0, 0, {}), "write an imir avif");
+        CHECK(e.load(turned, err) && colour(e, 1, 1) == 'b' && colour(e, 1, 18) == 'r', "imir axis 0 mirrors top-bottom (%c %c)",
+              colour(e, 1, 1), colour(e, 1, 18));
+        // The clean aperture first, then the turn: the left 20 columns, then a quarter turn.
+        CHECK(writeWith(turned, AVIF_TRANSFORM_CLAP | AVIF_TRANSFORM_IROT, 1, 0, {0, 0, 20, 20}), "write a clap+irot avif");
+        CHECK(e.load(turned, err) && e.width() == 20 && e.height() == 20 && colour(e, 1, 18) == 'r' &&
+              colour(e, 18, 18) == 'b' && colour(e, 1, 1) == '.',
+              "crop, then turn (%dx%d: %c %c %c)", e.width(), e.height(), colour(e, 1, 18), colour(e, 18, 18), colour(e, 1, 1));
+
+        // Not an AVIF: refused with a reason, the open picture untouched.
+        const std::string junk = (out / "junk.avif").string();
+        { std::FILE* f = std::fopen(junk.c_str(), "wb"); if (f) { std::fputs("not a picture at all", f); std::fclose(f); } }
+        err.clear();
+        CHECK(!e.load(junk, err) && !err.empty() && e.width() == 20, "a broken avif is refused (%s)", err.c_str());
+    }
+#else
+    std::printf("[imagecheck] built without AVIF -- skipped\n");
+    CHECK(!isImageFile("x.avif"), "without libavif .avif is not offered");
+#endif
 
     std::printf(g_fail ? "[imagecheck] %d FAILED\n" : "[imagecheck] all passed\n", g_fail);
     return g_fail ? 1 : 0;

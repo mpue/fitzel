@@ -577,6 +577,7 @@ set(SANDBOX_EDITOR_SOURCES
     src/ImageOps.cpp
     src/ImageFx.cpp
     src/ImagePsd.cpp
+    src/ImageAvif.cpp
     src/ImageEditPanel.cpp
     src/ImageCanvas.cpp
     src/ImageIcons.cpp
@@ -713,6 +714,9 @@ add_executable(sandbox ${SANDBOX_RUNTIME_SOURCES} ${SANDBOX_EDITOR_SOURCES})
 # write); this only puts their include directories on the editor, and the player
 # gets neither.
 target_link_libraries(sandbox PRIVATE stb_headers tinyexr_dep cgltf_dep) # cgltf: Retarget*.cpp
+# AVIF in the Image editor (ImageAvif.cpp): libavif + libaom, or nothing
+# (cmake/Dependencies.cmake). Editor only, like the rest of the Image editor.
+target_link_libraries(sandbox PRIVATE fitzel_avif)
 
 # The player: the same runtime compiled with FITZEL_PLAYER, which #ifndef's out
 # the editor UI in main.cpp. This is the binary shipped by "Export Game". It
@@ -1675,19 +1679,19 @@ target_link_libraries(holdposepanelcheck PRIVATE fitzel imgui cgltf_dep stb_head
 # imagecheck (sandbox/tools/imagecheck.cpp): the Image editor's core without a
 # window -- strokes, undo, blend modes, selections, transforms, filters, files, text.
 #   build/release/bin/imagecheck.exe [outDir]
-add_executable(imagecheck tools/imagecheck.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp)
-target_link_libraries(imagecheck PRIVATE fitzel stb_headers)
+add_executable(imagecheck tools/imagecheck.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp)
+target_link_libraries(imagecheck PRIVATE fitzel stb_headers fitzel_avif)
 
 # imagepanelcheck (sandbox/tools/imagepanelcheck.cpp): the Image editor window
 # drawn through the editor's own Gui, on a picture painted with the tools' API.
 # --comfy URL has a real ComfyUI paint a picture through the prompt window.
 #   cd build/release/bin && imagepanelcheck.exe out.png [--tool 3] [--filter 5] [--welcome]
 add_executable(imagepanelcheck tools/imagepanelcheck.cpp src/ImageEditPanel.cpp src/ImageCanvas.cpp
-                               src/ImageIcons.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp
+                               src/ImageIcons.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp
                                src/ImagePrompt.cpp src/ComfyUi.cpp src/NetSocket.cpp
                                src/ImageMaterial.cpp src/MaterialBuild.cpp
                                src/FolderDialog.cpp src/UiStyle.cpp)
-target_link_libraries(imagepanelcheck PRIVATE fitzel imgui stb_headers nlohmann_json::nlohmann_json)
+target_link_libraries(imagepanelcheck PRIVATE fitzel imgui stb_headers nlohmann_json::nlohmann_json fitzel_avif)
 if(WIN32)
     target_link_libraries(imagepanelcheck PRIVATE ole32 shell32 ws2_32)
 endif()
@@ -2420,8 +2424,8 @@ target_compile_definitions(songpanelcheck PRIVATE FITZEL_PLAYER)
 #   build/linux/bin/videoseqcheck
 #   build/linux/bin/videoseqcheck --bench   (a 1080p frame of three layers)
 add_executable(videoseqcheck tools/videoseqcheck.cpp src/VideoSeq.cpp src/VideoSeqMedia.cpp src/VideoSeqRender.cpp
-                             src/VideoImport.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp)
-target_link_libraries(videoseqcheck PRIVATE fitzel stb_headers glm::glm nlohmann_json::nlohmann_json)
+                             src/VideoImport.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp)
+target_link_libraries(videoseqcheck PRIVATE fitzel stb_headers glm::glm nlohmann_json::nlohmann_json fitzel_avif)
 target_compile_definitions(videoseqcheck PRIVATE FITZEL_PLAYER)
 
 # videoseqpanelcheck (sandbox/tools/videoseqpanelcheck.cpp): the Video
@@ -2435,9 +2439,9 @@ target_compile_definitions(videoseqcheck PRIVATE FITZEL_PLAYER)
 #   build/linux/bin/videoseqpanelcheck --demo <project dir>          (a demo film into a project)
 add_executable(videoseqpanelcheck tools/videoseqpanelcheck.cpp src/VideoSeqPanel.cpp src/VideoSeqTimeline.cpp
                                   src/VideoSeq.cpp src/VideoSeqMedia.cpp src/VideoSeqRender.cpp src/VideoImport.cpp
-                                  src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp
+                                  src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp
                                   src/UiStyle.cpp src/FolderDialog.cpp)
-target_link_libraries(videoseqpanelcheck PRIVATE fitzel imgui stb_headers glm::glm nlohmann_json::nlohmann_json)
+target_link_libraries(videoseqpanelcheck PRIVATE fitzel imgui stb_headers glm::glm nlohmann_json::nlohmann_json fitzel_avif)
 target_compile_definitions(videoseqpanelcheck PRIVATE FITZEL_PLAYER)
 
 # seqaudiocheck -- a sequence's sound through a real output device with uneven

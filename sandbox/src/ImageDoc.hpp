@@ -213,9 +213,11 @@ public:
     // --- Making one ---------------------------------------------------------------
     void create(int w, int h, Color fill);      // one layer, "Background"
     bool load(const std::string& path, std::string& err);
-    // Writes the picture as seen (all visible layers) to PNG / JPG / TGA / BMP by
-    // the extension. Marks the document saved and remembers the path.
-    bool save(const std::string& path, std::string& err, int jpgQuality = 92);
+    // Writes the picture as seen (all visible layers) to PNG / JPG / TGA / BMP /
+    // AVIF by the extension, PSD with its layers. Marks the document saved and
+    // remembers the path.
+    bool save(const std::string& path, std::string& err, int jpgQuality = 92, int avifQuality = kAvifQuality);
+    static constexpr int kAvifQuality = 85;   // visually the same as the canvas, a fraction of a PNG
     // A picture that is not a file yet (Paste as new, the harness).
     void adopt(int w, int h, Pixels px, const std::string& name);
 
@@ -538,5 +540,13 @@ struct PsdLayers {
 bool readPsd(const std::vector<unsigned char>& bytes, PsdLayers& out, std::string& err);
 // The document's layers plus the merged picture (what other programs show).
 bool writePsd(const PsdLayers& in, const Pixels& merged, std::vector<unsigned char>& out);
+
+// --- AVIF (ImageAvif.cpp, libavif + libaom) ---------------------------------------------
+// Read: the first picture, any depth, with alpha, cropped/turned/mirrored as the
+// file says. Written: 8-bit 4:4:4 sRGB, quality 0..100, 100 = lossless; alpha
+// only when something is see-through. A build without libavif says so in `err`.
+bool avifAvailable();
+bool readAvif(const std::vector<unsigned char>& bytes, int& w, int& h, Pixels& out, std::string& err);
+bool writeAvif(const Pixels& px, int w, int h, int quality, std::vector<unsigned char>& out, std::string& err);
 
 } // namespace img

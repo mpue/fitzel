@@ -464,6 +464,14 @@ kleines Photoshop mit Photoshops Werkzeugen, Menüs und Tasten. Ebenen stehen re
 *Layers*; *File > Save* schreibt die Datei, Materialien zeigen sie sofort neu. Eine `.psd`
 behält Ebenen, Masken und Ebenenstile.
 
+Öffnen kann er PNG, JPG, TGA, BMP, GIF, PSD und **AVIF**; speichern alles davon außer GIF.
+Eine AVIF öffnet sich so, wie sie gezeigt werden soll -- mit Ausschnitt, Drehung und
+Spiegelung aus der Datei, 10 und 12 Bit auf 8 Bit gebracht, bei einer Animation das erste
+Bild. Gespeichert wird sie mit Qualität 85 in 4:4:4 (keine halbierten Farben, Kanten in
+Texturen bleiben sauber), mit Alpha nur, wenn etwas durchsichtig ist: eine 4K-Fototextur
+wird etwa ein Fünftel bis ein Zehntel so groß wie als PNG und sieht gleich aus. Als Textur
+für Materialien taugt AVIF nicht -- die lädt die Engine nicht --, dafür PNG, JPG oder TGA.
+
 ### Im Bildeditor ein Bild aus einem Prompt machen (ComfyUI)
 
 Der Knopf *New image from prompt* in der Menüleiste des Bildeditors (auch *File*, oder

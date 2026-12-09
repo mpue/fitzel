@@ -55,7 +55,7 @@ bool isImageFile(const std::string& path) {
     std::string e = fs::path(path).extension().string();
     for (char& c : e) c = char(std::tolower(static_cast<unsigned char>(c)));
     return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".tga" || e == ".bmp" ||
-           e == ".psd" || e == ".gif";
+           e == ".psd" || e == ".gif" || (e == ".avif" && avifAvailable());
 }
 
 // --- Blending -------------------------------------------------------------------------
@@ -165,6 +165,14 @@ bool Document::load(const std::string& path, std::string& err) {
             return true;
         }
     }
+    if (e == ".avif") {
+        int w = 0, h = 0;
+        Pixels p;
+        if (!readAvif(bytes, w, h, p, err)) return false;
+        adopt(w, h, std::move(p), "Background");
+        m_path = fs::path(path).generic_string();
+        return true;
+    }
     int w = 0, h = 0, n = 0;
     stbi_set_flip_vertically_on_load_thread(0);
     unsigned char* data = stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &n, 4);
@@ -182,7 +190,7 @@ static void appendBytes(void* ctx, void* data, int size) {
     v->insert(v->end(), b, b + size);
 }
 
-bool Document::save(const std::string& path, std::string& err, int jpgQuality) {
+bool Document::save(const std::string& path, std::string& err, int jpgQuality, int avifQuality) {
     std::string e = fs::path(path).extension().string();
     for (char& c : e) c = char(std::tolower(static_cast<unsigned char>(c)));
     Pixels flat = flattened();
@@ -207,8 +215,11 @@ bool Document::save(const std::string& path, std::string& err, int jpgQuality) {
         pl.w = m_w; pl.h = m_h;
         pl.layers = m_layers;
         ok = writePsd(pl, flat, bytes);
+    } else if (e == ".avif") {
+        if (!writeAvif(flat, m_w, m_h, avifQuality, bytes, err)) return false;
+        ok = 1;
     } else {
-        err = "Save as .png, .jpg, .tga, .bmp or .psd";
+        err = avifAvailable() ? "Save as .png, .jpg, .tga, .bmp, .avif or .psd" : "Save as .png, .jpg, .tga, .bmp or .psd";
         return false;
     }
     if (!ok || bytes.empty()) { err = "Could not encode the picture"; return false; }

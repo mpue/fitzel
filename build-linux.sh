@@ -15,6 +15,9 @@
 #        libgl1-mesa-dev libasound2-dev
 #  Fuer C#-Skripte zusaetzlich (sonst baut alles ohne):
 #    sudo apt install dotnet-sdk-10.0
+#  Fuer schnelleres AVIF im Bildeditor (libaom mit seinem x86-Assembler,
+#  sonst reines C und langsamer; vor dem ersten Konfigurieren):
+#    sudo apt install nasm
 #
 #  Aufruf:   ./build-linux.sh            alle Ziele
 #            ./build-linux.sh sandbox    nur eines
