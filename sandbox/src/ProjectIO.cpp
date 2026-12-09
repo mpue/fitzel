@@ -1174,6 +1174,60 @@ bool writeDesktopEntry(const std::filesystem::path& out, const std::string& game
     return true;
 }
 #endif
+
+// --- A renamed game's old player ---------------------------------------------
+// Exporting under a new exe name (Game Settings) into the same folder used to
+// leave the old program beside the new one -- an older player that still
+// starts, now on this export's archive and shaders, and draws them wrong: FIGHT
+// CLUB, renamed stickmen, kept being started as fightclub, whose point lights
+// no longer reached lit.frag (uPointPos had become a vec4) and its pub went
+// black. So whatever an earlier export put there under another name goes, with
+// its .desktop file and icon. The boot game.json names the program it was
+// written for (`exe`); exports from before that key are known on Linux by the
+// .desktop file they left beside their program. Returns the names removed.
+std::vector<std::string> removeRenamedPlayers(const std::filesystem::path& out,
+                                              const std::string& exe) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::set<std::string> old;
+    {
+        std::ifstream in(out / "game.json", std::ios::binary);
+        try {
+            const std::string named = nlohmann::json::parse(in).value("exe", std::string{});
+            // A plain file name, never one of the export's own files.
+            if (!named.empty() && fs::path(named).filename().string() == named &&
+                named != "game.json" && named != "game.fpak")
+                old.insert(named);
+        } catch (const nlohmann::json::exception&) {}
+    }
+#ifndef _WIN32
+    // The .desktop files this export writes (writeDesktopEntry): the folder is
+    // left as @DIR@ and the window class is the program's own name.
+    auto ours = [&](const std::string& stem) {
+        std::ifstream in(out / (stem + ".desktop"), std::ios::binary);
+        const std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return body.rfind("[Desktop Entry]\n", 0) == 0 &&
+               body.find("\nExec=@EXEC@\n") != std::string::npos &&
+               body.find("\nStartupWMClass=" + stem + "\n") != std::string::npos;
+    };
+    for (const auto& de : fs::directory_iterator(out, ec))
+        if (de.path().extension() == ".desktop" && ours(de.path().stem().string()))
+            old.insert(de.path().stem().string());
+#endif
+    std::vector<std::string> removed;
+    for (const std::string& name : old) {
+        if (name == exe || !fs::is_regular_file(out / name, ec)) continue;
+        if (!fs::remove(out / name, ec)) continue;
+        removed.push_back(name);
+#ifndef _WIN32
+        if (ours(name)) {
+            fs::remove(out / (name + ".desktop"), ec);
+            fs::remove(out / (name + ".png"), ec);
+        }
+#endif
+    }
+    return removed;
+}
 } // namespace
 
 void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
@@ -1290,6 +1344,11 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
     const char*       buildHint = "build-linux.sh";
 #endif
     const fs::path player = exeDir / ("player" + exeSuffix);
+    std::string renamedNote;
+    if (!web)
+        for (const std::string& old : removeRenamedPlayers(out, game + exeSuffix))
+            renamedNote += " - removed the old player " + old + " (the game is " + game +
+                           exeSuffix + " now)";
     if (web) {
         // (the browser's player went in above)
     } else if (!fs::exists(player, ec)) {
@@ -1517,6 +1576,9 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
     gj["startScene"] = gs.startScene; // "" => player uses the default scene
     // The graphics API (Game Settings > Graphics); a browser only has WebGL.
     gj["renderer"]   = web ? std::string("opengl") : gs.renderer;
+    // The program this export is for, so a later one under another name can
+    // take it away (removeRenamedPlayers).
+    if (!web) gj["exe"] = game + exeSuffix;
     std::ofstream(out / "game.json") << gj.dump(2);
 
     if (web) {
@@ -1628,7 +1690,7 @@ void exportGame(Context& ctx, const std::string& outDir, ExportTarget target) {
 
     ctx.exportStatus = ec ? ("Export finished with warnings: " + ec.message())
                           : ("Exported to " + out.generic_string() + packed);
-    ctx.exportStatus += shrunk + csNote + extra;
+    ctx.exportStatus += shrunk + csNote + renamedNote + extra;
     std::fprintf(stderr, "[Fitzel] %s\n", ctx.exportStatus.c_str());
 }
 

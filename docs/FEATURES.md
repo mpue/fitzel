@@ -1217,6 +1217,9 @@ für Standbilder und ein Synthesizer für eigene Musik.
   geschrieben. Die Grafik-API wählt man in den Game Settings (*Graphics*: OpenGL oder
   Vulkan, `game.json` → `renderer`). Startet Vulkan auf einem Rechner nicht, nimmt das Spiel
   von selbst OpenGL. `FITZEL_RHI=opengl|vulkan` überstimmt die Wahl beim Start.
+  Exportiert man ein umbenanntes Spiel (*Exe name*) in denselben Ordner, nimmt der Export
+  das alte Programm samt `.desktop` und Icon heraus: ein älterer Player auf dem neuen
+  `.fpak` zeichnet falsch (die Boot-`game.json` nennt dafür ihr Programm, `exe`).
 - **Linux**: nativer Build mit `build-linux.sh` (Paket mit `build-deb.sh`), dedizierte GPU
   auf Hybrid-Laptops, Dateidialoge über zenity/kdialog, Wayland-Vollbild auf dem
   richtigen Schirm. Ein exportiertes Spiel bringt `<spiel>.png`, eine `.desktop`-Vorlage und
