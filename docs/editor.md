@@ -398,6 +398,40 @@ gibt es keinen Ordner dafür – erst speichern. Eine Kopie des Objekts teilt si
 Material; wird eine der beiden geändert, bekommt sie ein eigenes. Ein Rock pile malt alle
 Steine auf eine gemeinsame Textur (2048), ein Boulder auf 1024 – kleiner ist schneller.
 
+## Aus einem Bild ein 3D-Objekt (Trace to SVG, SVG, Extrude)
+
+Ein Logo, ein Schriftzug, eine Strichzeichnung als Körper – zum Hinstellen oder für den
+3D-Druck. Drei Schritte, jeder für sich zu gebrauchen:
+
+1. **Bild → SVG.** Das Bild im Bildeditor öffnen (PNG, JPG, AVIF, …), *Image > Trace to SVG*.
+   Die gefundenen Umrisse liegen orange über dem Bild. *Shape is* sagt, was die Form ist:
+   *Dark* (dunkel auf hell), *Light* (hell auf dunkel) oder *Opaque* (alles nicht
+   Durchsichtige); vorgewählt ist, was weniger Fläche hat. *Threshold* verschiebt die
+   Kante, *Ignore specks* lässt Krümel unter so vielen Pixeln weg (Staub, JPEG-Blöcke,
+   ein blasses Wasserzeichen fällt meist schon unter die Schwelle), *Smoothness* ist, wie
+   weit eine Kurve vom Umriss abweichen darf (mehr: glatter, weniger Punkte), *Corners*,
+   ab welchem Knick eine Ecke spitz bleibt. Kanten mit Antialiasing landen auf
+   Bruchteile eines Pixels genau, eckige Formen bekommen wieder echte Ecken. *Save SVG...*
+   schreibt eine normale SVG-Datei (ein Pfad, Löcher als Löcher, für jedes Vektorprogramm).
+2. **SVG → Kurven.** Im Procedural-Fenster liest der Knoten **SVG** (unter *Curves*) eine
+   Datei des Projekts (*File*: die `.svg` des Projekts, oder *Browse...*). *Width* skaliert
+   die Zeichnung auf so viele Meter Breite, *Detail* sagt, wie genau Bögen in Punkte
+   aufgelöst werden, *Facing axis* legt sie flach (Y; von oben gesehen liest sie sich wie auf
+   Papier) oder stellt sie aufrecht (X, Z). Ohne *Filled* wird jeder Umriss eine Kurve
+   (Sweep läuft daran entlang, Extrude stellt sie als Wände auf); mit *Filled* werden die
+   gefüllten Formen Flächen samt Löchern, nach der Füllregel der Datei. Nur gestrichelte
+   bzw. nur mit Kontur gezeichnete Formen bleiben Kurven. Gelesen werden path, rect,
+   circle, ellipse, line, polyline, polygon, Gruppen mit Transformationen, `<style>`-Klassen
+   und `<use>`; Text und eingebettete Bilder nicht (in Inkscape vorher *Objekt in Pfad*).
+3. **Kurven → Körper → Mesh.** *Extrude* zieht die gefüllten Flächen hoch und schließt die
+   Rückseite: ein geschlossener Körper, Löcher gehen durch. *Bake to mesh* macht daraus ein
+   gewöhnliches Mesh ohne Graph; zum Drucken *File > Export 3MF* mit dem Objekt gewählt.
+
+Abkürzung: Im Trace-Dialog schreibt **Save and extrude** die SVG und stellt gleich ein
+Objekt aus der Vorlage **Extruded SVG** (SVG gefüllt → Extrude) in die Szene; das
+Procedural-Fenster geht darauf auf. Auf der Seite *Parameters* stehen *Width* und *Depth*.
+Die Vorlage gibt es auch unter *New...*; ohne gewählte Datei zeigt sie einen Stern.
+
 ## Play
 
 **|> Play** in der Menüleiste startet die Szene als Spiel: Skripte laufen, Physik läuft,
@@ -471,6 +505,10 @@ Bild. Gespeichert wird sie mit Qualität 85 in 4:4:4 (keine halbierten Farben, K
 Texturen bleiben sauber), mit Alpha nur, wenn etwas durchsichtig ist: eine 4K-Fototextur
 wird etwa ein Fünftel bis ein Zehntel so groß wie als PNG und sieht gleich aus. Als Textur
 für Materialien taugt AVIF nicht -- die lädt die Engine nicht --, dafür PNG, JPG oder TGA.
+
+*Image > Trace to SVG* macht aus dem, was das Bild zeigt, eine Vektorzeichnung (`.svg`) –
+der erste Schritt zu einem 3D-Objekt aus einem Bild, siehe
+[Aus einem Bild ein 3D-Objekt](#aus-einem-bild-ein-3d-objekt-trace-to-svg-svg-extrude).
 
 ### Im Bildeditor ein Bild aus einem Prompt machen (ComfyUI)
 

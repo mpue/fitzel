@@ -504,7 +504,10 @@ für Standbilder und ein Synthesizer für eigene Musik.
   Punktliste, Resample), Sweep (Profil entlang Kurve: Rohre, Gänge), Revolve (Drehkörper:
   Tanks, Kuppeln), Spin wie in Blender (Flächen werden Körper, Linien Flächen, um eine
   Achse durch ein frei wählbares Zentrum in Schritten gedreht; mit Rise eine Schraube oder
-  Wendelrampe, volle Drehung ohne Rise schließt sich ohne Enden), Extrude auch für Linien (offene Linie wird Wand, geschlossene ein Mantel; Achse wählbar) sowie Punktauswahl als Filterkette (Select points nach Box, Kugel,
+  Wendelrampe, volle Drehung ohne Rise schließt sich ohne Enden), **SVG** (eine Vektor-
+  zeichnung als Kurven oder, *Filled*, als Flächen mit Löchern nach ihrer Füllregel; path,
+  Grundformen, Gruppen-Transformationen, `<style>`-Klassen, `<use>`; auf Meter skaliert,
+  flach oder aufrecht; Vorlage „Extruded SVG“), Extrude auch für Linien (offene Linie wird Wand, geschlossene ein Mantel; Achse wählbar) sowie Punktauswahl als Filterkette (Select points nach Box, Kugel,
   Richtung, jedem n-ten, Zufall; ersetzen/hinzufügen/abziehen/schneiden; Box und Kugel stehen sichtbar
   in der Szene, mit Handles für Mitte, Flächen bzw. Radius -- Shift zieht die Gegenseite mit; Delete points;
   Mesh to points macht aus Flächen lose Punkte: Ecken, Flächenmitten oder gleichmäßig
@@ -1081,6 +1084,11 @@ für Standbilder und ein Synthesizer für eigene Musik.
   auch mit anderen Programmen (Screenshot einfügen); Datei als Ebene platzieren.
   AVIF öffnet und speichert er auch (libavif + libaom: Drehung, Spiegelung und Ausschnitt
   aus der Datei, 10/12 Bit, Alpha; gespeichert in 4:4:4, Qualität 85, Alpha nur bei Bedarf).
+  **Trace to SVG** (Image-Menü) vektorisiert das Bild: Umrisse per Marching Squares
+  subpixelgenau zwischen den Pixelmitten, Krümel weg, Ecken erkannt und wieder spitz gesetzt,
+  dazwischen kubische Béziers (Schneider-Fit); Vorschau orange über dem Bild, Rechnen im
+  Hintergrund; schreibt eine SVG mit einem Even-Odd-Pfad, „Save and extrude“ stellt daraus
+  gleich ein Extruded-SVG-Objekt in die Szene.
   Speichern als PNG/JPG/TGA/BMP oder als PSD mit allen Ebenen, Masken und
   Flächendeckkraft (Photoshop öffnet sie, PSDs aus Photoshop öffnen sich hier mit Ebenen und
   Masken; die Ebenenstile reisen in einem eigenen Block mit, andere Programme sehen sie im

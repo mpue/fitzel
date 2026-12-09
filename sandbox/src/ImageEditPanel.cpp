@@ -22,6 +22,7 @@
 #include "ComfyUi.hpp"
 #include "FolderDialog.hpp"
 #include "ImageIcons.hpp"
+#include "Svg.hpp"
 #include "UiStyle.hpp"
 #include "fitzel/rhi/Device.hpp"
 #include "fitzel/ui/ImGuiTexture.hpp"
@@ -783,6 +784,164 @@ void ImageEditor::normalMapDialog() {
     if (changed) updateNormalMap();
 }
 
+// --- Trace to SVG ------------------------------------------------------------------------------
+
+void ImageEditor::openTrace(View& v) {
+    cancelGesture(v);
+    if (m_xf.on) transformCommit(v);
+    if (m_traceJob.valid()) m_traceJob.get();
+    m_traceSrc = v.doc.flattened();
+    m_traceW = v.doc.width();
+    m_traceH = v.doc.height();
+    m_traceView = v.id;
+    m_traceRes = {};
+    m_traceAgain = false;
+    // The shape is what there is less of: see-through round it, else dark on
+    // light or light on dark, whichever covers under half the picture.
+    double clear = 0.0, dark = 0.0;
+    const std::size_t n = std::size_t(m_traceW) * std::size_t(m_traceH);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint8_t* p = &m_traceSrc[i * 4];
+        const double a = p[3] / 255.0, lum = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
+        clear += 1.0 - a;
+        dark += 1.0 - (lum * a + 1.0 - a);
+    }
+    if (n) { clear /= double(n); dark /= double(n); }
+    m_trace.source = clear > 0.05 ? imgtrace::Source::Alpha : dark > 0.5 ? imgtrace::Source::Light : imgtrace::Source::Dark;
+    updateTrace();
+    m_pane = Pane::Trace;
+    m_paneOpened = false;
+}
+
+void ImageEditor::updateTrace() {
+    if (m_traceSrc.empty()) return;
+    if (m_traceJob.valid()) { m_traceAgain = true; return; }
+    const std::uint8_t* px = m_traceSrc.data();
+    const int w = m_traceW, h = m_traceH;
+    const imgtrace::Options o = m_trace;
+    m_traceJob = std::async(std::launch::async, [px, w, h, o] { return imgtrace::trace(px, w, h, o); });
+}
+
+void ImageEditor::pollTrace() {
+    if (!m_traceJob.valid() || m_traceJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    m_traceRes = m_traceJob.get();
+    if (m_traceAgain) {
+        m_traceAgain = false;
+        updateTrace();
+    }
+}
+
+const imgtrace::Result& ImageEditor::traceResult() {
+    while (m_traceJob.valid()) {
+        m_traceJob.wait();
+        pollTrace();
+    }
+    return m_traceRes;
+}
+
+void ImageEditor::endTrace() {
+    if (m_traceJob.valid()) m_traceJob.get();
+    m_traceAgain = false;
+    m_pane = Pane::None;
+    m_traceSrc = {};
+    m_traceRes = {};
+    m_traceView = -1;
+}
+
+bool ImageEditor::saveTrace(const std::string& path, bool extrude) {
+    const imgtrace::Result& r = traceResult();
+    if (r.outlines == 0) { m_d.status = "Nothing traced to save: try the other shape, or move Threshold."; return false; }
+    std::string err;
+    if (!svg::save(path, r.drawing, err)) { m_d.status = "Not saved: " + err; return false; }
+    const int outlines = r.outlines;
+    m_lastDir = fs::path(path).parent_path().generic_string();
+    endTrace();
+    m_d.status = "Wrote " + fs::path(path).filename().string() + ": " + std::to_string(outlines) +
+                 (outlines == 1 ? " outline." : " outlines.");
+    if (extrude && extrudeSvg) m_d.status = extrudeSvg(path);
+    else if (!extrude) m_d.status += " The Procedural window's SVG node reads it (preset Extruded SVG).";
+    return true;
+}
+
+bool ImageEditor::traceSaveDialog(View& v, bool extrude) {
+    const std::string& path = v.doc.path();
+    const std::string dir = !path.empty() ? fs::path(path).parent_path().generic_string()
+                          : !projectDir().empty() ? projectDir() : startDir();
+    const std::string name = (!path.empty() ? fs::path(path).stem().string()
+                              : v.doc.name().empty() ? std::string("traced") : v.doc.name()) + ".svg";
+    std::string out;
+    if (!ed::saveFile(out, dir, name, "SVG drawing", "*.svg", "svg")) return false;
+    return saveTrace(out, extrude);
+}
+
+void ImageEditor::traceDialog(View& v, bool& close) {
+    pollTrace();
+    ImGui::PushTextWrapPos(em() * 26.0f);
+    ui::hint("Finds the outlines of what the picture shows and writes them as a vector drawing. "
+             "They show over the picture, in orange.");
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    bool changed = false;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Shape is");
+    ImGui::SameLine(em() * 8.5f);
+    static const char* sources[] = {"Dark", "Light", "Opaque"};
+    static const char* sourceTips[] = {"Dark on a light ground: a drawing, a logo on white.",
+                                       "Light on a dark ground: white lines on black.",
+                                       "What is not see-through: a cut-out on transparency."};
+    for (int i = 0; i < 3; ++i) {
+        if (i) ImGui::SameLine();
+        if (toggle(sources[i], int(m_trace.source) == i, em() * 5.0f, sourceTips[i])) {
+            changed |= int(m_trace.source) != i;
+            m_trace.source = imgtrace::Source(i);
+        }
+    }
+    auto row = [&](const char* label, const char* id, float& val, float step, float lo, float hi, const char* fmt, const char* tip) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(em() * 8.5f);
+        changed |= ui::stepper(id, val, step, lo, hi, fmt, em() * 10.0f);
+        ImGui::SetItemTooltip("%s", tip);
+    };
+    float pct = m_trace.threshold * 100.0f;
+    row("Threshold", "trt", pct, 5.0f, 5.0f, 95.0f, "%.0f %%",
+        "Where the outline runs: how dark (light, opaque) a pixel must be to count as the shape.");
+    m_trace.threshold = pct / 100.0f;
+    row("Ignore specks", "trs", m_trace.speckle, m_trace.speckle < 20.0f ? 4.0f : m_trace.speckle < 200.0f ? 20.0f : 200.0f,
+        0.0f, 100000.0f, "%.0f px\xc2\xb2", "Outlines enclosing less than this many pixels go: dust, noise, JPEG blocks.");
+    row("Smoothness", "trm", m_trace.smooth, 0.25f, 0.25f, 8.0f, "%.2f px",
+        "How far a curve may stray from the outline: more is smoother and lighter, less follows every bump.");
+    row("Corners", "trc", m_trace.corner, 5.0f, 5.0f, 175.0f, "%.0f\xc2\xb0",
+        "A turn sharper than this stays a corner; gentler ones are rounded into curves.");
+    if (changed) updateTrace();
+
+    ImGui::Spacing();
+    const bool busy = m_traceJob.valid();
+    if (m_traceRes.outlines == 0 && !busy) {
+        ui::hint("Nothing found: try the other shape, or move Threshold.");
+    } else {
+        ImGui::Text("%d outline%s, %d curve piece%s%s", m_traceRes.outlines, m_traceRes.outlines == 1 ? "" : "s",
+                    m_traceRes.pieces, m_traceRes.pieces == 1 ? "" : "s", busy ? "  (tracing ...)" : "");
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    const float bw = em() * 8.5f;
+    const bool any = m_traceRes.outlines > 0 || busy;
+    ImGui::BeginDisabled(!any);
+    const bool save = bigButton("Save SVG...", "Write the drawing (.svg) where you choose.", bw);
+    bool extrude = false;
+    if (extrudeSvg) {
+        ImGui::SameLine();
+        extrude = bigButton("Save and extrude", "Write it, then make a solid of it in the scene: the Procedural\n"
+                                                "window's Extruded SVG, which reads this file.", bw * 1.35f);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (bigButton("Close", "Esc", em() * 6.0f)) close = true;
+    if ((save || extrude) && traceSaveDialog(v, extrude)) close = false;   // saveTrace closed it already
+}
+
 void ImageEditor::revert(View& v) {
     if (v.doc.path().empty()) return;
     cancelGesture(v);
@@ -933,6 +1092,7 @@ void ImageEditor::applyCurvesPreview(View& v) {
 
 void ImageEditor::closePane(View& v, bool apply) {
     if (m_pane == Pane::NormalMap) { endNormalMap(apply); return; }
+    if (m_pane == Pane::Trace) { endTrace(); return; }
     if (m_pane == Pane::Filter || m_pane == Pane::Curves) {
         if (apply && m_pane == Pane::Filter) {
             m_hasLastFilter = true;
@@ -1438,6 +1598,9 @@ void ImageEditor::menuBar() {
         ImGui::Separator();
         if (ImGui::MenuItem("Generate normal map...")) openNormalMap(*v);
         ImGui::SetItemTooltip("A normal map from this picture's brightness, in a tab of its own -- the picture stays as it is.");
+        if (ImGui::MenuItem("Trace to SVG...")) openTrace(*v);
+        ImGui::SetItemTooltip("The outlines of what the picture shows as a vector drawing (.svg): curves for the\n"
+                              "Procedural window's SVG node, which fills them and Extrude makes a solid.");
         if (ImGui::MenuItem("Build material from layers...", nullptr, false, !projectDir().empty() && m_d.buildMaterial)) openMaterial(*v);
         ImGui::SetItemTooltip(projectDir().empty() ? "Needs an open project."
                               : "The picture as a material of the project: layers named Normal, Roughness, Metal, AO, Emission ... "
@@ -2512,7 +2675,7 @@ void ImageEditor::dialog(View* v) {
     if (m_pane == Pane::ColorRange) return;   // the right column draws it
     static const char* titles[] = {"", "Filter", "Curves", "Image size", "Canvas size", "New picture", "Modify selection",
                                    "Fill", "Stroke", "Layer style", "Color range", "Save in assets",
-                                   "Generate normal map", "Build material from layers"};
+                                   "Generate normal map", "Build material from layers", "Trace to SVG"};
     std::string title = titles[int(m_pane)];
     if (m_pane == Pane::Filter) title = img::filterInfo(m_filter).name;
     if (m_pane == Pane::Modify) {
@@ -2523,7 +2686,7 @@ void ImageEditor::dialog(View* v) {
     if (!m_paneOpened) { ImGui::OpenPopup("###imgdlg"); m_paneOpened = true; }
     const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
     // The normal map is watched while it is tuned: over the right-hand column, not the canvas.
-    if (m_pane == Pane::NormalMap)
+    if (m_pane == Pane::NormalMap || m_pane == Pane::Trace)
         ImGui::SetNextWindowPos(ImVec2(wp.x + ws.x - em(), wp.y + em() * 5.0f), ImGuiCond_Appearing, ImVec2(1.0f, 0.0f));
     else
         ImGui::SetNextWindowPos(ImVec2(wp.x + ws.x * 0.5f, wp.y + ws.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -2692,6 +2855,12 @@ void ImageEditor::dialog(View* v) {
         okCancel(ok, cancel);
         if (ok) endNormalMap(true); else if (cancel) endNormalMap(false);
         break;
+    case Pane::Trace: {
+        bool close = esc;
+        traceDialog(*v, close);
+        if (close && m_pane == Pane::Trace) endTrace();
+        break;
+    }
     case Pane::Material:
         materialDialog(*v, ok, cancel, enter, esc);
         if (ok && buildMaterial(*v)) m_pane = Pane::None;

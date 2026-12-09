@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -17,6 +18,7 @@
 #include "Command.hpp"
 #include "Component.hpp"
 #include "EditorContext.hpp"
+#include "FolderDialog.hpp"   // the SVG node's Browse...
 #include "Modifiers.hpp"      // ModifierStackComponent: smooth shading
 #include "ProcNodeKit.hpp"    // appendMesh, flipFaces: a prefab's parts as one mesh (Realize)
 #include "ProcPresets.hpp"
@@ -828,11 +830,12 @@ Entity Panel::make(int preset, const std::function<void(proc::Graph&)>& tweak) {
     return e;
 }
 
-int Panel::create(int preset) {
+int Panel::create(int preset, const std::function<void(proc::Graph&)>& tweak, const std::string& name) {
     EditorContext& ed = m_d.ed;
     commit();
     auto pg = std::make_unique<ProcGraphComponent>();
     pg->graph = procpreset::build(preset, ed.materials);
+    if (tweak) tweak(pg->graph);
     const proc::Geo geo = proc::cookGeo(pg->graph, pg->graph.output);
     EditMesh m = proc::facesOf(geo);
     if (m.faces.empty()) { m = EditMesh::box(glm::vec3(0.25f)); m.paint.clear(); }
@@ -846,6 +849,7 @@ int Panel::create(int preset) {
     const auto& presets = procpreset::list();
     e.name = preset >= 0 && preset < static_cast<int>(presets.size()) ? presets[static_cast<std::size_t>(preset)].name
                                                                        : "Procedural";
+    if (!name.empty()) e.name = name;
     e.id   = ed.entityCounter++;
     e.half = half;
     resolveBakes(e, *pg, geo, m);
@@ -871,7 +875,8 @@ int Panel::create(int preset) {
     m_node = -1;
     m_nodeOf = -1;
     ed.status = std::string("Made a procedural object: ") +
-                (preset >= 0 && preset < static_cast<int>(presets.size())
+                (!name.empty() ? name.c_str()
+                 : preset >= 0 && preset < static_cast<int>(presets.size())
                      ? presets[static_cast<std::size_t>(preset)].name : "Procedural") + ".";
     return id;
 }
@@ -2458,6 +2463,58 @@ bool Panel::prefabCombo(std::string& s, float width, const std::string& key) {
     return changed;
 }
 
+bool Panel::fileCombo(std::string& s, float width, const std::string& key) {
+    // What is kept is the path from the project's folder when the file is in
+    // it (proc::relativeFile), so the project can move.
+    namespace fs = std::filesystem;
+    const float em = ImGui::GetFontSize();
+    bool changed = false;
+    const std::string shown = s.empty() ? std::string("(pick an .svg)") : fs::path(s).filename().string();
+    ImGui::SetNextItemWidth(width);
+    const bool open = ImGui::BeginCombo("##v", shown.c_str(), ImGuiComboFlags_HeightLarge);
+    tell(key);
+    if (!s.empty()) ImGui::SetItemTooltip("%s", s.c_str());
+    if (open) {
+        const std::string dir = proc::projectDir() ? proc::projectDir()() : std::string();
+        std::vector<std::string> files;
+        std::error_code ec;
+        if (!dir.empty())
+            for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+                 !ec && it != fs::recursive_directory_iterator() && files.size() < 2000; it.increment(ec)) {
+                const std::string name = it->path().filename().string();
+                if (it->is_directory(ec)) {
+                    if (!name.empty() && (name[0] == '.' || name == "build" || name == "export")) it.disable_recursion_pending();
+                    continue;
+                }
+                std::string ext = it->path().extension().string();
+                for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+                if (ext == ".svg") files.push_back(proc::relativeFile(it->path().generic_string()));
+            }
+        std::sort(files.begin(), files.end());
+        if (files.empty()) ui::hint(dir.empty() ? "No project open: Browse... for a file."
+                                                : "No .svg in this project yet -- Browse..., or\ntrace a picture in the Image editor.");
+        for (const std::string& f : files) {
+            const bool pick = ImGui::Selectable(f.c_str(), f == s, 0, ImVec2(0.0f, em * 1.5f));
+            tell(key + ":" + f);
+            if (pick) {
+                s = f;
+                changed = true;
+            }
+        }
+        ImGui::Separator();
+        const bool browse = ImGui::Selectable("Browse...", false, 0, ImVec2(0.0f, em * 1.5f));
+        tell(key + ":browse");
+        ImGui::EndCombo();
+        std::string out;
+        const std::string from = !s.empty() ? fs::path(proc::resolveFile(s)).parent_path().generic_string() : dir;
+        if (browse && ed::pickFile(out, from, "SVG drawings", "*.svg")) {
+            s = proc::relativeFile(out);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 bool Panel::drawProps(proc::Node& n, const proc::Graph& g, std::string& promote) {
     const float em     = ImGui::GetFontSize();
     const float labelW = em * 8.5f;
@@ -2808,6 +2865,8 @@ bool Panel::drawProps(proc::Node& n, const proc::Graph& g, std::string& promote)
                     changed |= materialCombo(s, rest, pr.key);
                 } else if (pr.key == "prefab") {
                     changed |= prefabCombo(s, rest, pr.key);
+                } else if (pr.key == "file") {
+                    changed |= fileCombo(s, rest, pr.key);
                 } else {
                     char buf[256];
                     std::snprintf(buf, sizeof buf, "%s", s.c_str());

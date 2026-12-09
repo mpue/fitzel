@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iterator>
 #include <unordered_set>
@@ -317,6 +318,28 @@ void Graph::load(const nlohmann::json& j) {
 PrefabMeshFn& prefabMesh() {
     static PrefabMeshFn fn;
     return fn;
+}
+
+ProjectDirFn& projectDir() {
+    static ProjectDirFn fn;
+    return fn;
+}
+
+std::string resolveFile(const std::string& file) {
+    const std::filesystem::path p(file);
+    if (file.empty() || p.is_absolute() || !projectDir()) return file;
+    const std::string dir = projectDir()();
+    return dir.empty() ? file : (std::filesystem::path(dir) / p).generic_string();
+}
+
+std::string relativeFile(const std::string& path) {
+    namespace fs = std::filesystem;
+    const std::string dir = projectDir() ? projectDir()() : std::string();
+    if (dir.empty() || path.empty()) return fs::path(path).generic_string();
+    const fs::path rel = fs::path(path).lexically_normal().lexically_relative(fs::path(dir).lexically_normal());
+    const std::string r = rel.generic_string();
+    if (r.empty() || r == "." || r.rfind("..", 0) == 0) return fs::path(path).generic_string();
+    return r;
 }
 
 void mergeIntoOutput(Graph& g, int id) {

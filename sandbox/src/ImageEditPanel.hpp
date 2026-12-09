@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <utility>
@@ -11,6 +12,7 @@
 
 #include "ImageDoc.hpp"
 #include "ImageMaterial.hpp"
+#include "ImageTrace.hpp"
 #include "fitzel/rhi/Types.hpp"
 
 namespace comfy { struct Job; struct Workflow; }
@@ -130,6 +132,20 @@ public:
     // Image > Build material from layers, on the current picture.
     void startMaterial() { if (View* v = cur()) openMaterial(*v); }
     bool materialOpen() const { return m_pane == Pane::Material; }
+    // Image > Trace to SVG, on the current picture: its outlines drawn over it
+    // while the dialog is open, traced again on a worker as the settings move.
+    void startTrace() { if (View* v = cur()) openTrace(*v); }
+    bool traceOpen() const { return m_pane == Pane::Trace; }
+    void setTrace(const imgtrace::Options& o) { m_trace = o; updateTrace(); }
+    // The outlines for the settings as they are now (waits for the worker).
+    const imgtrace::Result& traceResult();
+    // Write them as an SVG drawing; with `extrude`, hand the file to extrudeSvg
+    // after. Closes the dialog when it worked.
+    bool saveTrace(const std::string& path, bool extrude);
+    // Trace to SVG's "Save and extrude": a procedural object in the scene that
+    // reads the drawing (main: the Extruded SVG preset, the Procedural window
+    // shown). Returns what the status line says. Unset: no such button.
+    std::function<std::string(const std::string& svgPath)> extrudeSvg;
     void selectPicture(int i) { if (i >= 0 && i < int(m_views.size())) { m_cur = i; m_selectTab = i; } }
 
     // The "New image from prompt" window (ImagePrompt.cpp).
@@ -171,7 +187,7 @@ private:
         std::string                assetDir;
     };
     enum class Pane { None, Filter, Curves, Resize, Canvas, New, Modify, Fill, Stroke, Style, ColorRange, SaveAsset, NormalMap,
-                      Material };
+                      Material, Trace };
 
     View* cur() { return m_cur >= 0 && m_cur < int(m_views.size()) ? m_views[std::size_t(m_cur)].get() : nullptr; }
     std::string projectDir() const;
@@ -220,6 +236,13 @@ private:
     void openMaterial(View& v);
     void materialDialog(View& v, bool& ok, bool& cancel, bool enter, bool esc);
     bool buildMaterial(View& v);
+    // Trace to SVG: the picture as it looked when the dialog opened, traced.
+    void openTrace(View& v);
+    void updateTrace();
+    void pollTrace();
+    void endTrace();
+    void traceDialog(View& v, bool& close);
+    bool traceSaveDialog(View& v, bool extrude);
     void revert(View& v);
     void requestClose(int index);
     void closeView(int index);
@@ -404,6 +427,15 @@ private:
     int         m_nmW = 0, m_nmH = 0;
     img::NormalMapOptions m_nm;
     float       m_matHeight = 6.0f;           // Build material: a Height layer's strength as a normal map
+    // Trace to SVG: the tab (View::id), the picture it reads, how, what came out;
+    // the worker after the picture, so it is waited for before that goes.
+    int         m_traceView = -1;
+    img::Pixels m_traceSrc;
+    int         m_traceW = 0, m_traceH = 0;
+    imgtrace::Options m_trace;
+    imgtrace::Result  m_traceRes;
+    std::future<imgtrace::Result> m_traceJob;
+    bool        m_traceAgain = false;         // the settings moved while the worker was busy
     // Curves: points per channel (0 = RGB, then R, G, B), the one picked, the histogram.
     std::vector<std::pair<float, float>> m_curve[4];
     int         m_curveCh = 0, m_curveSel = -1, m_curveDrag = -1;

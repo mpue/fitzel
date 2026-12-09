@@ -780,6 +780,164 @@ int block(proc::Graph& g, double x, double z, double h, const glm::vec3& at = gl
     return node(g, "extrude", {{"faces", 0}, {"distance", h}}, {r});
 }
 
+// --- SVG drawings ----------------------------------------------------------------------
+
+std::string writeSvg(const std::string& name, const std::string& text) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "proccheck_svg";
+    fs::create_directories(dir);
+    const fs::path p = dir / name;
+    std::ofstream(p, std::ios::binary) << text;
+    return p.generic_string();
+}
+
+// The SVG node on its own and with Extrude after it: filled with its holes by
+// either fill rule, scaled to its width, laid flat or stood up the right way
+// round, lines where nothing is filled, relative names under the project.
+void svgDrawings() {
+    std::printf("SVG drawings\n");
+    const double pi = 3.14159265358979;
+    auto filledArea = [](const EditMesh& m) {
+        double a = 0.0;
+        for (const auto& f : m.faces)
+            for (std::size_t i = 1; i + 1 < f.size(); ++i)
+                a += 0.5 * glm::length(glm::cross(glm::dvec3(m.verts[std::size_t(f[i])] - m.verts[std::size_t(f[0])]),
+                                                  glm::dvec3(m.verts[std::size_t(f[i + 1])] - m.verts[std::size_t(f[0])])));
+        return a;
+    };
+    auto bounds = [](const EditMesh& m, glm::vec3& mn, glm::vec3& mx) {
+        mn = glm::vec3(1e30f);
+        mx = glm::vec3(-1e30f);
+        for (const glm::vec3& v : m.verts) { mn = glm::min(mn, v); mx = glm::max(mx, v); }
+    };
+    // A 100 x 50 plate with a round hole of radius 10, drawn as one path.
+    const std::string plate = writeSvg("plate.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 50\"><path fill-rule=\"evenodd\" "
+        "d=\"M0 0 H100 V50 H0 Z M40 25 A10 10 0 1 0 60 25 A10 10 0 1 0 40 25 Z\"/></svg>");
+    {
+        proc::Graph g;
+        const int d = node(g, "svg", {{"file", plate}, {"width", 10.0}, {"filled", true}});
+        g.output = d;
+        const EditMesh flat = cookOut(g);
+        const double want = 50.0 - pi;   // 10 x 5 m, a hole of 1 m radius
+        check(std::fabs(filledArea(flat) - want) < 0.005 * want, "plate: filled with its hole (10 x 5 m less a 1 m circle)",
+              num(filledArea(flat)) + " m2, want " + num(want));
+        glm::vec3 mn, mx;
+        bounds(flat, mn, mx);
+        check(std::fabs(mx.x - mn.x - 10.0f) < 1e-3f && std::fabs(mx.z - mn.z - 5.0f) < 1e-3f && mx.y - mn.y < 1e-5f &&
+                  std::fabs(mx.x + mn.x) < 1e-3f, "plate: 10 m wide, flat, centred",
+              num(mx.x - mn.x) + " x " + num(mx.z - mn.z));
+        bool up = true;
+        for (const auto& f : flat.faces) {
+            const glm::vec3 n = glm::cross(flat.verts[std::size_t(f[1])] - flat.verts[std::size_t(f[0])],
+                                           flat.verts[std::size_t(f[2])] - flat.verts[std::size_t(f[0])]);
+            up = up && n.y > 0.0f;
+        }
+        check(up, "plate: every face looks up");
+        g.output = node(g, "extrude", {{"faces", 0}, {"distance", 0.5}}, {d});
+        const EditMesh solidPlate = cookOut(g);
+        check(closedOutward(solidPlate) && std::fabs(volume(solidPlate) - 0.5 * want) < 0.005 * want,
+              "plate extruded 0.5 m: a closed solid, the hole through it", topoText(solidPlate));
+    }
+    {
+        // Two circles wound the same way: nonzero fills the whole disc, even-odd a ring.
+        const char* rings = "M0 50 A50 50 0 1 0 100 50 A50 50 0 1 0 0 50 Z M30 50 A20 20 0 1 0 70 50 A20 20 0 1 0 30 50 Z";
+        const std::string nz = writeSvg("nonzero.svg", std::string("<svg viewBox=\"0 0 100 100\"><path d=\"") + rings + "\"/></svg>");
+        const std::string eo = writeSvg("evenodd.svg", std::string("<svg viewBox=\"0 0 100 100\"><path fill-rule=\"evenodd\" d=\"") +
+                                                           rings + "\"/></svg>");
+        proc::Graph g;
+        g.output = node(g, "svg", {{"file", nz}, {"width", 10.0}, {"filled", true}});
+        const double disc = cookOut(g).faces.empty() ? 0.0 : filledArea(cookOut(g));
+        proc::Graph h;
+        h.output = node(h, "svg", {{"file", eo}, {"width", 10.0}, {"filled", true}});
+        const double ring = filledArea(cookOut(h));
+        check(std::fabs(disc - pi * 25.0) < 0.01 * pi * 25.0, "nonzero: the same-way inner circle fills nothing new",
+              num(disc) + " m2, want " + num(pi * 25.0));
+        check(std::fabs(ring - pi * 21.0) < 0.01 * pi * 21.0, "even-odd: the inner circle is a hole",
+              num(ring) + " m2, want " + num(pi * 21.0));
+    }
+    {
+        // Packed arc flags ("1050" is large 1, sweep 0, x 50) and an implicit second arc.
+        const std::string c = writeSvg("circle.svg", "<svg viewBox=\"0 0 50 50\"><path d=\"M0 25a25 25 0 1050 0 25 25 0 10-50 0z\"/></svg>");
+        proc::Graph g;
+        g.output = node(g, "svg", {{"file", c}, {"width", 10.0}, {"filled", true}});
+        const double a = filledArea(cookOut(g));
+        check(std::fabs(a - pi * 25.0) < 0.01 * pi * 25.0, "a circle of two packed arcs", num(a) + " m2");
+    }
+    {
+        // Upright: a triangle with its point at the top of the page.
+        const std::string tri = writeSvg("triangle.svg", "<svg viewBox=\"0 0 100 100\"><polygon points=\"50,0 100,100 0,100\"/></svg>");
+        for (int axis = 0; axis < 3; ++axis) {
+            proc::Graph g;
+            g.output = node(g, "svg", {{"file", tri}, {"width", 10.0}, {"filled", true}, {"axis", axis}});
+            const EditMesh m = cookOut(g);
+            // The point: where the drawing's top is (+Y standing, -Z lying).
+            glm::vec3 apex(0.0f);
+            float best = -1e30f;
+            for (const glm::vec3& v : m.verts) {
+                const float h = axis == 1 ? -v.z : v.y;
+                if (h > best) { best = h; apex = v; }
+            }
+            const float across = axis == 0 ? apex.z : apex.x;
+            glm::vec3 mn, mx;
+            bounds(m, mn, mx);
+            const float thin = axis == 0 ? mx.x - mn.x : axis == 1 ? mx.y - mn.y : mx.z - mn.z;
+            const glm::vec3 n = m.faces.empty() ? glm::vec3(0.0f)
+                                : glm::cross(m.verts[std::size_t(m.faces[0][1])] - m.verts[std::size_t(m.faces[0][0])],
+                                             m.verts[std::size_t(m.faces[0][2])] - m.verts[std::size_t(m.faces[0][0])]);
+            const char* names[] = {"X", "Y", "Z"};
+            check(std::fabs(across) < 1e-3f && thin < 1e-5f && n[axis] > 0.0f,
+                  std::string("triangle facing ") + names[axis] + ": point up the page, facing that way",
+                  "apex " + num(apex.x) + " " + num(apex.y) + " " + num(apex.z));
+        }
+    }
+    {
+        // Lines: a stroked path in a moved group, its style from a sheet; a
+        // rounded rectangle and a copy of it through <use>.
+        const std::string mixed = writeSvg("mixed.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 200 100\">"
+            "<style>/* lines */ .ln { fill: none; stroke: #000 }</style>"
+            "<g transform=\"translate(100,0)\"><path class=\"ln\" d=\"M0 10 L50 10 L50 60\"/></g>"
+            "<rect id=\"r\" x=\"0\" y=\"0\" width=\"80\" height=\"40\" rx=\"10\"/>"
+            "<use xlink:href=\"#r\" x=\"0\" y=\"50\"/></svg>");
+        proc::Graph g;
+        g.output = node(g, "svg", {{"file", mixed}, {"width", 15.0}, {"detail", 4}});
+        const proc::Geo lines = cookG(g);
+        int open = 0, closed = 0;
+        for (const proc::Curve& c : lines.curves) (c.closed ? closed : open) += 1;
+        check(lines.mesh.faces.empty() && open == 1 && closed == 2, "unfilled: two closed outlines, one open line",
+              std::to_string(closed) + " closed, " + std::to_string(open) + " open");
+        // The drawing spans x 0..150, y 0..90 in its units: 15 m over 150 is 0.1 m a unit.
+        bool moved = false;
+        for (const proc::Curve& c : lines.curves)
+            if (!c.closed && !c.pts.empty())
+                moved = glm::length(c.pts.front() - glm::vec3(2.5f, 0.0f, -3.5f)) < 1e-3f;
+        check(moved, "the group's transform moves its line, the sheet keeps it unfilled");
+        proc::Graph f;
+        f.output = node(f, "svg", {{"file", mixed}, {"width", 15.0}, {"filled", true}});
+        const proc::Geo filled = cookG(f);
+        const double r = 1.0, want = 2.0 * (8.0 * 4.0 - (4.0 - pi) * r * r);   // two 8 x 4 m with 1 m corners
+        check(filled.curves.size() == 1 && std::fabs(filledArea(filled.mesh) - want) < 0.01 * want,
+              "filled: both rounded rectangles faces, the stroke still a line",
+              num(filledArea(filled.mesh)) + " m2, want " + num(want) + ", " + std::to_string(filled.curves.size()) + " lines");
+    }
+    {
+        // A name without a folder is the project's; a file that is not there says so.
+        namespace fs = std::filesystem;
+        proc::projectDir() = [] { return (fs::temp_directory_path() / "proccheck_svg").generic_string(); };
+        proc::Graph g;
+        g.output = node(g, "svg", {{"file", "plate.svg"}, {"filled", true}});
+        check(!cookOut(g).faces.empty(), "a name is read from the project's folder");
+        check(proc::relativeFile(plate) == "plate.svg", "...and a file in it is kept by that name", proc::relativeFile(plate));
+        proc::Graph m;
+        m.output = node(m, "svg", {{"file", "nowhere.svg"}});
+        proc::CookInfo info;
+        proc::cookGeo(m, m.output, &info);
+        check(info.errors.count(m.output) == 1, "a missing file is an error on the node");
+        proc::projectDir() = nullptr;
+    }
+}
+
 void architecture() {
     std::printf("Buildings and bridges\n");
     const double pi = 3.14159265358979;
@@ -2253,6 +2411,7 @@ int main(int argc, char** argv) {
     furniture();
     interiors();
     rocks();
+    svgDrawings();
     rules();
     roundTrip();
     parameters();

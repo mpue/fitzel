@@ -20,6 +20,8 @@
 #include <stb_image_write.h>
 
 #include "../src/ImageDoc.hpp"
+#include "../src/ImageTrace.hpp"
+#include "../src/Svg.hpp"
 
 #if FITZEL_AVIF
 #include <avif/avif.h>   // files laid out by the AVIF test below (rotation, mirror, crop)
@@ -883,6 +885,140 @@ int main(int argc, char** argv) {
     std::printf("[imagecheck] built without AVIF -- skipped\n");
     CHECK(!isImageFile("x.avif"), "without libavif .avif is not offered");
 #endif
+
+    // --- Trace to SVG: outlines where they are, corners kept, holes as holes --------------
+    {
+        auto loopArea = [](const svg::Subpath& sp) {
+            const std::vector<glm::dvec2> p = svg::flatten(sp, 0.02);
+            double a = 0.0;
+            for (std::size_t i = 0; i < p.size(); ++i) {
+                const glm::dvec2 &u = p[i], &v = p[(i + 1) % p.size()];
+                a += u.x * v.y - v.x * u.y;
+            }
+            return 0.5 * a;
+        };
+        // A black plate 120 x 90 with a round hole of radius 25, on white, hard-edged.
+        const int W = 200, H = 150;
+        Pixels px(std::size_t(W) * H * 4, 255);
+        for (int y = 30; y < 120; ++y)
+            for (int x = 40; x < 160; ++x) {
+                const double dx = x + 0.5 - 100.0, dy = y + 0.5 - 75.0;
+                if (dx * dx + dy * dy < 625.0) continue;
+                std::uint8_t* q = &px[(std::size_t(y) * W + x) * 4];
+                q[0] = q[1] = q[2] = 0;
+            }
+        // Two specks of 2 x 2 pixels.
+        for (int y = 5; y < 7; ++y)
+            for (int x = 5; x < 7; ++x) {
+                px[(std::size_t(y) * W + x) * 4 + 0] = 0;
+                px[(std::size_t(y) * W + x) * 4 + 1] = 0;
+                px[(std::size_t(y) * W + x) * 4 + 2] = 0;
+                px[(std::size_t(y + 130) * W + x + 180) * 4 + 0] = 0;
+                px[(std::size_t(y + 130) * W + x + 180) * 4 + 1] = 0;
+                px[(std::size_t(y + 130) * W + x + 180) * 4 + 2] = 0;
+            }
+        imgtrace::Options o;
+        const auto t0 = std::chrono::steady_clock::now();
+        const imgtrace::Result r = imgtrace::trace(px.data(), W, H, o);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(r.outlines == 2 && r.drawing.shapes.size() == 1 && r.drawing.shapes[0].evenOdd,
+              "plate with a hole: two outlines, one even-odd shape, specks gone (%d)", r.outlines);
+        if (r.outlines == 2) {
+            const auto& subs = r.drawing.shapes[0].subs;
+            const double a0 = std::fabs(loopArea(subs[0])), a1 = std::fabs(loopArea(subs[1]));
+            const svg::Subpath& outer = a0 > a1 ? subs[0] : subs[1];
+            const svg::Subpath& hole  = a0 > a1 ? subs[1] : subs[0];
+            const double filled = std::max(a0, a1) - std::min(a0, a1);
+            // What was drawn: 120 x 90 less a circle of 25 (the pixels' staircase is
+            // half a pixel either side of it).
+            const double want = 120.0 * 90.0 - 3.14159265358979 * 625.0;
+            CHECK(std::fabs(filled - want) < 0.006 * want, "the outlines enclose the plate less its hole (%.1f of %.1f px2)",
+                  filled, want);
+            bool straight = outer.segs.size() == 4;
+            double cornerOff = 0.0;
+            const glm::dvec2 wantCorner[4] = {{40, 30}, {160, 30}, {160, 120}, {40, 120}};
+            for (const svg::Seg& s : outer.segs) {
+                straight = straight && !s.cubic;
+                double nearest = 1e9;
+                for (const glm::dvec2& c : wantCorner) nearest = std::min(nearest, glm::length(s.to - c));
+                cornerOff = std::max(cornerOff, nearest);
+            }
+            CHECK(straight && cornerOff < 0.01, "the plate's outline is four straight sides, square corners (%zu pieces, off %.3f px)",
+                  outer.segs.size(), cornerOff);
+            double worst = 0.0;
+            for (const glm::dvec2& p : svg::flatten(hole, 0.02))
+                worst = std::max(worst, std::fabs(glm::length(p - glm::dvec2(100.0, 75.0)) - 25.0));
+            CHECK(worst < 0.75 && hole.segs.size() <= 16, "the hole is a circle of radius 25 (off by %.2f px at most, %zu curves)",
+                  worst, hole.segs.size());
+        }
+        std::printf("[imagecheck] trace %dx%d: %.1f ms, %d outlines, %d pieces\n", W, H, ms, r.outlines, r.pieces);
+        imgtrace::Options keep = o;
+        keep.speckle = 0.0f;
+        CHECK(imgtrace::trace(px.data(), W, H, keep).outlines == 4, "with Ignore specks at 0 the specks are outlines too");
+        // The same picture inverted, read as light on dark.
+        Pixels inv = px;
+        for (std::size_t i = 0; i < inv.size(); i += 4)
+            for (int c = 0; c < 3; ++c) inv[i + std::size_t(c)] = std::uint8_t(255 - inv[i + std::size_t(c)]);
+        imgtrace::Options light = o;
+        light.source = imgtrace::Source::Light;
+        CHECK(imgtrace::trace(inv.data(), W, H, light).outlines == 2, "white on black, traced as Light: the same two");
+
+        // An anti-aliased disc on transparency: the edge lands a fraction of a pixel in, where it is.
+        const int S = 128;
+        const double cx = 64.7, cy = 64.2, rad = 30.3;
+        Pixels disc(std::size_t(S) * S * 4, 0);
+        for (int y = 0; y < S; ++y)
+            for (int x = 0; x < S; ++x) {
+                int in = 0;
+                for (int sy = 0; sy < 8; ++sy)
+                    for (int sx = 0; sx < 8; ++sx) {
+                        const double dx = x + (sx + 0.5) / 8.0 - cx, dy = y + (sy + 0.5) / 8.0 - cy;
+                        in += dx * dx + dy * dy < rad * rad;
+                    }
+                disc[(std::size_t(y) * S + x) * 4 + 3] = std::uint8_t(std::lround(in * 255.0 / 64.0));
+            }
+        imgtrace::Options alpha;
+        alpha.source = imgtrace::Source::Alpha;
+        alpha.smooth = 0.2f;   // follow it closely: the point here is where the outline is
+        const imgtrace::Result d = imgtrace::trace(disc.data(), S, S, alpha);
+        double worstR = 0.0;
+        if (d.outlines == 1)
+            for (const glm::dvec2& p : svg::flatten(d.drawing.shapes[0].subs[0], 0.02))
+                worstR = std::max(worstR, std::fabs(glm::length(p - glm::dvec2(cx, cy)) - rad));
+        CHECK(d.outlines == 1 && worstR < 0.25, "an anti-aliased disc: one outline, its radius to a quarter pixel (off %.3f)", worstR);
+
+        // What is written reads back the same.
+        const std::string text = svg::write(r.drawing);
+        svg::Drawing back;
+        std::string err;
+        CHECK(svg::parse(text, back, err) && back.shapes.size() == 1 && back.shapes[0].evenOdd &&
+                  back.shapes[0].subs.size() == r.drawing.shapes[0].subs.size() && back.size == r.drawing.size,
+              "the SVG reads back: one even-odd shape, its outlines, its canvas (%s)", err.c_str());
+        if (back.shapes.size() == 1 && r.outlines == 2) {
+            double da = 0.0;
+            for (std::size_t i = 0; i < 2; ++i)
+                da = std::max(da, std::fabs(loopArea(back.shapes[0].subs[i]) - loopArea(r.drawing.shapes[0].subs[i])));
+            CHECK(da < 1.0, "...with the same areas (off %.3f px2)", da);
+        }
+        CHECK(svg::save((out / "traced.svg").string(), r.drawing, err), "save the SVG: %s", err.c_str());
+
+        // Something big: 2048^2 of rings, for the time it takes.
+        const int B = 2048;
+        Pixels big(std::size_t(B) * B * 4, 255);
+        for (int y = 0; y < B; ++y)
+            for (int x = 0; x < B; ++x) {
+                const double dx = (x % 256) - 128.0, dy = (y % 256) - 128.0, rr = std::sqrt(dx * dx + dy * dy);
+                if (rr < 100.0 && rr > 60.0) {
+                    std::uint8_t* q = &big[(std::size_t(y) * B + x) * 4];
+                    q[0] = q[1] = q[2] = 0;
+                }
+            }
+        const auto t1 = std::chrono::steady_clock::now();
+        const imgtrace::Result bigR = imgtrace::trace(big.data(), B, B, o);
+        const double bms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        std::printf("[imagecheck] trace 2048^2, 64 rings: %.0f ms, %d outlines, %d pieces\n", bms, bigR.outlines, bigR.pieces);
+        CHECK(bigR.outlines == 128, "64 rings: 128 outlines (%d)", bigR.outlines);
+    }
 
     std::printf(g_fail ? "[imagecheck] %d FAILED\n" : "[imagecheck] all passed\n", g_fail);
     return g_fail ? 1 : 0;

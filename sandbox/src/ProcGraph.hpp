@@ -352,6 +352,17 @@ void mergeIntoOutput(Graph& g, int id);
 using PrefabMeshFn = std::function<bool(const std::string& name, EditMesh& out)>;
 PrefabMeshFn& prefabMesh();
 
+// The folder a node's file is read from when its setting is not a full path
+// (the SVG node's drawing): the open project's. The editor sets this; unset, a
+// name is read as it stands, from the working directory.
+using ProjectDirFn = std::function<std::string()>;
+ProjectDirFn& projectDir();
+// `file` as a path to open: a full path as it is, else under projectDir().
+std::string resolveFile(const std::string& file);
+// The other way: a file inside the project as its path from there (what a
+// node keeps, so the project can move), anything else as it is.
+std::string relativeFile(const std::string& path);
+
 // --- Expressions ------------------------------------------------------------------
 // A formula over numbers, the graph's parameters and the other nodes' settings,
 // in the shape Houdini's expressions have:

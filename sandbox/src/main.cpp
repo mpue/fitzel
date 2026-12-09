@@ -5901,6 +5901,29 @@ static int appMain(int argc, char** argv) {
         proc::prefabMesh() = [&](const std::string& name, EditMesh& out) {
             return procPanel.realizePrefab(name, out);
         };
+        // The SVG node reads a drawing named from the project's folder.
+        proc::projectDir() = [&]() {
+            return currentProject.empty() ? std::string()
+                                          : std::filesystem::path(currentProject).parent_path().generic_string();
+        };
+        // The Image editor's Trace to SVG > Save and extrude: the drawing as an
+        // Extruded SVG in the scene, the Procedural window up on it.
+        imageEditor.extrudeSvg = [&](const std::string& svgPath) {
+            const auto& presets = procpreset::list();
+            int preset = -1;
+            for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+                if (std::string(presets[static_cast<std::size_t>(i)].name) == "Extruded SVG") preset = i;
+            if (preset < 0) return std::string("There is no Extruded SVG preset.");
+            const std::string file = proc::relativeFile(svgPath);
+            const std::string name = std::filesystem::path(svgPath).stem().string();
+            procPanel.create(preset, [&](proc::Graph& g) {
+                for (auto& n : g.nodes)
+                    if (std::string(n->typeId()) == "svg") readProps(nlohmann::json{{"file", file}}, n->props(), n.get());
+            }, name);
+            showProcedural = true;
+            return "Made " + name + " from " + file + ": the drawing filled, then pulled up (Extrude). "
+                   "Bake to mesh in the Procedural window keeps the mesh alone.";
+        };
 #endif
         townTraffic.models     = &models;
         townTraffic.meshCache  = &meshCache;
@@ -16771,11 +16794,12 @@ static int appMain(int argc, char** argv) {
                     std::fflush(stdout);
                 }
             }
-            // FITZEL_PROC="<preset>[|pick=<node>]" ('_' in the preset's name for
-            // a space) makes an object from the Procedural window's preset of
-            // that name once the scene has loaded, opens the window on it and
-            // picks the node of that name (else the output) -- so a screenshot
-            // shows its curves, and the handles of their points, in the scene.
+            // FITZEL_PROC="<preset>[|pick=<node>][|file=<drawing.svg>]" ('_' in the
+            // preset's name for a space) makes an object from the Procedural
+            // window's preset of that name once the scene has loaded, opens the
+            // window on it and picks the node of that name (else the output) --
+            // so a screenshot shows its curves, and the handles of their points,
+            // in the scene. file= is what its SVG nodes read (Extruded_SVG).
             {
                 static int procEnvWait = 0;
                 static int procPickAt  = -1;
@@ -16783,7 +16807,11 @@ static int appMain(int argc, char** argv) {
                 if (procEnvWait >= 0 && !sceneLoad.active && ++procEnvWait > 20) {
                     procEnvWait = -1;
                     if (const char* spec = std::getenv("FITZEL_PROC")) {
-                        std::string name = spec;
+                        std::string name = spec, procFile;
+                        if (const std::size_t bar = name.find("|file="); bar != std::string::npos) {
+                            procFile = name.substr(bar + 6);
+                            name.resize(bar);
+                        }
                         if (const std::size_t bar = name.find("|pick="); bar != std::string::npos) {
                             procPick = name.substr(bar + 6);
                             name.resize(bar);
@@ -16795,7 +16823,15 @@ static int appMain(int argc, char** argv) {
                             if (presets[k].name == name) preset = static_cast<int>(k);
                         glm::vec3 at(0.0f);
                         if (preset >= 0) {
-                            if (const Entity* made = document.find(procPanel.create(preset))) at = made->center;
+                            const auto setFile = [&](proc::Graph& g) {
+                                for (auto& n : g.nodes)
+                                    if (std::string(n->typeId()) == "svg")
+                                        readProps(nlohmann::json{{"file", procFile}}, n->props(), n.get());
+                            };
+                            const int made = procFile.empty() ? procPanel.create(preset)
+                                                              : procPanel.create(preset, setFile,
+                                                                    std::filesystem::path(procFile).stem().string());
+                            if (const Entity* e = document.find(made)) at = e->center;
                             showProcedural = true;
                             procPickAt = 5;   // the window shows the object first, then the pick
                         }

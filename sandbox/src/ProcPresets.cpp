@@ -822,6 +822,22 @@ proc::Graph rockPile() {
     return std::move(b.g);
 }
 
+// A drawing made a solid: an SVG filled, then pulled up. The Image editor's
+// Trace to SVG ends here when asked to; the file is the SVG node's to pick.
+proc::Graph extrudedSvg() {
+    using proc::ParmType;
+    Builder b;
+    const int drawing = b.node("svg", "drawing", {{"width", 10.0}, {"filled", true}});
+    b.g.output = b.node("extrude", "depth", {{"faces", 0}, {"distance", 1.0}}, {drawing});
+    b.parm(ParmType::Float, "width", "Width", "Shape", 10.0f, 0.01f, 1000.0f, 0.5f).tip =
+        "How wide the drawing is, in metres";
+    b.parm(ParmType::Float, "depth", "Depth", "Shape", 1.0f, 0.001f, 1000.0f, 0.1f).tip =
+        "How far it is pulled out of the drawing";
+    b.follow("drawing", "width", "width");
+    b.follow("depth", "distance", "depth");
+    return std::move(b.g);
+}
+
 proc::Graph empty() {
     Builder b;
     b.g.output = b.node("box", "box");
@@ -865,6 +881,9 @@ const std::vector<Preset>& list() {
                     "and painted by Rock texture -- lichen on top, dirt in the hollows."},
         {"Rock pile", "Stones strewn over a patch, each its own shape: copied out first,\n"
                       "then lumped and split piece by piece, sandstone on shared maps."},
+        {"Extruded SVG", "A vector drawing filled and pulled up into a solid: SVG, then\n"
+                         "Extrude. Pick the .svg in the SVG node -- or trace a picture in\n"
+                         "the Image editor (Image > Trace to SVG)."},
         {"Empty", "One box, ready for your own graph."},
     };
     return l;
@@ -889,6 +908,7 @@ proc::Graph build(int i, std::vector<MaterialDef>& materials) {
         case 14: return furnishedTownHouse(materials);
         case 15: return boulder();
         case 16: return rockPile();
+        case 17: return extrudedSvg();
         default: return empty();
     }
 }

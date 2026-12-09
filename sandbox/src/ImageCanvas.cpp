@@ -974,6 +974,19 @@ void ImageEditor::drawOverlay(View& v, ImDrawList* dl, ImVec2 origin, ImVec2 mi,
         }
     }
 
+    // Trace to SVG: the outlines the drawing will have, orange on a white rim so
+    // they show on dark and light alike.
+    if (m_pane == Pane::Trace && m_traceView == v.id) {
+        std::vector<ImVec2> pts;
+        for (const std::vector<glm::vec2>& loop : m_traceRes.preview) {
+            pts.clear();
+            for (const glm::vec2& p : loop) pts.push_back(S(ImVec2(p.x, p.y)));
+            if (pts.size() < 2) continue;
+            dl->AddPolyline(pts.data(), int(pts.size()), IM_COL32(255, 255, 255, 220), ImDrawFlags_Closed, 3.5f);
+            dl->AddPolyline(pts.data(), int(pts.size()), IM_COL32(255, 110, 20, 255), ImDrawFlags_Closed, 1.5f);
+        }
+    }
+
     // What the gesture in progress will make.
     if (m_anchorOn) {
         const bool box = m_tool == Tool::Select || (m_tool == Tool::Shape && m_shape != 0);

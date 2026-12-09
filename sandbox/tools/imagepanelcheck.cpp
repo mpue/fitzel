@@ -19,7 +19,7 @@
 //                   [--filter n] [--curves] [--transform] [--zoom z] [--frames n] [--interact]
 //                   [--prompt] [--comfy http://host:8188 [--start "systemctl start comfyui"]]
 //                   [--save-asset --project some/dir/game.fitzel] [--normal-map --project ...]
-//                   [--material --project ...]
+//                   [--material --project ...] [--trace [--open picture] [--trace-out drawing.svg]]
 //
 // --save-asset: File > Save in assets into that project (it need not exist
 // beyond its folder): a new picture lands in textures/, one of the same name
@@ -31,6 +31,10 @@
 // asset database and material list: which layer is which map, the files and
 // their pixels, the material's maps and sliders, and a rebuild without the
 // Glow layer updating the same material. Left open.
+// --trace: Image > Trace to SVG on the picture (--open, else the painted one):
+// outlines found, Esc closes, Save and extrude writes the drawing (to
+// --trace-out, else the temp folder), hands it to the editor's hook and reads
+// back with the same outlines. Left open, the outline over the picture.
 
 #include <algorithm>
 #include <array>
@@ -123,7 +127,8 @@ int main(int argc, char** argv) {
     int w = 1500, h = 900, frames = 8, tool = int(imageui::Tool::Brush), filter = -1;
     float zoom = 0.0f;
     bool welcome = false, interact = false, curves = false, transform = false, style = false, range = false, mask = false;
-    bool prompt = false, saveAsset = false, normalMap = false, material = false;
+    bool prompt = false, saveAsset = false, normalMap = false, material = false, trace = false;
+    std::string traceOut;
     std::string comfyUrl, project;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -143,6 +148,8 @@ int main(int argc, char** argv) {
         else if (a == "--prompt") prompt = true;
         else if (a == "--save-asset") saveAsset = true;
         else if (a == "--normal-map") normalMap = true;
+        else if (a == "--trace") trace = true;
+        else if (a == "--trace-out" && i + 1 < argc) { trace = true; traceOut = argv[++i]; }
         else if (a == "--material") material = true;
         else if (a == "--project" && i + 1 < argc) project = argv[++i];
         else if (a == "--comfy" && i + 1 < argc) comfyUrl = argv[++i];
@@ -596,6 +603,45 @@ int main(int argc, char** argv) {
         ed.startMaterial();
         for (int i = 0; i < 4; ++i) frame();
         std::printf("[imagepanelcheck] material: %s\n", g_fail ? "FAILED" : "all passed");
+    } else if (trace) {
+        // Image > Trace to SVG on a picture (--open, else the painted one): the
+        // outline found, Esc, then Save and extrude through the editor's hook --
+        // and the dialog left open for the picture.
+        ImGuiIO& io = ImGui::GetIO();
+        auto press = [&](ImGuiKey k) { io.AddKeyEvent(k, true); frame(); io.AddKeyEvent(k, false); frame(); };
+        if (!openPath.empty()) {
+            if (!ed.open(openPath)) { std::printf("[imagepanelcheck] %s\n", status.c_str()); return 1; }
+        } else {
+            ed.newImage(900, 560, {1, 1, 1, 1});
+            paintScene(*ed.document());
+        }
+        for (int i = 0; i < 3; ++i) frame();
+        ed.startTrace();
+        for (int i = 0; i < 3; ++i) frame();
+        const imgtrace::Result& r = ed.traceResult();
+        CHECK(ed.traceOpen() && r.outlines > 0, "the dialog is open and found %d outlines (%d pieces)", r.outlines, r.pieces);
+        const int found = r.outlines;
+        press(ImGuiKey_Escape);
+        CHECK(!ed.traceOpen(), "Esc closes it");
+        std::string handed;
+        ed.extrudeSvg = [&](const std::string& path) { handed = path; return std::string("extruded ") + path; };
+        ed.startTrace();
+        for (int i = 0; i < 3; ++i) frame();
+        const std::string svgPath = !traceOut.empty() ? traceOut
+                                  : (std::filesystem::temp_directory_path() / "imagepanelcheck_trace.svg").generic_string();
+        CHECK(ed.saveTrace(svgPath, true) && handed == svgPath && !ed.traceOpen(), "Save and extrude wrote %s and handed it on (%s)",
+              svgPath.c_str(), status.c_str());
+        svg::Drawing back;
+        std::string err;
+        CHECK(svg::load(svgPath, back, err) && back.shapes.size() == 1 && int(back.shapes[0].subs.size()) == found,
+              "the file reads back with its %d outlines (%s)", found, err.c_str());
+        ed.startTrace();
+        const auto t0 = std::chrono::steady_clock::now();
+        ed.traceResult();   // the outline in the picture, not "tracing ..."
+        std::printf("[imagepanelcheck] traced %dx%d in %.0f ms\n", ed.document()->width(), ed.document()->height(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        for (int i = 0; i < frames; ++i) frame();
+        std::printf("[imagepanelcheck] trace: %s\n", g_fail ? "FAILED" : "all passed");
     } else if (normalMap) {
         if (project.empty()) { std::printf("[imagepanelcheck] --normal-map needs --project\n"); return 2; }
         const std::filesystem::path dir = std::filesystem::path(project).parent_path();

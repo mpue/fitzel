@@ -110,6 +110,10 @@ set(SANDBOX_RUNTIME_SOURCES
     src/ProcNodesRock.cpp
     src/ProcRockTex.cpp
     src/UvOps.cpp
+    # ...and the SVG node: a vector drawing's outlines as curves or filled
+    # faces (ProcNodesSvg.cpp), read by Svg.cpp, filled by PolyFill (below).
+    src/ProcNodesSvg.cpp
+    src/Svg.cpp
     # Where the forest stands (shared with ecology.glsl), and the procedural
     # trees streamed from it out to the horizon.
     src/Ecology.cpp
@@ -578,6 +582,8 @@ set(SANDBOX_EDITOR_SOURCES
     src/ImageFx.cpp
     src/ImagePsd.cpp
     src/ImageAvif.cpp
+    # ...and Image > Trace to SVG: the outlines of a picture as a drawing.
+    src/ImageTrace.cpp
     src/ImageEditPanel.cpp
     src/ImageCanvas.cpp
     src/ImageIcons.cpp
@@ -1199,6 +1205,7 @@ add_executable(proccheck tools/proccheck.cpp
                          src/ProcGraph.cpp src/ProcExpr.cpp src/ProcNodes.cpp src/ProcNodesBuild.cpp src/ProcNodesFurniture.cpp
                          src/ProcNodesInterior.cpp src/HouseGen.cpp
                          src/ProcNoise.cpp src/ProcNodesRock.cpp src/ProcRockTex.cpp src/UvOps.cpp
+                         src/ProcNodesSvg.cpp src/Svg.cpp src/PolyFill.cpp
                          src/ProcPresets.cpp
                          src/EditMeshModifiers.cpp src/MeshSimplify.cpp
                          src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
@@ -1215,6 +1222,7 @@ add_executable(procpanelcheck tools/procpanelcheck.cpp
                               src/ProcGraphPanel.cpp src/ProcGraphBakes.cpp src/ProcGraph.cpp src/ProcExpr.cpp src/ProcNodes.cpp src/ProcNodesBuild.cpp
                               src/ProcNodesFurniture.cpp src/ProcNodesInterior.cpp src/HouseGen.cpp
                               src/ProcNoise.cpp src/ProcNodesRock.cpp src/ProcRockTex.cpp src/UvOps.cpp
+                              src/ProcNodesSvg.cpp src/Svg.cpp src/PolyFill.cpp
                               src/ProcPresets.cpp src/Modifiers.cpp
                               src/EditMeshModifiers.cpp src/MeshSimplify.cpp
                               src/EditorContext.cpp src/SceneGraph.cpp src/Selection.cpp
@@ -1222,9 +1230,12 @@ add_executable(procpanelcheck tools/procpanelcheck.cpp
                               src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
                               src/SandboxMath.cpp src/CameraPath.cpp
                               src/Component.cpp src/Primitives.cpp
-                              src/PropertyMeta.cpp src/MultiShot.cpp)
+                              src/PropertyMeta.cpp src/MultiShot.cpp src/FolderDialog.cpp)
 target_link_libraries(procpanelcheck PRIVATE fitzel imgui stb_headers
                                              nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_link_libraries(procpanelcheck PRIVATE ole32 shell32)   # FolderDialog: the SVG node's Browse...
+endif()
 
 add_executable(modelcheck tools/modelcheck.cpp src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
                           src/SandboxMath.cpp src/CameraPath.cpp
@@ -1679,7 +1690,8 @@ target_link_libraries(holdposepanelcheck PRIVATE fitzel imgui cgltf_dep stb_head
 # imagecheck (sandbox/tools/imagecheck.cpp): the Image editor's core without a
 # window -- strokes, undo, blend modes, selections, transforms, filters, files, text.
 #   build/release/bin/imagecheck.exe [outDir]
-add_executable(imagecheck tools/imagecheck.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp)
+add_executable(imagecheck tools/imagecheck.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp
+                          src/ImageTrace.cpp src/Svg.cpp)
 target_link_libraries(imagecheck PRIVATE fitzel stb_headers fitzel_avif)
 
 # imagepanelcheck (sandbox/tools/imagepanelcheck.cpp): the Image editor window
@@ -1688,6 +1700,7 @@ target_link_libraries(imagecheck PRIVATE fitzel stb_headers fitzel_avif)
 #   cd build/release/bin && imagepanelcheck.exe out.png [--tool 3] [--filter 5] [--welcome]
 add_executable(imagepanelcheck tools/imagepanelcheck.cpp src/ImageEditPanel.cpp src/ImageCanvas.cpp
                                src/ImageIcons.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp
+                               src/ImageTrace.cpp src/Svg.cpp
                                src/ImagePrompt.cpp src/ComfyUi.cpp src/NetSocket.cpp
                                src/ImageMaterial.cpp src/MaterialBuild.cpp
                                src/FolderDialog.cpp src/UiStyle.cpp)
@@ -1988,6 +2001,7 @@ add_executable(decalcheck tools/decalcheck.cpp src/Decals.cpp src/Modifiers.cpp
                           src/ProcGraph.cpp src/ProcExpr.cpp src/ProcNodes.cpp src/ProcNodesBuild.cpp
                           src/ProcNodesFurniture.cpp src/ProcNodesInterior.cpp src/HouseGen.cpp
                           src/ProcNoise.cpp src/ProcNodesRock.cpp src/ProcRockTex.cpp src/UvOps.cpp
+                          src/ProcNodesSvg.cpp src/Svg.cpp src/PolyFill.cpp
                           src/EditMeshModifiers.cpp src/MeshSimplify.cpp src/SceneGraph.cpp
                           src/ModelLibrary.cpp src/EditMesh.cpp src/EditMeshTools.cpp src/EditMeshSweep.cpp
                           src/SandboxMath.cpp src/CameraPath.cpp src/Component.cpp src/Primitives.cpp

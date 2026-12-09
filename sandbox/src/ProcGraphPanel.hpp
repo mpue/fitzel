@@ -94,8 +94,9 @@ public:
 
     // A new procedural object made from preset `i` (procpreset::list()),
     // selected, as one undo step. Returns its id. The window's tiles call this;
-    // so does the harness.
-    int create(int preset);
+    // so does the harness -- and the Image editor's Trace to SVG, which sets
+    // the drawing's file through `tweak` and names the object after it.
+    int create(int preset, const std::function<void(proc::Graph&)>& tweak = {}, const std::string& name = {});
     // The same object WITHOUT putting it into the scene: cooked at the origin,
     // its maps baked into a material, ready to be copied. `tweak` sets the
     // preset's parameters first. For a generator that stands many copies of a
@@ -200,6 +201,8 @@ private:
     // The pickers a material and a prefab setting have, by name.
     bool materialCombo(std::string& s, float width, const std::string& key);
     bool prefabCombo(std::string& s, float width, const std::string& key);
+    // The SVG node's file: the project's .svg files, and Browse... for one elsewhere.
+    bool fileCombo(std::string& s, float width, const std::string& key);
     // One parameter's row of the panel (its widget by kind; a label is a
     // heading, a separator a line). True when its value changed.
     bool parmWidget(proc::Parm& p, const std::string& key);

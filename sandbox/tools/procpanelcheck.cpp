@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -1167,6 +1168,30 @@ int main(int argc, char** argv) {
         frame(false);
         check(made().size() == 1, "...and undo brings them back");
         (void)id0;
+
+        // --- The SVG node's picker: the project's drawings, by their path in it -----------
+        {
+            namespace fs = std::filesystem;
+            const fs::path dir = fs::temp_directory_path() / "procpanelcheck_svg";
+            fs::create_directories(dir / "logos");
+            std::ofstream(dir / "logos" / "plate.svg")
+                << "<svg viewBox=\"0 0 100 50\"><path fill-rule=\"evenodd\" "
+                   "d=\"M0 0 H100 V50 H0 Z M40 25 A10 10 0 1 0 60 25 A10 10 0 1 0 40 25 Z\"/></svg>";
+            proc::projectDir() = [dir] { return dir.generic_string(); };
+            mouse = ImVec2(empty.x - 420.0f, empty.y - 140.0f);
+            frame(false);
+            key(ImGuiKey_A, ImGuiMod_Shift);
+            click("addhere:svg");
+            click("file");
+            click("file:logos/plate.svg");
+            check(setting("svg1", "file") == "logos/plate.svg",
+                  "the SVG node's File lists the project's drawings and keeps the one picked by its path there",
+                  setting("svg1", "file").dump());
+            click("node:svg1");
+            key(ImGuiKey_Delete);
+            check(!byName("svg1"), "...and the node goes again");
+            proc::projectDir() = nullptr;
+        }
 
         // --- Realize: the panel's look into a prefab ------------------------------------------
         {
