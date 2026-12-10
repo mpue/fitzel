@@ -151,7 +151,10 @@ exportierten Spiel. Ansichten mit ausgeschaltetem Post FX zeigen ihn nicht.
 
 ## Parameter
 
-Jedes `uniform` (außer `fz_*`) ist ein Parameter. Der Kommentar dahinter beschreibt ihn:
+Jedes `uniform` (außer `fz_*`) ist ein Parameter, auch mehrere in einer Zeile
+(`uniform vec4 uA; uniform vec4 uB;`) und Listen (`uniform float uA, uB;`). Der Kommentar
+dahinter beschreibt ihn — bei mehreren in einer Zeile alle, ein `@label` aber nur, wenn die
+Zeile einen einzigen Parameter deklariert:
 
 | Annotation | |
 |---|---|

@@ -114,6 +114,43 @@ int main(int argc, char** argv) {
         check(cs::labelFor("uGlowColour") == "Glow colour", "labelFor(uGlowColour)");
     }
 
+    // --- Several on one line: every one a parameter, every one renamed -------------------
+    // Only the first used to count: the others compiled under their own names while
+    // the material set the prefixed ones, so nothing ever reached them.
+    {
+        const std::string code =
+            "uniform vec4 uB0; uniform vec4 uB1;  uniform vec4 uB2; // @default(0, 0, 0, 1)\n"
+            "uniform float uX, uY; // @range(0, 2) @default(5) @label(Both)\n"
+            "float notOne; uniform vec3 uTint; // @color\n"
+            "uniform float uA; /* uniform float uNot; */ uniform float uC; // @label(Shared)\n"
+            "uniform float uLone; // @label(Lone one)\n"
+            "\n"
+            "void surface(inout Surface s) {\n"
+            "    s.albedo = uTint * (uB0.w + uB1.w + uB2.w) * (uX + uY + uA + uC + uLone);\n"
+            "}\n";
+        const auto p = cs::parseParams(code);
+        std::string names;
+        for (const auto& x : p) names += (names.empty() ? "" : " ") + x.name;
+        check(names == "uB0 uB1 uB2 uX uY uTint uA uC uLone",
+              "every declaration on a line is a parameter (" + names + ")");
+        if (p.size() == 9) {
+            check(p[2].line == 1 && p[4].line == 2 && p[8].line == 5, "each keeps its line");
+            check(p[1].def.w == 1.0f && p[2].def.w == 1.0f, "the line's @default reaches all of them");
+            check(p[3].hasRange && p[4].hasRange && p[4].def.x == 2.0f, "the line's @range reaches all of them");
+            check(p[3].label == "X" && p[4].label == "Y", "a shared line's @label names none of them");
+            check(p[5].type == cs::Param::Type::Color, "a declaration after another statement counts");
+            check(p[6].label == "A" && p[7].name == "uC", "a /* */ in between hides only what it holds");
+            check(p[8].label == "Lone one", "a line's own @label still names its parameter");
+        }
+        const std::string src = cs::surfaceFragment(code);
+        check(src.find("fzu_uB1") != std::string::npos && src.find("fzu_uY") != std::string::npos &&
+              src.find("fzu_uC") != std::string::npos,
+              "all of them renamed in the program");
+        cs::Program prog = cs::compile(cs::Kind::Surface, code);
+        check(prog.ok(), "a surface shader with several parameters to a line compiles");
+        if (!prog.ok()) dumpDiags(prog.diags);
+    }
+
     // --- Every template compiles ---------------------------------------------------
     for (cs::Kind kind : {cs::Kind::Surface, cs::Kind::Post}) {
         for (const cs::Template& t : cs::templates(kind)) {

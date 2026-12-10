@@ -187,8 +187,9 @@ std::string labelFor(const std::string& n) {
 
 std::vector<Param> parseParams(const std::string& code) {
     std::vector<Param> out;
+    // One statement: `uniform [precision] type name[, name ...]`.
     static const std::regex decl(
-        R"(^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+)\s*;(.*)$)");
+        R"(^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+(?:\s*,\s*\w+)*)\s*$)");
     std::istringstream in(code);
     std::string line;
     int lineNo = 0;
@@ -202,40 +203,65 @@ std::vector<Param> parseParams(const std::string& code) {
             line = line.substr(e + 2);
             inBlockComment = false;
         }
-        if (const auto b = line.find("/*"); b != std::string::npos &&
-                                            line.find("*/", b) == std::string::npos &&
-                                            line.find("//") > b) {
+        for (auto b = line.find("/*"); b != std::string::npos; b = line.find("/*", b)) {
+            const auto e = line.find("*/", b + 2);
+            if (e == std::string::npos) break;
+            line.erase(b, e + 2 - b);
+        }
+        if (const auto b = line.find("/*"); b != std::string::npos && line.find("//") > b) {
             inBlockComment = true;
             line = line.substr(0, b);
         }
-        std::smatch m;
-        if (!std::regex_match(line, m, decl)) continue;
-        const std::string type = m[1], name = m[2];
-        if (name.rfind("fz_", 0) == 0) continue;   // the engine's own
-        std::string comment = m[3];
-        const auto slash = comment.find("//");
-        comment = slash == std::string::npos ? std::string() : comment.substr(slash + 2);
+        const auto slash = line.find("//");
+        const std::string body = line.substr(0, slash);
+        const std::string comment = slash == std::string::npos ? std::string() : line.substr(slash + 2);
+        // Every declaration on the line is a parameter -- `uniform vec4 uA; uniform
+        // vec4 uB;` and `uniform float uA, uB;` alike. Reading only the first made
+        // the others plain uniforms the program kept under their own names while
+        // the material set them under the prefixed one: they compiled, and nothing
+        // ever reached them. The line's comment describes all of them; its @label
+        // names only a parameter that has the line to itself.
+        std::vector<std::pair<std::string, std::string>> found;   // type, name
+        for (std::size_t start = 0, semi; (semi = body.find(';', start)) != std::string::npos;
+             start = semi + 1) {
+            const std::string stmt = body.substr(start, semi - start);
+            std::smatch m;
+            if (!std::regex_match(stmt, m, decl)) continue;
+            const std::string list = m[2];
+            std::size_t from = 0;
+            while (from <= list.size()) {
+                const std::size_t comma = std::min(list.find(',', from), list.size());
+                const std::string name = trim(list.substr(from, comma - from));
+                if (!name.empty() && name.rfind("fz_", 0) != 0)   // fz_: the engine's own
+                    found.emplace_back(m[1], name);
+                from = comma + 1;
+            }
+        }
         std::string arg;
         const bool colour = annotation(comment, "color", arg) || annotation(comment, "colour", arg);
-        Param p;
-        if (!paramType(type, colour, p.type)) continue;
-        p.name = name;
-        p.line = lineNo;
-        p.label = annotation(comment, "label", arg) && !trim(arg).empty() ? trim(arg) : labelFor(name);
-        if (p.type == Param::Type::Color) p.def = glm::vec4(1.0f);
-        if (annotation(comment, "range", arg)) {
-            const std::vector<float> r = numbers(arg);
-            if (r.size() >= 2 && r[1] > r[0]) { p.hasRange = true; p.lo = r[0]; p.hi = r[1]; }
+        const bool ownLabel = found.size() == 1 && annotation(comment, "label", arg) && !trim(arg).empty();
+        const std::string label = ownLabel ? trim(arg) : std::string();
+        for (const auto& [type, name] : found) {
+            Param p;
+            if (!paramType(type, colour, p.type)) continue;
+            p.name = name;
+            p.line = lineNo;
+            p.label = ownLabel ? label : labelFor(name);
+            if (p.type == Param::Type::Color) p.def = glm::vec4(1.0f);
+            if (annotation(comment, "range", arg)) {
+                const std::vector<float> r = numbers(arg);
+                if (r.size() >= 2 && r[1] > r[0]) { p.hasRange = true; p.lo = r[0]; p.hi = r[1]; }
+            }
+            if (annotation(comment, "default", arg)) {
+                const std::vector<float> d = numbers(arg);
+                for (std::size_t i = 0; i < d.size() && i < 4; ++i) p.def[static_cast<int>(i)] = d[i];
+                // One number for a vector fills it (default(1) is white).
+                if (d.size() == 1) p.def = glm::vec4(d[0]);
+            }
+            if (p.hasRange && p.type == Param::Type::Float)
+                p.def.x = std::clamp(p.def.x, p.lo, p.hi);
+            out.push_back(std::move(p));
         }
-        if (annotation(comment, "default", arg)) {
-            const std::vector<float> d = numbers(arg);
-            for (std::size_t i = 0; i < d.size() && i < 4; ++i) p.def[static_cast<int>(i)] = d[i];
-            // One number for a vector fills it (default(1) is white).
-            if (d.size() == 1) p.def = glm::vec4(d[0]);
-        }
-        if (p.hasRange && p.type == Param::Type::Float)
-            p.def.x = std::clamp(p.def.x, p.lo, p.hi);
-        out.push_back(std::move(p));
     }
     return out;
 }
