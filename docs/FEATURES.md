@@ -1089,6 +1089,15 @@ für Standbilder und ein Synthesizer für eigene Musik.
   dazwischen kubische Béziers (Schneider-Fit); Vorschau orange über dem Bild, Rechnen im
   Hintergrund; schreibt eine SVG mit einem Even-Odd-Pfad, „Save and extrude“ stellt daraus
   gleich ein Extruded-SVG-Objekt in die Szene.
+  **Upscale (AI)** (Image-Menü) vergrößert alle Ebenen ×2/×3/×4 mit einem neuronalen
+  Netz: Real-ESRGAN (x4plus, anime 6B, general v3 mit Denoise-Stärke) in eigenen
+  Compute-Shadern auf GL und Vulkan, ohne PyTorch – gleiches Ergebnis wie PyTorch auf
+  ~75 dB; dazu jedes ESRGAN-/Compact-Netz aus einem Ordner (.pth ohne Python gelesen,
+  .safetensors) oder jedes Upscale-Modell eines ComfyUI-Servers (auch DAT/HAT). Kacheln mit
+  Kontextrand (nahtlos, ≥60 dB zur Rechnung am Stück), Zeitbudget pro Frame, abbrechbar,
+  ein Undo-Schritt; kachelbare Texturen bleiben kachelbar, durchsichtige Pixel werden
+  vorher aufgefüllt, weiches Alpha durchs Netz, Cutout-Alpha scharf, „Keep grain“ holt die
+  Körnung des Originals zurück.
   Speichern als PNG/JPG/TGA/BMP oder als PSD mit allen Ebenen, Masken und
   Flächendeckkraft (Photoshop öffnet sie, PSDs aus Photoshop öffnen sich hier mit Ebenen und
   Masken; die Ebenenstile reisen in einem eigenen Block mit, andere Programme sehen sie im

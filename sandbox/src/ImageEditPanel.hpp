@@ -13,6 +13,7 @@
 #include "ImageDoc.hpp"
 #include "ImageMaterial.hpp"
 #include "ImageTrace.hpp"
+#include "UpscaleJob.hpp"
 #include "fitzel/rhi/Types.hpp"
 
 namespace comfy { struct Job; struct Workflow; }
@@ -148,6 +149,19 @@ public:
     std::function<std::string(const std::string& svgPath)> extrudeSvg;
     void selectPicture(int i) { if (i >= 0 && i < int(m_views.size())) { m_cur = i; m_selectTab = i; } }
 
+    // Image > Upscale (AI), on the current picture (ImageUpscale.cpp): the
+    // dialog, its choices as its controls set them, and its Upscale button.
+    void startUpscale() { if (View* v = cur()) openUpscale(*v); }
+    bool upscaleOpen() const { return m_pane == Pane::Upscale; }
+    bool upscaling() const { return m_upJob != nullptr; }
+    // A network by its key: "photo", "drawing", "fast", "file:<path>", "comfy:<name>".
+    void setUpscaleModel(const std::string& key) { m_upModel = key; }
+    void setUpscale(float scale, float grain, int wrap = 0) { m_upScale = scale; m_upGrain = grain; m_upWrap = wrap; }
+    void runUpscale() { if (View* v = cur()) upscaleStart(*v); }
+    const std::string& upscaleMessage() const { return m_upMsg; }
+    // Where the shipped networks are (beside the program: upscale/).
+    std::string upscaleDir = "upscale";
+
     // The "New image from prompt" window (ImagePrompt.cpp).
     void openPrompt() { m_promptShow = true; m_promptFocus = true; }
     bool promptOpen() const { return m_promptShow; }
@@ -187,7 +201,7 @@ private:
         std::string                assetDir;
     };
     enum class Pane { None, Filter, Curves, Resize, Canvas, New, Modify, Fill, Stroke, Style, ColorRange, SaveAsset, NormalMap,
-                      Material, Trace };
+                      Material, Trace, Upscale };
 
     View* cur() { return m_cur >= 0 && m_cur < int(m_views.size()) ? m_views[std::size_t(m_cur)].get() : nullptr; }
     std::string projectDir() const;
@@ -261,6 +275,23 @@ private:
     void rangeSample(View& v, ImVec2 p, int mode);   // mode 0 pick, 1 add, 2 take away
     void updateRangePreview(View& v, int w, int h);
     void addMask(View& v, bool hide);           // the mask button: from the selection if there is one
+
+    // --- Upscale (AI) (ImageUpscale.cpp)
+    struct UpModel {
+        std::string key, label, tip;          // key: see setUpscaleModel
+        std::string path, twin;               // a file (and the twin blended in by Denoise)
+        std::string comfy;                    // a ComfyUI model's name
+        upscale::Info info;                   // what the file is (ok: it runs here)
+    };
+    void openUpscale(View& v);
+    void upscaleDialog(View& v, bool& close, bool enter, bool esc);
+    void scanUpscaleModels();
+    const UpModel* upscaleModel() const;
+    int  upscaleFactor() const;               // the chosen network's own factor (4 when unknown)
+    void upscaleStart(View& v);
+    void upscalePoll(View& v);
+    void loadUpscaleSettings();
+    void saveUpscaleSettings() const;
 
     // --- New image from prompt (ImagePrompt.cpp)
     void promptWindow();
@@ -436,6 +467,21 @@ private:
     imgtrace::Result  m_traceRes;
     std::future<imgtrace::Result> m_traceJob;
     bool        m_traceAgain = false;         // the settings moved while the worker was busy
+    // Upscale (AI): the networks to choose from, the choice, the job running
+    // and the picture (View::id) it runs on; ComfyUI's list once asked for.
+    std::vector<UpModel> m_upModels;
+    std::string m_upModel = "photo";
+    float       m_upScale = 4.0f, m_upGrain = 0.5f, m_upDenoise = 0.5f;
+    int         m_upWrap = 0;                 // upscale::Wrap: 0 auto, 1 on, 2 off
+    std::vector<std::string> m_upFolders;     // where else networks are looked for
+    bool        m_upLoaded = false;
+    std::unique_ptr<upscale::Job> m_upJob;
+    int         m_upView = -1;
+    std::uint32_t m_upShape = 0;              // the picture's shapeVersion when it started
+    std::shared_ptr<comfy::Job> m_upComfyList;
+    std::vector<std::string> m_upComfyNames;
+    std::string m_upMsg;                      // the last word: an error, or what was done
+    std::string m_upSees;                     // what Auto tiling sees in the picture
     // Curves: points per channel (0 = RGB, then R, G, B), the one picked, the histogram.
     std::vector<std::pair<float, float>> m_curve[4];
     int         m_curveCh = 0, m_curveSel = -1, m_curveDrag = -1;

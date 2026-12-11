@@ -1,0 +1,217 @@
+#version 430 core
+
+// The image editor's AI upscaler: an ESRGAN-family network on the card.
+//
+// WHAT THIS IS. Real-ESRGAN's networks (and everything else built the same
+// way: the original ESRGAN's, and the many "4x-..." models people trained on
+// that architecture since) transliterated -- the same convolutions in the same
+// order, the same activations, the same residual scaling -- so that a picture
+// comes out the way it comes out of PyTorch. upscalecheck holds it to that: the
+// same piece of picture through PyTorch (spandrel, in a ComfyUI's venv) and
+// through this, compared. Upscale.cpp reads the weights and lays out the
+// program; this file is the arithmetic.
+//
+// Two architectures:
+//   ESRGAN (RRDBNet)    a convolution, then blocks of three residual dense
+//                       blocks, then nearest-neighbour x2 steps each followed
+//                       by a convolution. Real-ESRGAN's x2 and x1 networks fold
+//                       the picture into channels first (pixel unshuffle).
+//   Compact (SRVGGNet)  a plain chain of convolutions with PReLU, the last one
+//                       making scale^2 values per colour that are shuffled into
+//                       pixels, on top of the picture enlarged by repetition.
+//
+// THE PASSES, one source and three programs (Upscale.cpp injects which):
+//   UP_INPUT   the piece of picture (floats) -> the first tensor
+//   UP_CONV    one 3x3 convolution + bias, with what is fused into it: the
+//              activation, a x2 nearest upsample of its input, and up to two
+//              residuals with their scales -- out = (act(conv) * s0 + r1) * s1 + r2
+//   UP_OUTPUT  the last tensor -> the picture (floats, clamped to 0..1), with
+//              Compact's pixel shuffle and its base picture
+//
+// TENSORS are storage buffers of uvec2: four channels a pixel as half floats,
+// planes of four channels one after the other -- element (q * H + y) * W + x
+// holds channels 4q..4q+3 of pixel (x, y), row 0 = top. A layer reads and
+// writes a RANGE of a buffer's planes, which is how a dense block's growing
+// concatenation costs nothing: its parts are written side by side into one
+// buffer, and each convolution reads as many planes from the start as it
+// takes. Half precision, as Real-ESRGAN itself runs on a card.
+//
+// BINDINGS (buffers only, so the numbers mean the same on GL and Vulkan):
+// 0 the piece in (floats), 1 the picture out (floats), 2 a convolution's
+// input, 3 and 6 its residuals, 4 its output, 5 the weights.
+
+uvec2 pack4(vec4 v) { return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+vec4 unpack4(uvec2 u) { return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }
+
+// ===========================================================================
+#ifdef UP_INPUT
+// Three floats a pixel into the first tensor; with an unshuffle factor u > 1
+// (Real-ESRGAN x2: 2, x1: 4) every u x u block becomes one pixel of 3u^2
+// channels, ordered as PyTorch's pixel_unshuffle orders them: colour, then row
+// in the block, then column.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 0) readonly  buffer Pix { float pix[]; };
+layout(std430, binding = 4) writeonly buffer Dst { uvec2 dst[]; };
+uniform ivec2 uInSize;     // the piece
+uniform ivec2 uSize;       // the tensor (the piece / u)
+uniform int   uUnshuffle;  // u
+uniform int   uQuads;      // the tensor's quads of channels
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= uSize.x || p.y >= uSize.y) return;
+    int u = uUnshuffle, uu = u * u;
+    for (int q = 0; q < uQuads; ++q) {
+        vec4 v = vec4(0.0);
+        for (int k = 0; k < 4; ++k) {
+            int ch = q * 4 + k;
+            if (ch >= 3 * uu) break;
+            int c = ch / uu, r = ch - c * uu, i = r / u, j = r - i * u;
+            v[k] = pix[((p.y * u + i) * uInSize.x + p.x * u + j) * 3 + c];
+        }
+        dst[(q * uSize.y + p.y) * uSize.x + p.x] = pack4(v);
+    }
+}
+#endif
+
+// ===========================================================================
+#ifdef UP_CONV
+// A workgroup is a 16x16 tile of the output and eight of its channels; a
+// thread is a 2x2 block of that tile. The input goes through four channels at
+// a time: its tile (with the one-pixel border a 3x3 needs) and the eight
+// filters' weights for those four channels into shared memory, then every
+// thread does its 2x2x8 outputs' worth of multiply-adds out of it.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 2) readonly  buffer Src  { uvec2 src[]; };
+layout(std430, binding = 3) readonly  buffer Res1 { uvec2 res1[]; };
+layout(std430, binding = 6) readonly  buffer Res2 { uvec2 res2[]; };
+// May be the same buffer as Res2 (a block's output written over its input):
+// every value of it is read and written by the one thread that owns the pixel,
+// the read first.
+layout(std430, binding = 4) writeonly buffer Dst  { uvec2 dst[]; };
+// Per layer, laid out by Upscale.cpp in the order this reads them: for each
+// block of 8 output channels, for each quad of input channels, 8 x 9 vec4 (the
+// filter taps over the four input channels); then the biases, a vec4 per four
+// output channels; then, with PReLU, its slopes the same way.
+layout(std430, binding = 5) readonly  buffer Weights { vec4 wts[]; };
+
+uniform ivec2 uOutSize;   // the output's size (and the residuals')
+uniform ivec2 uSrcSize;   // the input's (half of uOutSize with uUp)
+uniform int   uSrcQ0, uSrcQuads;  // the input's planes: from, how many
+uniform int   uDstQ0;     // the first plane written
+uniform int   uRes1Q0, uRes2Q0;   // the residuals' first planes; -1 = none
+uniform int   uUp;        // 1: the input is upsampled x2 (nearest) on the way in
+uniform int   uAct;       // 0 none, 1 leaky ReLU (0.2), 2 PReLU
+uniform float uScale0, uScale1;
+uniform int   uWOff, uBOff, uAOff;   // the weights, biases, slopes (vec4s)
+
+shared vec4 sIn[18 * 18];
+shared vec4 sW[72];
+
+void main() {
+    ivec2 tile = ivec2(gl_WorkGroupID.xy) * 16;
+    ivec2 lid  = ivec2(gl_LocalInvocationID.xy);
+    int   li   = int(gl_LocalInvocationIndex);
+    int   ob   = int(gl_WorkGroupID.z);          // the block of 8 outputs
+
+    // acc[o] holds output channel o for the thread's four pixels:
+    // x = (0,0), y = (1,0), z = (0,1), w = (1,1).
+    vec4 acc[8];
+    for (int o = 0; o < 8; ++o) acc[o] = vec4(0.0);
+
+    for (int q = 0; q < uSrcQuads; ++q) {
+        // The input tile, one pixel of border all round, zero past the edges
+        // (the convolution's padding).
+        int plane = uSrcQ0 + q;
+        for (int i = li; i < 18 * 18; i += 64) {
+            int ty = i / 18, tx = i - ty * 18;
+            ivec2 p = tile + ivec2(tx, ty) - 1;
+            vec4 v = vec4(0.0);
+            if (p.x >= 0 && p.y >= 0 && p.x < uOutSize.x && p.y < uOutSize.y) {
+                ivec2 s = uUp == 1 ? p >> 1 : p;
+                v = unpack4(src[(plane * uSrcSize.y + s.y) * uSrcSize.x + s.x]);
+            }
+            sIn[i] = v;
+        }
+        int wb = uWOff + (ob * uSrcQuads + q) * 72;
+        for (int i = li; i < 72; i += 64) sW[i] = wts[wb + i];
+        barrier();
+
+        vec4 n[16];
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                n[y * 4 + x] = sIn[(lid.y * 2 + y) * 18 + lid.x * 2 + x];
+        for (int o = 0; o < 8; ++o) {
+            vec4 a = acc[o];
+            for (int ky = 0; ky < 3; ++ky)
+                for (int kx = 0; kx < 3; ++kx) {
+                    vec4 w = sW[o * 9 + ky * 3 + kx];
+                    a += vec4(dot(w, n[ky * 4 + kx]),       dot(w, n[ky * 4 + kx + 1]),
+                              dot(w, n[(ky + 1) * 4 + kx]), dot(w, n[(ky + 1) * 4 + kx + 1]));
+                }
+            acc[o] = a;
+        }
+        barrier();
+    }
+
+    ivec2 base = tile + lid * 2;
+    for (int h = 0; h < 2; ++h) {
+        // Channels ob*8 + h*4 .. +3: one plane of the output.
+        int oq = ob * 2 + h;
+        vec4 bias  = wts[uBOff + oq];
+        vec4 slope = uAct == 2 ? wts[uAOff + oq] : vec4(0.2);
+        for (int k = 0; k < 4; ++k) {
+            ivec2 p = base + ivec2(k & 1, k >> 1);
+            if (p.x >= uOutSize.x || p.y >= uOutSize.y) continue;
+            vec4 v = vec4(acc[h * 4][k], acc[h * 4 + 1][k], acc[h * 4 + 2][k], acc[h * 4 + 3][k]) + bias;
+            if (uAct != 0) v = mix(v * slope, v, greaterThanEqual(v, vec4(0.0)));
+            int at = p.y * uOutSize.x + p.x, planeSize = uOutSize.x * uOutSize.y;
+            v *= uScale0;
+            if (uRes1Q0 >= 0) v += unpack4(res1[(uRes1Q0 + oq) * planeSize + at]);
+            v *= uScale1;
+            if (uRes2Q0 >= 0) v += unpack4(res2[(uRes2Q0 + oq) * planeSize + at]);
+            dst[(uDstQ0 + oq) * planeSize + at] = pack4(v);
+        }
+    }
+}
+#endif
+
+// ===========================================================================
+#ifdef UP_OUTPUT
+// The last tensor into the picture: ESRGAN's three channels as they are;
+// Compact's 3 s^2 channels shuffled into s x s pixels (PyTorch's pixel_shuffle:
+// channel c*s^2 + row*s + column) and added to the piece enlarged by repetition.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, binding = 0) readonly  buffer Pix { float pix[]; };
+layout(std430, binding = 1) writeonly buffer Out { float outPix[]; };
+layout(std430, binding = 2) readonly  buffer Src { uvec2 src[]; };
+uniform ivec2 uOutSize;   // the picture out
+uniform ivec2 uSrcSize;   // the last tensor
+uniform ivec2 uInSize;    // the piece in
+uniform int   uShuffle;   // Compact's scale; 0 = ESRGAN
+
+float channel(int ch, ivec2 p) {
+    return unpack4(src[((ch >> 2) * uSrcSize.y + p.y) * uSrcSize.x + p.x])[ch & 3];
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= uOutSize.x || p.y >= uOutSize.y) return;
+    vec3 v;
+    if (uShuffle > 0) {
+        int s = uShuffle;
+        ivec2 q = p / s, r = p - q * s;
+        int at = (q.y * uInSize.x + q.x) * 3;
+        for (int c = 0; c < 3; ++c)
+            v[c] = channel(c * s * s + r.y * s + r.x, q) + pix[at + c];
+    } else {
+        v = unpack4(src[p.y * uSrcSize.x + p.x]).rgb;
+    }
+    v = clamp(v, 0.0, 1.0);
+    int o = (p.y * uOutSize.x + p.x) * 3;
+    outPix[o] = v.r;
+    outPix[o + 1] = v.g;
+    outPix[o + 2] = v.b;
+}
+#endif

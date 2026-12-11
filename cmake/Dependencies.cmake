@@ -407,6 +407,52 @@ endif()
 # No CMakeLists.txt in it, so MakeAvailable just populates.
 FetchContent_MakeAvailable(gamecontrollerdb)
 
+# --- Real-ESRGAN: the Image editor's upscaling networks ------------------------
+# Weights only (BSD-3-Clause, Xintao Wang), exactly the files Real-ESRGAN
+# publishes, checked by hash. Read by sandbox/src/ModelWeights.cpp and run by
+# Upscale.cpp in the editor's own compute shaders -- no PyTorch, no inference
+# library. The sandbox copies them beside the editor into upscale/, not into
+# assets/: "Export Game" ships assets/ wholesale, and a game has no use for
+# 95 MB of editor tooling. A file that cannot be had (offline) is a warning:
+# the editor builds, and its Upscale dialog names what is missing.
+#   x4plus          photos and textures (ESRGAN, 23 blocks)      67 MB
+#   x4plus_anime_6B drawings, flat colour (ESRGAN, 6 blocks)     18 MB
+#   general-x4v3    fast (Compact), + its weak-denoise twin for
+#                   the dialog's Denoise strength                2 x 4.9 MB
+option(FITZEL_UPSCALE_MODELS "Download Real-ESRGAN's weights for the Image editor's upscaler" ON)
+set(FITZEL_UPSCALE_FILES "")
+if(FITZEL_UPSCALE_MODELS)
+    set(_esrgan_dir ${CMAKE_BINARY_DIR}/_deps/realesrgan)
+    foreach(_entry
+            "v0.1.0/RealESRGAN_x4plus.pth|4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1"
+            "v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth|f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da"
+            "v0.2.5.0/realesr-general-x4v3.pth|8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"
+            "v0.2.5.0/realesr-general-wdn-x4v3.pth|1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca")
+        string(REPLACE "|" ";" _parts "${_entry}")
+        list(GET _parts 0 _path)
+        list(GET _parts 1 _hash)
+        get_filename_component(_file ${_path} NAME)
+        set(_dst ${_esrgan_dir}/${_file})
+        set(_have "")
+        if(EXISTS ${_dst})
+            file(SHA256 ${_dst} _have)
+        endif()
+        if(NOT _have STREQUAL _hash)
+            message(STATUS "Downloading ${_file} (Real-ESRGAN weights)")
+            file(DOWNLOAD https://github.com/xinntao/Real-ESRGAN/releases/download/${_path} ${_dst}
+                 EXPECTED_HASH SHA256=${_hash} STATUS _status)
+            list(GET _status 0 _code)
+            if(NOT _code EQUAL 0)
+                file(REMOVE ${_dst})
+                message(WARNING "${_file} could not be downloaded (${_status}) -- the Image editor's "
+                                "upscaler goes without it")
+                continue()
+            endif()
+        endif()
+        list(APPEND FITZEL_UPSCALE_FILES ${_dst})
+    endforeach()
+endif()
+
 # --- VST3: Steinberg's plugin interfaces, for plugins in the mixer --------------
 # The interface headers only (MIT since 3.8), not the SDK: the host itself is
 # engine/src/audio/Vst3Host.cpp. Fetched on every desktop platform; hosting is

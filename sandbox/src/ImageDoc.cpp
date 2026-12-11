@@ -1294,6 +1294,22 @@ void Document::canvasSize(int w, int h, int ax, int ay) {
     reshaped(w, h);
 }
 
+bool Document::replaceScaled(int w, int h, std::vector<Pixels> px, const std::string& label) {
+    if (px.size() != m_layers.size() || w < 1 || h < 1 || w > 16384 || h > 16384) return false;
+    for (const Pixels& p : px)
+        if (p.size() != std::size_t(w) * h * 4) return false;
+    checkpoint(label);
+    for (std::size_t i = 0; i < m_layers.size(); ++i) {
+        Layer& l = m_layers[i];
+        l.px = std::make_shared<Pixels>(std::move(px[i]));
+        if (l.mask) l.mask = std::make_shared<Pixels>(resample(*l.mask, m_w, m_h, w, h));
+        ++l.gen;
+    }
+    setSelection(nullptr);
+    reshaped(w, h);
+    return true;
+}
+
 void Document::crop(const Rect& rIn) {
     const Rect r = rIn.clipped(m_w, m_h);
     if (r.empty() || (r.w() == m_w && r.h() == m_h)) return;

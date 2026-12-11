@@ -584,6 +584,13 @@ set(SANDBOX_EDITOR_SOURCES
     src/ImageAvif.cpp
     # ...and Image > Trace to SVG: the outlines of a picture as a drawing.
     src/ImageTrace.cpp
+    # ...and Image > Upscale (AI): Real-ESRGAN's networks in compute shaders
+    # (Upscale), their weights read without Python (ModelWeights), the work
+    # around them (UpscaleJob) and the dialog (ImageUpscale).
+    src/ModelWeights.cpp
+    src/Upscale.cpp
+    src/UpscaleJob.cpp
+    src/ImageUpscale.cpp
     src/ImageEditPanel.cpp
     src/ImageCanvas.cpp
     src/ImageIcons.cpp
@@ -1702,6 +1709,7 @@ add_executable(imagepanelcheck tools/imagepanelcheck.cpp src/ImageEditPanel.cpp 
                                src/ImageIcons.cpp src/ImageDoc.cpp src/ImageOps.cpp src/ImageFx.cpp src/ImagePsd.cpp src/ImageAvif.cpp
                                src/ImageTrace.cpp src/Svg.cpp
                                src/ImagePrompt.cpp src/ComfyUi.cpp src/NetSocket.cpp
+                               src/ImageUpscale.cpp src/UpscaleJob.cpp src/Upscale.cpp src/ModelWeights.cpp
                                src/ImageMaterial.cpp src/MaterialBuild.cpp
                                src/FolderDialog.cpp src/UiStyle.cpp)
 target_link_libraries(imagepanelcheck PRIVATE fitzel imgui stb_headers nlohmann_json::nlohmann_json fitzel_avif)
@@ -2287,6 +2295,19 @@ add_executable(gpucheck tools/gpucheck.cpp src/GpuTrace.cpp src/PathTrace.cpp sr
 target_link_libraries(gpucheck PRIVATE fitzel glfw glm::glm
                                        stb_headers)
 
+# upscalecheck: the Image editor's upscaler (Upscale.hpp, UpscaleJob.hpp) against
+# PyTorch -- the same pieces of picture through Real-ESRGAN's networks here and
+# in tools/upscale-oracle.py (spandrel; FITZEL_TORCH_PYTHON names a python that
+# has it, a ComfyUI's venv does) -- plus its weight readers, tiling seams,
+# alpha, tiling textures and the grain restore without it. Needs a 4.3 context.
+#   build/linux/bin/upscalecheck [outDir] [--models dir] [--python exe]
+add_executable(upscalecheck tools/upscalecheck.cpp src/Upscale.cpp src/ModelWeights.cpp src/UpscaleJob.cpp
+                            src/ComfyUi.cpp src/NetSocket.cpp)
+target_link_libraries(upscalecheck PRIVATE fitzel glfw glm::glm stb_headers nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_link_libraries(upscalecheck PRIVATE ws2_32)
+endif()
+
 # No GL: PathTrace.cpp is deliberately pure arithmetic, so this runs anywhere.
 #   build/release/bin/pathcheck.exe [outDir]
 add_executable(pathcheck tools/pathcheck.cpp src/PathTrace.cpp src/TraceFunc.cpp src/TraceShapes.cpp)
@@ -2658,6 +2679,23 @@ add_custom_target(sandbox_assets ALL DEPENDS ${FITZEL_ASSET_STAMP})
 # Both executables share one bin/ dir, so one copy serves both.
 add_dependencies(sandbox sandbox_assets)
 add_dependencies(player  sandbox_assets)
+
+# The Image editor's upscaling networks (Real-ESRGAN's weights, fetched in
+# Dependencies.cmake) beside the editor in upscale/ -- not in assets/, which
+# "Export Game" ships wholesale. The editor and its checks share bin/.
+if(FITZEL_UPSCALE_FILES)
+    set(FITZEL_UPSCALE_STAMP ${CMAKE_CURRENT_BINARY_DIR}/upscale.stamp)
+    add_custom_command(OUTPUT ${FITZEL_UPSCALE_STAMP}
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:sandbox>/upscale
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FITZEL_UPSCALE_FILES} $<TARGET_FILE_DIR:sandbox>/upscale
+        COMMAND ${CMAKE_COMMAND} -E touch ${FITZEL_UPSCALE_STAMP}
+        DEPENDS ${FITZEL_UPSCALE_FILES}
+        COMMENT "Copying the upscaling networks")
+    add_custom_target(upscale_models ALL DEPENDS ${FITZEL_UPSCALE_STAMP})
+    add_dependencies(sandbox upscale_models)
+    add_dependencies(upscalecheck upscale_models)
+    add_dependencies(imagepanelcheck upscale_models)
+endif()
 
 # ffmpeg, sitting next to the editor. The video importer (VideoImport.cpp) runs
 # it as a child process rather than linking libav*: ffmpeg has no CMake build, so

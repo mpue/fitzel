@@ -539,6 +539,53 @@ diese Datei, *Strg+S* speichert wieder dorthin. Gibt es den Namen schon, wird de
 rot (*Replace*): Ersetzen ändert jedes Material, das die Datei benutzt. Ebenen werden in
 die Datei zusammengefügt und bleiben im Editor erhalten.
 
+### Im Bildeditor ein Bild mit KI vergrößern (Upscale)
+
+*Image > Upscale (AI)...* macht das Bild zwei-, drei- oder viermal so groß, und zwar
+nicht durch Verschmieren wie *Image size*, sondern mit einem neuronalen Netz, das die
+Details zeichnet, die ein größeres Bild braucht. Alle Ebenen werden vergrößert, und das
+Ganze ist ein einziger Schritt zum Rückgängigmachen. Das Netz läuft auf der Grafikkarte
+im Editor selbst (OpenGL oder Vulkan), ohne Python und ohne Server. Ein 1024er-Bild
+dauert auf einer schnellen Karte ein bis zwei Sekunden. Der Editor bleibt dabei flüssig,
+*Cancel* (Esc) bricht ab, und das Bild bleibt dann, wie es war.
+
+**Network** – mitgeliefert sind drei Netze von Real-ESRGAN:
+
+| Netz | wofür |
+|---|---|
+| *Photo & texture* (x4plus) | Fotos, Texturen, Renderbilder. Das beste und langsamste der drei. |
+| *Drawing & flat colour* (x4plus anime) | Zeichnungen, Comics, Icons: klare Linien, glatte Flächen. Auf Fotos wirkt es wie ein Comic. |
+| *Fast* (general v3) | Etwa zehnmal schneller. *Denoise* stellt ein, wie viel Rauschen und JPEG-Blöcke es entfernt (0 behält die eigene Struktur des Bildes). |
+
+*Folder...* nimmt eigene Netze aus einem Ordner dazu (`.pth` oder `.safetensors`), zum
+Beispiel ComfyUIs `models/upscale_models`. Im Editor selbst laufen ESRGAN-Netze (das sind
+die meisten „4x-...“-Modelle, die man im Netz findet: UltraSharp v1, Remacri, Siax …) und
+Compact-Netze. Andere Bauarten werden ausgegraut angezeigt, und der Tooltip sagt, was sie
+sind. *ComfyUI...* holt die Upscale-Modelle des ComfyUI-Servers, den auch *New image from
+prompt* benutzt (Adresse und Start-Kommando stehen dort). Über ComfyUI laufen auch
+Transformer wie DAT oder HAT, zum Beispiel 4x-UltraSharpV2.
+
+**Keep grain** – Netze halten feine Körnung (Beton, Rost, Erde, Haut) für Rauschen und
+glätten sie weg, dann wirkt die Textur wachsig. Dieser Regler holt die Details des
+Originals in dem Bereich zurück, den das Original selbst tragen konnte (Strukturen von
+ein bis drei seiner Pixel). Noch feinere Details bleiben die des Netzes. Für Texturen
+0,5 bis 1, für saubere Zeichnungen *off*.
+
+**Tiling** – eine kachelbare Textur bleibt kachelbar: Jede Kante bekommt beim Rechnen die
+gegenüberliegende Seite als Umgebung. *Auto* erkennt das selbst (der Dialog sagt, was er
+sieht), *Seamless* erzwingt es, *Off* schaltet es ab.
+
+Durchsichtiges wird mitgedacht. Unter ganz durchsichtigen Pixeln steht oft Schwarz; das
+füllt der Editor vorher mit den Farben der Umgebung auf, damit kein dunkler Rand
+entsteht. Weiches Alpha (Rauch, Glas, weicher Pinsel) geht ebenfalls durch das Netz.
+Hartes Alpha (Blätter, Zaun) wird glatt vergrößert und bei der Hälfte scharf
+abgeschnitten, das gibt runde, saubere Konturen statt Ringen. Ebenen, auf denen nur
+wenig gemalt ist, rechnet er nur dort, wo etwas ist.
+
+Große Bilder werden in Stücken mit 48 Pixeln Rand gerechnet (beim schnellen Netz 24),
+so groß, wie ein Viertel des freien Grafikspeichers erlaubt. Die Nähte sieht man nicht.
+`upscalecheck` misst das und vergleicht die Netze mit PyTorch.
+
 ### Im Bildeditor eine Normal Map erzeugen
 
 *Image > Generate normal map...* liest die Helligkeit des Bildes als Höhe und legt die

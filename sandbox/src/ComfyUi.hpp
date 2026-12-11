@@ -99,6 +99,7 @@ struct Job {
     std::vector<Image> images;
     long long seed = 0;
     std::string info;                  // a look at the server: what it is and what it lacks
+    std::vector<std::string> names;    // upscaleModels(): the server's upscale models
     std::string error;
     bool   done = false, ok = false;
     double seconds = 0.0;              // when done: how long it took
@@ -126,6 +127,12 @@ public:
     // Asks the server what it is (version, graphics card) and whether it has
     // the files the workflow loads. The answer lands in Job::info.
     JobPtr probe(const Workflow& wf);
+    // The Image editor's Upscale dialog: the server's upscale models (into
+    // Job::names), and a picture (RGBA, the alpha ignored) through one of them
+    // -- the enlarged picture lands in Job::images. Started by startCommand
+    // when no server answers, like generate().
+    JobPtr upscaleModels();
+    JobPtr upscale(const Image& rgb, const std::string& model);
     void cancel(const JobPtr& j);
 
 private:

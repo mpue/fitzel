@@ -1093,6 +1093,7 @@ void ImageEditor::applyCurvesPreview(View& v) {
 void ImageEditor::closePane(View& v, bool apply) {
     if (m_pane == Pane::NormalMap) { endNormalMap(apply); return; }
     if (m_pane == Pane::Trace) { endTrace(); return; }
+    if (m_pane == Pane::Upscale) { m_upJob.reset(); m_upComfyList.reset(); m_pane = Pane::None; return; }
     if (m_pane == Pane::Filter || m_pane == Pane::Curves) {
         if (apply && m_pane == Pane::Filter) {
             m_hasLastFilter = true;
@@ -1595,6 +1596,10 @@ void ImageEditor::menuBar() {
         ImGui::SetItemTooltip("Cut the picture down to the selection's box.");
         if (ImGui::MenuItem("Trim")) { d.trim(); v->fitPending = true; }
         ImGui::SetItemTooltip("Cut away the see-through border.");
+        ImGui::Separator();
+        if (ImGui::MenuItem("Upscale (AI)...")) openUpscale(*v);
+        ImGui::SetItemTooltip("Twice to four times the size, with a network that draws the detail a bigger picture\n"
+                              "needs (Real-ESRGAN, on the graphics card) -- every layer, one step to undo.");
         ImGui::Separator();
         if (ImGui::MenuItem("Generate normal map...")) openNormalMap(*v);
         ImGui::SetItemTooltip("A normal map from this picture's brightness, in a tab of its own -- the picture stays as it is.");
@@ -2675,7 +2680,7 @@ void ImageEditor::dialog(View* v) {
     if (m_pane == Pane::ColorRange) return;   // the right column draws it
     static const char* titles[] = {"", "Filter", "Curves", "Image size", "Canvas size", "New picture", "Modify selection",
                                    "Fill", "Stroke", "Layer style", "Color range", "Save in assets",
-                                   "Generate normal map", "Build material from layers", "Trace to SVG"};
+                                   "Generate normal map", "Build material from layers", "Trace to SVG", "Upscale (AI)"};
     std::string title = titles[int(m_pane)];
     if (m_pane == Pane::Filter) title = img::filterInfo(m_filter).name;
     if (m_pane == Pane::Modify) {
@@ -2859,6 +2864,12 @@ void ImageEditor::dialog(View* v) {
         bool close = esc;
         traceDialog(*v, close);
         if (close && m_pane == Pane::Trace) endTrace();
+        break;
+    }
+    case Pane::Upscale: {
+        bool close = false;
+        upscaleDialog(*v, close, enter, esc);
+        if (close) closePane(*v, false);
         break;
     }
     case Pane::Material:

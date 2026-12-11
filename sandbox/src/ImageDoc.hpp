@@ -363,6 +363,11 @@ public:
     // --- Whole-picture operations (each one undo step) ------------------------------
     void resize(int w, int h);                     // resample every layer
     void canvasSize(int w, int h, int anchorX, int anchorY);  // anchor 0/1/2 = left/centre/right
+    // Every layer replaced by an enlarged one made elsewhere (Image > Upscale:
+    // UpscaleJob.hpp): px[i] is layer i at w x h. Masks are resampled, the
+    // selection goes. False -- and nothing done -- when the layers no longer
+    // match what was enlarged.
+    bool replaceScaled(int w, int h, std::vector<Pixels> px, const std::string& label);
     void crop(const Rect& r);
     void trim();                                   // crop away the see-through border
     void rotate90(bool clockwise);

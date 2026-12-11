@@ -105,6 +105,9 @@ Source: "..\sandbox\assets\*";   DestDir: "{app}\assets";  Components: engine; F
 Source: "..\images\splash.png";  DestDir: "{app}\assets";  Components: engine; Flags: ignoreversion
 Source: "..\sandbox\scripts\*.lua"; DestDir: "{app}\scripts"; Components: engine; Flags: ignoreversion
 Source: "..\sandbox\strahl\*";     DestDir: "{app}\strahl-lib"; Components: engine; Flags: ignoreversion recursesubdirs createallsubdirs
+; The image editor's upscaling networks (Real-ESRGAN, fetched by the build) beside the
+; editor, not in assets\ -- Export Game ships that folder wholesale.
+Source: "{#Bin}\upscale\*";       DestDir: "{app}\upscale";    Components: engine; Flags: ignoreversion skipifsourcedoesntexist
 ; The Visual C++ runtime, next to the exe (app-local, as Microsoft allows): the
 ; build links it dynamically, and not every Windows has the redistributable.
 Source: "{#CrtDir}\msvcp140.dll";      DestDir: "{app}"; Components: engine; Flags: ignoreversion

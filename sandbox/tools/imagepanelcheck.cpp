@@ -20,6 +20,7 @@
 //                   [--prompt] [--comfy http://host:8188 [--start "systemctl start comfyui"]]
 //                   [--save-asset --project some/dir/game.fitzel] [--normal-map --project ...]
 //                   [--material --project ...] [--trace [--open picture] [--trace-out drawing.svg]]
+//                   [--upscale [--upscale-model photo|drawing|fast|file:<path>|comfy:<name>] [--open picture]]
 //
 // --save-asset: File > Save in assets into that project (it need not exist
 // beyond its folder): a new picture lands in textures/, one of the same name
@@ -127,7 +128,8 @@ int main(int argc, char** argv) {
     int w = 1500, h = 900, frames = 8, tool = int(imageui::Tool::Brush), filter = -1;
     float zoom = 0.0f;
     bool welcome = false, interact = false, curves = false, transform = false, style = false, range = false, mask = false;
-    bool prompt = false, saveAsset = false, normalMap = false, material = false, trace = false;
+    bool prompt = false, saveAsset = false, normalMap = false, material = false, trace = false, upscale = false;
+    std::string upscaleModel = "fast";
     std::string traceOut;
     std::string comfyUrl, project;
     for (int i = 1; i < argc; ++i) {
@@ -151,6 +153,8 @@ int main(int argc, char** argv) {
         else if (a == "--trace") trace = true;
         else if (a == "--trace-out" && i + 1 < argc) { trace = true; traceOut = argv[++i]; }
         else if (a == "--material") material = true;
+        else if (a == "--upscale") upscale = true;
+        else if (a == "--upscale-model" && i + 1 < argc) { upscale = true; upscaleModel = argv[++i]; }
         else if (a == "--project" && i + 1 < argc) project = argv[++i];
         else if (a == "--comfy" && i + 1 < argc) comfyUrl = argv[++i];
         else if (a == "--start" && i + 1 < argc) comfy::client().settings.startCommand = argv[++i];
@@ -642,6 +646,59 @@ int main(int argc, char** argv) {
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         for (int i = 0; i < frames; ++i) frame();
         std::printf("[imagepanelcheck] trace: %s\n", g_fail ? "FAILED" : "all passed");
+    } else if (upscale) {
+        // Image > Upscale (AI) through its dialog, on the painted picture (layers,
+        // text, a mask, a selection) or --open: Enter starts it, the frames step
+        // it, it lands as one undo step at twice the size; Esc stops a second
+        // run half way and changes nothing; the dialog is left open on a third,
+        // running, for the picture.
+        ImGuiIO& io = ImGui::GetIO();
+        auto press = [&](ImGuiKey k) { io.AddKeyEvent(k, true); frame(); io.AddKeyEvent(k, false); frame(); };
+        if (!openPath.empty()) {
+            if (!ed.open(openPath)) { std::printf("[imagepanelcheck] %s\n", status.c_str()); return 1; }
+        } else {
+            ed.newImage(640, 400, {1, 1, 1, 1});
+            paintScene(*ed.document());
+        }
+        img::Document& d = *ed.document();
+        const int w0 = d.width(), h0 = d.height(), layers = d.layerCount();
+        for (int i = 0; i < 3; ++i) frame();
+        ed.startUpscale();
+        for (int i = 0; i < 3; ++i) frame();
+        CHECK(ed.upscaleOpen(), "Image > Upscale (AI) opens its dialog");
+        ed.setUpscaleModel(upscaleModel);
+        ed.setUpscale(2.0f, 0.5f);
+        frame();
+        press(ImGuiKey_Enter);
+        CHECK(ed.upscaling(), "Enter starts it (%s)", ed.upscaleMessage().c_str());
+        const auto t0 = std::chrono::steady_clock::now();
+        int n = 0;
+        while (ed.upscaling() && n < 20000) { frame(); ++n; }
+        std::printf("[imagepanelcheck] after the run (%d frames): open %d, %dx%d, status '%s', message '%s'\n", n, ed.upscaleOpen(), d.width(),
+                    d.height(), status.c_str(), ed.upscaleMessage().c_str());
+        const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(!ed.upscaleOpen() && d.width() == 2 * w0 && d.height() == 2 * h0 && d.layerCount() == layers,
+              "it lands: %dx%d -> %dx%d, %d layers, in %d frames / %.1f s (%s%s)", w0, h0, d.width(), d.height(),
+              d.layerCount(), n, sec, status.c_str(), ed.upscaleMessage().c_str());
+        CHECK(d.undoLabel() == "Upscale (AI)" && d.undo() && d.width() == w0 && d.redo() && d.width() == 2 * w0,
+              "as one step: undo gives the old size back, redo the new");
+        ed.startUpscale();
+        frame();
+        press(ImGuiKey_Enter);
+        for (int i = 0; i < 4; ++i) frame();
+        press(ImGuiKey_Escape);
+        CHECK(!ed.upscaling() && ed.upscaleOpen() && d.width() == 2 * w0, "Esc stops a run half way; nothing changes");
+        press(ImGuiKey_Escape);
+        CHECK(!ed.upscaleOpen(), "a second Esc closes the dialog");
+        d.undo();
+        ed.startUpscale();
+        frame();
+        ed.setUpscaleModel("photo");
+        ed.setUpscale(4.0f, 0.5f);
+        frame();
+        press(ImGuiKey_Enter);
+        for (int i = 0; i < frames + 20 && ed.upscaling(); ++i) frame();
+        std::printf("[imagepanelcheck] upscale: %s\n", g_fail ? "FAILED" : "all passed");
     } else if (normalMap) {
         if (project.empty()) { std::printf("[imagepanelcheck] --normal-map needs --project\n"); return 2; }
         const std::filesystem::path dir = std::filesystem::path(project).parent_path();

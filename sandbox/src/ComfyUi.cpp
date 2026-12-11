@@ -31,6 +31,7 @@
 #endif
 
 #include <stb_image.h>
+#include <stb_image_write.h>
 
 #include "NetSocket.hpp"
 #include "UserDir.hpp"
@@ -203,7 +204,8 @@ struct Http {
 // One request, the whole answer (Connection: close). Gives up after `sec`
 // seconds, or as soon as `cancel` is set.
 Http request(const Target& t, const std::string& method, const std::string& path, const std::string& body,
-             const std::atomic<bool>& cancel, double sec = 30.0) {
+             const std::atomic<bool>& cancel, double sec = 30.0,
+             const std::string& contentType = "application/json") {
     Http h;
     const Sock s = connectTo(t, cancel, h.err);
     if (s == kNoSock) return h;
@@ -211,7 +213,7 @@ Http request(const Target& t, const std::string& method, const std::string& path
     std::string msg = method + " " + path + " HTTP/1.1\r\nHost: " + t.host + ":" + std::to_string(t.port) +
                       "\r\nAccept: */*\r\nConnection: close\r\n";
     if (!body.empty())
-        msg += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
+        msg += "Content-Type: " + contentType + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
     msg += "\r\n" + body;
     std::string all;
     if (!sendAll(s, msg)) {
@@ -472,7 +474,9 @@ std::string historyError(const json& entry) {
     return "the prompt failed on the server";
 }
 
-void generateJob(Job& job, const Target& t, const json& graph, const std::string& startCmd) {
+// The server answering -- started by `startCmd` first when it does not and
+// there is one. False (with job.error set, unless cancelled) when it cannot be had.
+bool reachServer(Job& job, const Target& t, const std::string& startCmd) {
     auto stage = [&](const std::string& s) {
         std::lock_guard<std::mutex> g(job.lock);
         job.stage = s;
@@ -489,28 +493,43 @@ void generateJob(Job& job, const Target& t, const json& graph, const std::string
         if (startCmd.empty()) {
             fail("No ComfyUI answers at " + t.url() + ". Start it -- or give a start command under Server, and "
                  "this window starts it for you.");
-            return;
+            return false;
         }
         stage("Starting ComfyUI (" + startCmd + ")");
         const int rc = std::system(startCmd.c_str());
-        if (rc != 0) { fail("The start command failed (exit " + std::to_string(rc) + "): " + startCmd); return; }
+        if (rc != 0) { fail("The start command failed (exit " + std::to_string(rc) + "): " + startCmd); return false; }
         const double until = now() + kStartSec;
         for (;;) {
-            if (cancel) return;
+            if (cancel) return false;
             h = request(t, "GET", "/system_stats", "", cancel, 5.0);
             if (h.ok()) break;
             if (now() > until) {
                 fail("ComfyUI did not come up at " + t.url() + " within two minutes of: " + startCmd);
-                return;
+                return false;
             }
             for (int i = 0; i < 10 && !cancel; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     }
-    if (cancel) return;
+    if (cancel) return false;
     if (!h.ok()) {
         fail(h.err.empty() ? "ComfyUI at " + t.url() + " answered HTTP " + std::to_string(h.status) : h.err);
-        return;
+        return false;
     }
+    return true;
+}
+
+void generateJob(Job& job, const Target& t, const json& graph, const std::string& startCmd, bool connected = false) {
+    auto stage = [&](const std::string& s) {
+        std::lock_guard<std::mutex> g(job.lock);
+        job.stage = s;
+    };
+    auto fail = [&](const std::string& e) {
+        std::lock_guard<std::mutex> g(job.lock);
+        job.error = e;
+    };
+    const std::atomic<bool>& cancel = job.cancelled;
+    if (!connected && !reachServer(job, t, startCmd)) return;
+    Http h;
 
     // The socket first, so no word about the prompt is missed.
     char cid[40];
@@ -716,6 +735,84 @@ void probeJob(Job& job, const Target& t, const json& graph) {
     }
     std::lock_guard<std::mutex> g(job.lock);
     job.info = info;
+}
+
+// --- Upscaling ------------------------------------------------------------------------------
+
+// The choices a node's combo input offers: [["a", "b"], {...}] -- or, newer,
+// ["COMBO", {"options": [...]}].
+std::vector<std::string> comboOptions(const json& objectInfo, const std::string& cls, const std::string& input) {
+    std::vector<std::string> out;
+    if (!objectInfo.is_object() || !objectInfo.contains(cls)) return out;
+    const json& in = objectInfo[cls].value("input", json::object());
+    for (const char* part : {"required", "optional"}) {
+        if (!in.contains(part) || !in[part].contains(input)) continue;
+        const json& spec = in[part][input];
+        const json* list = spec.is_array() && !spec.empty() && spec[0].is_array() ? &spec[0]
+                         : spec.is_array() && spec.size() > 1 && spec[1].is_object() && spec[1].contains("options") ? &spec[1]["options"]
+                         : nullptr;
+        if (list)
+            for (const json& o : *list)
+                if (o.is_string()) out.push_back(o.get<std::string>());
+    }
+    return out;
+}
+
+void upscaleModelsJob(Job& job, const Target& t, const std::string& startCmd) {
+    if (!reachServer(job, t, startCmd)) return;
+    Http h = request(t, "GET", "/object_info/UpscaleModelLoader", "", job.cancelled, 10.0);
+    const json oi = h.ok() ? h.parsed() : json();
+    std::lock_guard<std::mutex> g(job.lock);
+    if (!oi.is_object() || !oi.contains("UpscaleModelLoader")) {
+        job.error = h.err.empty() ? "This ComfyUI has no Load Upscale Model node." : h.err;
+        return;
+    }
+    job.names = comboOptions(oi, "UpscaleModelLoader", "model_name");
+    job.stage.clear();
+}
+
+// One picture through one of the server's upscale models: uploaded into its
+// input folder (as a BMP -- written in no time, read by anything), run through
+// Load Upscale Model + Upscale Image (using Model), which tiles on the server,
+// and fetched from a Preview Image (the temp folder, so the user's output
+// folder stays clean).
+void upscaleJob(Job& job, const Target& t, const Image& rgb, const std::string& model, const std::string& startCmd) {
+    if (!reachServer(job, t, startCmd)) return;
+    {
+        std::lock_guard<std::mutex> g(job.lock);
+        job.stage = "Sending the picture";
+    }
+    std::string bmp;
+    std::vector<unsigned char> px(static_cast<std::size_t>(rgb.w) * rgb.h * 3);
+    for (std::size_t i = 0, n = static_cast<std::size_t>(rgb.w) * rgb.h; i < n; ++i)
+        for (int c = 0; c < 3; ++c) px[i * 3 + c] = rgb.px[i * 4 + c];
+    stbi_write_bmp_to_func([](void* ctx, void* data, int size) {
+        static_cast<std::string*>(ctx)->append(static_cast<const char*>(data), static_cast<std::size_t>(size));
+    }, &bmp, rgb.w, rgb.h, 3, px.data());
+    char name[64];
+    std::snprintf(name, sizeof name, "fitzel_upscale_%08x.bmp", random32());
+    const std::string boundary = "----fitzel" + std::to_string(random32());
+    std::string body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"image\"; filename=\"" + name +
+                       "\"\r\nContent-Type: image/bmp\r\n\r\n";
+    body += bmp;
+    body += "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n--" + boundary + "--\r\n";
+    Http h = request(t, "POST", "/upload/image", body, job.cancelled, 120.0, "multipart/form-data; boundary=" + boundary);
+    if (job.cancelled) return;
+    const json up = h.ok() ? h.parsed() : json();
+    if (!up.is_object() || !up.contains("name")) {
+        std::lock_guard<std::mutex> g(job.lock);
+        job.error = "ComfyUI did not take the picture" + (h.err.empty() ? " (HTTP " + std::to_string(h.status) + ")" : ": " + h.err);
+        return;
+    }
+    const std::string sub = up.value("subfolder", std::string());
+    const std::string image = (sub.empty() ? std::string() : sub + "/") + up.value("name", std::string(name));
+    const json graph = {
+        {"1", {{"class_type", "UpscaleModelLoader"}, {"inputs", {{"model_name", model}}}}},
+        {"2", {{"class_type", "LoadImage"}, {"inputs", {{"image", image}}}}},
+        {"3", {{"class_type", "ImageUpscaleWithModel"}, {"inputs", {{"upscale_model", json::array({"1", 0})}, {"image", json::array({"2", 0})}}}}},
+        {"4", {{"class_type", "PreviewImage"}, {"inputs", {{"images", json::array({"3", 0})}}}}},
+    };
+    generateJob(job, t, graph, startCmd, true);
 }
 
 // --- Workflows ------------------------------------------------------------------------------
@@ -1045,6 +1142,33 @@ JobPtr Client::probe(const Workflow& wf) {
         return j;
     }
     return start([t, graph = wf.graph](Job& job) { probeJob(job, t, graph); });
+}
+
+JobPtr Client::upscaleModels() {
+    Target t;
+    std::string err;
+    if (!parseUrl(settings.url, t, err)) {
+        auto j = std::make_shared<Job>();
+        j->error = err;
+        j->done  = true;
+        return j;
+    }
+    return start([t, cmd = settings.startCommand](Job& job) { upscaleModelsJob(job, t, cmd); });
+}
+
+JobPtr Client::upscale(const Image& rgb, const std::string& model) {
+    Target t;
+    std::string err;
+    if (!parseUrl(settings.url, t, err)) {
+        auto j = std::make_shared<Job>();
+        j->error = err;
+        j->done  = true;
+        return j;
+    }
+    JobPtr j = start([t, rgb, model, cmd = settings.startCommand](Job& job) { upscaleJob(job, t, rgb, model, cmd); });
+    std::lock_guard<std::mutex> g(j->lock);
+    if (j->stage.empty()) j->stage = "Connecting";
+    return j;
 }
 
 void Client::cancel(const JobPtr& j) {

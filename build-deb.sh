@@ -159,6 +159,9 @@ put 644 images/splash.png                  "$OPT/assets/splash.png"
 put 644 "$BIN/assets/gamecontrollerdb.txt" "$OPT/assets/gamecontrollerdb.txt"
 for f in sandbox/scripts/*.lua; do put 644 "$f" "$OPT/scripts/${f##*/}"; done
 put_tree sandbox/strahl "$OPT/strahl-lib"   # Strahl's library und Beispiele
+# Die Netze des KI-Upscalers im Bildeditor (Real-ESRGAN, vom Build geholt):
+# neben dem Editor, nicht in assets/ -- das nimmt "Export Game" komplett mit.
+[ -d "$BIN/upscale" ] && put_tree "$BIN/upscale" "$OPT/upscale"
 # Hier und nicht in den Inhaltspaketen: zwei Pakete duerfen keine Datei teilen.
 put 644 installer/CONTENT-LICENSES.txt "$OPT/content/CONTENT-LICENSES.txt"
 
