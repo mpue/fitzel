@@ -8,7 +8,15 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <string_view>
+
+#ifdef __APPLE__
+#include <climits>
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#endif
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -48,6 +56,52 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugMessage(VkDebugUtilsMessageSeverityFlagBitsE
 }
 
 VkDebugUtilsMessengerEXT g_messenger = VK_NULL_HANDLE;
+
+bool hasInstanceExtension(const char* name) {
+    std::uint32_t n = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> props(n);
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, props.data());
+    for (const auto& p : props)
+        if (std::string_view(p.extensionName) == name) return true;
+    return false;
+}
+
+// Opens the Vulkan loader. A Mac has none of its own: the build and the
+// installer put the loader and MoltenVK (with its driver manifest) beside the
+// programs, and that pair is taken first -- by absolute path, since dlopen of a
+// bare name looks neither there nor in Homebrew's lib. The loader only reads
+// driver manifests from system places and the app bundle's Contents/Resources,
+// so it is told where MoltenVK's is unless VK_DRIVER_FILES / VK_ICD_FILENAMES
+// already say. Without the pair, whatever loader volk finds (Homebrew's,
+// the Vulkan SDK's).
+VkResult openLoader() {
+#ifdef __APPLE__
+    char raw[PATH_MAX];
+    std::uint32_t size = sizeof(raw);
+    char real[PATH_MAX];
+    if (_NSGetExecutablePath(raw, &size) == 0 && realpath(raw, real)) {
+        std::string dir(real);
+        dir.erase(dir.find_last_of('/') + 1);
+        struct stat st{};
+        const std::string icd = dir + "MoltenVK_icd.json";
+        if (!std::getenv("VK_DRIVER_FILES") && !std::getenv("VK_ICD_FILENAMES") &&
+            stat(icd.c_str(), &st) == 0)
+            setenv("VK_DRIVER_FILES", icd.c_str(), 1);
+        const std::string loader = dir + "libvulkan.1.dylib";
+        if (stat(loader.c_str(), &st) == 0) {
+            if (void* lib = dlopen(loader.c_str(), RTLD_NOW | RTLD_LOCAL)) {
+                if (auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"))) {
+                    volkInitializeCustom(gipa);
+                    return VK_SUCCESS;
+                }
+                dlclose(lib);
+            }
+        }
+    }
+#endif
+    return volkInitialize();
+}
 
 std::uint64_t fnv(const void* data, std::size_t n, std::uint64_t h = 1469598103934665603ull) {
     const auto* p = static_cast<const unsigned char*>(data);
@@ -141,7 +195,7 @@ std::uint32_t vertexSizeOf(VertexFormat f) {
 // --- Set-up -----------------------------------------------------------------------
 
 VulkanDevice::VulkanDevice(GLFWwindow* window, bool vsync) : m_window(window), m_vsync(vsync) {
-    if (volkInitialize() != VK_SUCCESS)
+    if (openLoader() != VK_SUCCESS)
         throw std::runtime_error("Vulkan: no Vulkan loader on this system");
     createInstance();
     pickPhysicalDevice();
@@ -179,12 +233,18 @@ void VulkanDevice::createInstance() {
         exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
 
+    // MoltenVK (macOS) is a portability driver: the loader leaves it out unless
+    // the instance asks for those too, and then reports no driver at all.
+    const bool portability = hasInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    if (portability) exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Fitzel";
     app.pEngineName = "Fitzel";
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
+    if (portability) ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     ci.enabledExtensionCount = static_cast<std::uint32_t>(exts.size());
     ci.ppEnabledExtensionNames = exts.data();
     ci.enabledLayerCount = static_cast<std::uint32_t>(layers.size());
@@ -255,6 +315,9 @@ void VulkanDevice::createLogicalDevice() {
     std::vector<const char*> exts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     m_memoryBudget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (m_memoryBudget) exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    // A device that implements only part of Vulkan (MoltenVK) says so with this
+    // extension, and the spec requires it to be enabled.
+    if (has("VK_KHR_portability_subset")) exts.push_back("VK_KHR_portability_subset");
 
     VkPhysicalDeviceFeatures have{};
     vkGetPhysicalDeviceFeatures(m_gpu, &have);

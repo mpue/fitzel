@@ -107,11 +107,18 @@ Window::Window(const WindowConfig& configIn) {
     WindowConfig config = configIn;
     // FITZEL_RHI=vulkan (or opengl) picks the backend for every window the
     // program makes -- the editor, the player and each check tool alike.
-    if (const char* e = std::getenv("FITZEL_RHI")) {
-        const std::string_view v(e);
+    const char* forced = std::getenv("FITZEL_RHI");
+    if (forced) {
+        const std::string_view v(forced);
         if (v == "vulkan" || v == "vk") config.backend = rhi::Backend::Vulkan;
         else if (v == "opengl" || v == "gl") config.backend = rhi::Backend::OpenGL;
     }
+#ifdef __APPLE__
+    // macOS has OpenGL 4.1 on Metal, no compute and 16 fragment samplers --
+    // the lit shader alone needs more than twice that. So a Mac draws with
+    // Vulkan (MoltenVK) whatever a game.json says, unless FITZEL_RHI insists.
+    if (!forced) config.backend = rhi::Backend::Vulkan;
+#endif
     try {
         open(config);
     } catch (const std::exception& e) {
