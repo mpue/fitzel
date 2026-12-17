@@ -2734,6 +2734,99 @@ else()
         "build place a copy next to sandbox.exe.")
 endif()
 
+# Vulkan on macOS: the Mac has no Vulkan of its own, and its OpenGL (4.1, 16
+# fragment samplers) cannot run the lit shader, so the editor and the player
+# need MoltenVK. The loader (libvulkan.1.dylib), MoltenVK and a driver manifest
+# that points at the MoltenVK beside it go next to the programs, where
+# VulkanDevice.cpp looks first and build-pkg.sh packs them from -- with their
+# licences. Taken from Homebrew (brew install molten-vk vulkan-loader) or the
+# Vulkan SDK; the symlinks there are followed, so the real libraries are copied.
+if(APPLE)
+    set(FITZEL_VK_HINTS $ENV{HOMEBREW_PREFIX}/lib /opt/homebrew/lib /usr/local/lib $ENV{VULKAN_SDK}/lib)
+    find_file(FITZEL_VK_LOADER  libvulkan.1.dylib HINTS ${FITZEL_VK_HINTS} NO_DEFAULT_PATH)
+    find_file(FITZEL_VK_MOLTEN  libMoltenVK.dylib HINTS ${FITZEL_VK_HINTS} NO_DEFAULT_PATH)
+    if(FITZEL_VK_LOADER AND FITZEL_VK_MOLTEN)
+        file(REAL_PATH ${FITZEL_VK_LOADER} FITZEL_VK_LOADER_REAL)
+        file(REAL_PATH ${FITZEL_VK_MOLTEN} FITZEL_VK_MOLTEN_REAL)
+        # The manifest names the Vulkan version MoltenVK implements; Homebrew's
+        # says which, else the version this MoltenVK is known to have.
+        set(FITZEL_VK_API "1.4.0")
+        get_filename_component(FITZEL_VK_MOLTEN_DIR ${FITZEL_VK_MOLTEN_REAL} DIRECTORY)
+        foreach(icd ${FITZEL_VK_MOLTEN_DIR}/../etc/vulkan/icd.d/MoltenVK_icd.json
+                    ${FITZEL_VK_MOLTEN_DIR}/../share/vulkan/icd.d/MoltenVK_icd.json)
+            if(EXISTS ${icd})
+                file(READ ${icd} FITZEL_VK_ICD_JSON)
+                string(JSON FITZEL_VK_API ERROR_VARIABLE icd_err GET ${FITZEL_VK_ICD_JSON} ICD api_version)
+                if(icd_err)
+                    set(FITZEL_VK_API "1.4.0")
+                endif()
+                break()
+            endif()
+        endforeach()
+        set(FITZEL_VK_ICD ${CMAKE_CURRENT_BINARY_DIR}/MoltenVK_icd.json)
+        file(CONFIGURE OUTPUT ${FITZEL_VK_ICD} CONTENT [[{
+    "file_format_version": "1.0.0",
+    "ICD": {
+        "library_path": "./libMoltenVK.dylib",
+        "api_version": "@FITZEL_VK_API@",
+        "is_portability_driver": true
+    }
+}
+]] @ONLY)
+        # Homebrew's files are read-only: removed first, or the copy over the
+        # one an earlier build left would be refused.
+        set(FITZEL_VK_STAMP ${CMAKE_CURRENT_BINARY_DIR}/vulkan.stamp)
+        set(FITZEL_VK_DEPS ${FITZEL_VK_LOADER_REAL} ${FITZEL_VK_MOLTEN_REAL} ${FITZEL_VK_ICD})
+        set(FITZEL_VK_COPY)
+        foreach(pair "${FITZEL_VK_LOADER_REAL}|libvulkan.1.dylib"
+                     "${FITZEL_VK_MOLTEN_REAL}|libMoltenVK.dylib"
+                     "${FITZEL_VK_ICD}|MoltenVK_icd.json")
+            string(REPLACE "|" ";" pair "${pair}")
+            list(GET pair 0 src)
+            list(GET pair 1 dst)
+            list(APPEND FITZEL_VK_COPY
+                COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:sandbox>/${dst}
+                COMMAND ${CMAKE_COMMAND} -E copy ${src} $<TARGET_FILE_DIR:sandbox>/${dst})
+        endforeach()
+        # Licences: Homebrew keeps them in the keg, one folder above lib/.
+        foreach(pair "${FITZEL_VK_MOLTEN_REAL}|MoltenVK-LICENSE.txt"
+                     "${FITZEL_VK_LOADER_REAL}|Vulkan-Loader-LICENSE.txt")
+            string(REPLACE "|" ";" pair "${pair}")
+            list(GET pair 0 lib)
+            list(GET pair 1 dst)
+            get_filename_component(keg ${lib} DIRECTORY)
+            get_filename_component(keg ${keg} DIRECTORY)
+            unset(lic)
+            foreach(name LICENSE.txt LICENSE LICENSE.md)
+                if(NOT lic AND EXISTS ${keg}/${name})
+                    set(lic ${keg}/${name})
+                endif()
+            endforeach()
+            if(lic)
+                list(APPEND FITZEL_VK_DEPS ${lic})
+                list(APPEND FITZEL_VK_COPY
+                    COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:sandbox>/${dst}
+                    COMMAND ${CMAKE_COMMAND} -E copy ${lic} $<TARGET_FILE_DIR:sandbox>/${dst})
+            else()
+                message(WARNING "No licence found beside ${lib} -- ${dst} is not placed beside the programs")
+            endif()
+        endforeach()
+        add_custom_command(OUTPUT ${FITZEL_VK_STAMP}
+            ${FITZEL_VK_COPY}
+            COMMAND ${CMAKE_COMMAND} -E touch ${FITZEL_VK_STAMP}
+            DEPENDS ${FITZEL_VK_DEPS}
+            COMMENT "Copying MoltenVK and the Vulkan loader next to the programs")
+        add_custom_target(sandbox_vulkan ALL DEPENDS ${FITZEL_VK_STAMP})
+        add_dependencies(sandbox sandbox_vulkan)
+        add_dependencies(player sandbox_vulkan)
+    else()
+        message(WARNING
+            "MoltenVK or the Vulkan loader not found -- the editor will fall back to "
+            "OpenGL 4.1, which cannot run the lit shader. "
+            "brew install molten-vk vulkan-loader, then re-run CMake.")
+    endif()
+endif()
+
 # The video importer reads back the JPEG frames ffmpeg wrote to check their size
 # (VideoImport.cpp). Headers only -- the STB_IMAGE_IMPLEMENTATION TU lives in the
 # engine, so the symbols come in with fitzel.
